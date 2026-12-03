@@ -8,7 +8,7 @@ import { disposeObjectResources } from "@/components/character/CharacterActor";
 import { LiveCmuMeshPreview } from "@/lib/animation-flow-v2/live-character-retarget";
 import { CORE_PHRASES, FAILING_PAIRS, FIXTURE_PHRASES, MOONWALK_PHRASE, SOURCE_PIN, type ExitPolicy } from "@/lib/animation-flow-v2/catalog";
 import { makeCanonicalRig, preparePhrase, SourceFlowEngine, type PreparedPhrase, type SourceMotion } from "@/lib/animation-flow-v2/engine";
-import { DemoBeatClock, TurnCursor } from "@/lib/animation-flow-v2/clock";
+import { DEMO_MAX_BPM, DemoBeatClock, TurnCursor } from "@/lib/animation-flow-v2/clock";
 import { PhraseBag } from "@/lib/animation-flow-v2/shuffle";
 import { CanvasSourcePreview } from "@/lib/animation-flow-v2/canvas-preview";
 import { INITIAL_CAMERA, STAGE_FRONT } from "@/lib/animation-flow-v2/heading";
@@ -30,7 +30,7 @@ type Telemetry = ReturnType<SourceFlowEngine["snapshot"]> & {
   beat: number; turn: number | null; beatBoundary: number; bpm: number; seed: number; auto: boolean; audioState: string;
   finishPresentation: ReturnType<FinishPresentation["snapshot"]> | null;
   view: View; referenceStatus: string; triggerCount: number; processedBoundaries: number[];
-  referenceAnchor: number[] | null; measurementsDomain: string;
+  referenceAnchor: number[] | null; referenceHipsY?: number | null; measurementsDomain: string;
   renderBackend: "webgl" | "canvas2d-projection";
   gameplay: ReturnType<GameplayPreview["snapshot"]> | null; mode: Mode;
 };
@@ -65,6 +65,7 @@ export default function AnimationFlowV2({ catalogReview = false }: { catalogRevi
   const finishWindowRef = useRef<{start:number;end:number;sourceDuration:number;activeFraction:number}|null>(null);
   const [running, setRunning] = useState(false), [ready, setReady] = useState(false);
   const [recording, setRecording] = useState(false), [error, setError] = useState("");
+  const [referenceError, setReferenceError] = useState<{view: View; message: string} | null>(null);
   const [seed, setSeed] = useState(20261018);
   const [telemetry, setTelemetry] = useState<Telemetry | null>(null);
   /** Full native BVH playback state; never affects Gameplay Preview/SourceFlowEngine. */
@@ -726,6 +727,7 @@ export default function AnimationFlowV2({ catalogReview = false }: { catalogRevi
     async function selectReference(next: View) {
       const version = ++referenceVersion;
       reference?.dispose(); reference = null; referenceView = next;
+      setReferenceError(null);
       if (next === "source") { referenceStatus = "Nguồn CMU canonical"; return; }
       if (!engine) return;
       referenceStatus = "Đang tải GLB + bone mapping CMU → Mixamo…";
@@ -740,8 +742,10 @@ export default function AnimationFlowV2({ catalogReview = false }: { catalogRevi
           " vào cùng Animation Flow V2; SPACE, Finish và REST không đổi.");
       } catch (cause) {
         if (disposed || version !== referenceVersion) return;
-        referenceStatus = "LỖI rig/retarget · " + (cause instanceof Error ? cause.message : String(cause));
-        reportError(cause); // Do not show a fake fallback as rig PASS.
+        reference?.dispose(); reference = null;
+        const message = cause instanceof Error ? cause.message : String(cause);
+        referenceStatus = "LỖI rig/retarget · " + message;
+        setReferenceError({view: next, message});
       }
     }
     const onKey = (event: KeyboardEvent) => {
@@ -795,7 +799,7 @@ export default function AnimationFlowV2({ catalogReview = false }: { catalogRevi
         else reference?.update(engine);
         if (now - lastUi > 95) {
           const state = engine.snapshot();
-          const data: Telemetry = { ...state, gameplay: config.mode === "gameplay" ? gameplay?.snapshot() ?? null : null, finishPresentation: choreography?.presentation?.snapshot() ?? null, mode: config.mode, beat, turn: previewTurnCounter(config.mode, gameplay?.snapshot().current, turns.index).value, beatBoundary: turns.index, bpm: config.bpm, seed: runSeed, auto: config.auto, audioState: audio?.state ?? "chưa bắt đầu", view: config.view, referenceStatus, triggerCount, processedBoundaries: [...processedBoundaries], referenceAnchor: reference?.root.position.toArray() ?? null, measurementsDomain: config.view === "source" ? "canonical-CMU" : "CMU-live-retarget-on-accepted-skinned-GLB", renderBackend };
+          const data: Telemetry = { ...state, gameplay: config.mode === "gameplay" ? gameplay?.snapshot() ?? null : null, finishPresentation: choreography?.presentation?.snapshot() ?? null, mode: config.mode, beat, turn: previewTurnCounter(config.mode, gameplay?.snapshot().current, turns.index).value, beatBoundary: turns.index, bpm: config.bpm, seed: runSeed, auto: config.auto, audioState: audio?.state ?? "chưa bắt đầu", view: config.view, referenceStatus, triggerCount, processedBoundaries: [...processedBoundaries], referenceAnchor: reference?.root.position.toArray() ?? null, referenceHipsY: reference?.hipsWorldY() ?? null, measurementsDomain: config.view === "source" ? "canonical-CMU" : reference ? "CMU-live-retarget-on-accepted-skinned-GLB" : "canonical-CMU-fallback", renderBackend };
           element.dataset.telemetry = JSON.stringify(data);
           setTelemetry(data); setHistory(engine.history.slice(-8).reverse());
           if (!catalogReview) setExperimentalPlayed(choreography?.experimentalSelections.length ?? 0); samples.push(data); if (samples.length > 12000) samples.shift();
@@ -814,7 +818,7 @@ export default function AnimationFlowV2({ catalogReview = false }: { catalogRevi
           ctx.fillStyle = row?.isFinish ? "#ff646d" : "#f0e8ff"; ctx.font = "bold 24px sans-serif";
           ctx.fillText(row ? `L${row.level} · TURN ${row.absoluteTurn} · ${row.status} · ${row.sequenceIndex + 1}/${row.levelBudget}` : `${options.current.mode.toUpperCase()} · QA ISOLATED`, 22, 35);
           ctx.fillStyle = "#c9bbff"; ctx.font = "18px sans-serif"; ctx.fillText(`${options.current.bpm} BPM · beat ${beat.toFixed(2)} · ${engine?.snapshot().current ?? ""}`, 22, 68);
-          ctx.fillText(`${renderBackend} · synthetic AudioContext QA loop`, 22, 790); ctx.fillText(config.view === "source" ? "CMU canonical skeleton" : "QA LIVE CMU→Mixamo · NOT production approved", 22, 820);
+          ctx.fillText(`${renderBackend} · synthetic AudioContext QA loop`, 22, 790); ctx.fillText(reference ? "QA LIVE CMU→Mixamo · NOT production approved" : config.view === "source" ? "CMU canonical skeleton" : "CMU skeleton fallback (no live mesh)", 22, 820);
         }
       }
     }
@@ -835,6 +839,8 @@ export default function AnimationFlowV2({ catalogReview = false }: { catalogRevi
     };
   }, []);
 
+  const realMesh = view !== "source" && telemetry?.view === view
+    && telemetry.measurementsDomain === "CMU-live-retarget-on-accepted-skinned-GLB";
   const progress = telemetry ? telemetry.beat % 4 / 4 : 0;
   const currentSpec = [...NORMAL_PHRASES,...DANCE_REVIEW_CANDIDATES,FLARE_SPEC,...FINISH_PHRASES,...REST_PHRASES].find(p => p.id === telemetry?.current);
   const gameplayRow = telemetry?.gameplay?.current;
@@ -896,8 +902,8 @@ export default function AnimationFlowV2({ catalogReview = false }: { catalogRevi
             <p className={styles.muted}>Nguồn: {candidate.provenance.indexDescription}. Nguồn có lộn/chống tay được phân loại Special, tuyệt đối không mặc định thành SPACE thường. Nội dung gốc có thể chứa cả đứng chờ và nhiều kiểu chuyển động; chưa lựa chọn subclip đẹp.</p>
             <p className={styles.muted}><a href={candidate.provenance.sourceUrl} target="_blank" rel="noreferrer">Xem BVH gốc</a> · <a href="https://mocap.cs.cmu.edu/search.php?subjectnumber=85" target="_blank" rel="noreferrer">Chỉ mục CMU</a></p>
             <div className={styles.buttons}><button className={styles.primary} disabled={!ready} onClick={() => void commands.current.preview(candidateId, false)}>{rawReview?.id === candidateId && rawReview.complete ? "Phát lại từ đầu" : "Phát toàn bộ nguồn"}</button><button disabled={!ready} onClick={() => void commands.current.toggle()}>{running ? "Tạm dừng" : rawReview?.complete ? "Phát lại" : "Tiếp tục"}</button></div>
-            <label className={styles.control}>BPM thử (tốc độ giả định) <strong>{bpm}</strong><input aria-label="BPM" type="range" min={80} max={200} step={1} value={bpm} onChange={e => setBpm(+e.target.value)} /></label>
-            <div className={styles.presets}>{[110,120,160,200].map(rate => <button key={rate} onClick={() => setBpm(rate)}>{rate} BPM</button>)}</div>
+            <label className={styles.control}>BPM thử (tốc độ giả định) <strong>{bpm}</strong><input aria-label="BPM" type="range" min={80} max={DEMO_MAX_BPM} step={1} value={bpm} onChange={e => setBpm(+e.target.value)} /></label>
+            <div className={styles.presets}>{[110,120,160,DEMO_MAX_BPM].map(rate => <button key={rate} onClick={() => setBpm(rate)}>{rate} BPM</button>)}</div>
           </section>
           {curationDirection && <section className={styles.panel} data-testid="owner-curation-panel">
             <p className={styles.eyebrow}>PHÂN LOẠI VÀ MỐC CẮT THEO CHỦ DỰ ÁN</p>
@@ -962,7 +968,7 @@ export default function AnimationFlowV2({ catalogReview = false }: { catalogRevi
       </div>
       <div className={styles.layout}>
         <section className={styles.stageCard}>
-          <div className={styles.stageHeader}><span><i className={ready ? styles.dot : styles.loadingDot} />{view === "source" ? backend === "webgl" ? "CMU · CANONICAL SKELETON" : "CMU · CHIẾU SKELETON 2D" : "REAL GLB · LIVE CMU RETARGET QA"}</span><span>{bpm} BPM · {view === "source" ? "tempo giả định" : "cùng đồng hồ CMU"}</span></div>
+          <div className={styles.stageHeader}><span><i className={ready ? styles.dot : styles.loadingDot} />{view === "source" ? backend === "webgl" ? "CMU · CANONICAL SKELETON" : "CMU · CHIẾU SKELETON 2D" : realMesh ? "REAL GLB · LIVE CMU RETARGET QA" : "CMU · SKELETON TẠM THỜI"}</span><span>{bpm} BPM · {view === "source" ? "tempo giả định" : "cùng đồng hồ CMU"}</span></div>
           <div className={styles.quickDock} data-testid="preview-control-dock" role="group" aria-label="Điều khiển ngay tại Preview">
             <div className={styles.quickRow} data-testid="finish-choice-panel">
               <label className={styles.quickLabel}>FINISH
@@ -974,7 +980,7 @@ export default function AnimationFlowV2({ catalogReview = false }: { catalogRevi
               <label className={styles.quickBpm}>BPM
                 <select aria-label="BPM nhanh" value={bpm} disabled={tempoLocked}
                   onChange={e => setBpm(Number(e.target.value))}>
-                  {[110,120,160,200].map(n => <option key={n} value={n}>{n}</option>)}
+                  {[110,120,160,DEMO_MAX_BPM].map(n => <option key={n} value={n}>{n}</option>)}
                 </select>
               </label>
             </div>
@@ -1009,7 +1015,7 @@ export default function AnimationFlowV2({ catalogReview = false }: { catalogRevi
               && <p className={styles.quickMeta} data-testid="gameplay-finish-report">{gameplayFinishReport}</p>}
           </div>
           <div ref={host} className={styles.canvas} data-testid="animation-flow-stage" />
-          <div className={styles.canvasCaption}>{view === "source" ? "Vòng tím = root 1,35 · mũi tên xanh = khán giả cố định · vàng = hướng Hips +Z · orbit không đổi hướng sân" : "Mesh thật dùng cùng animation và global beat của bộ xương CMU; retarget QA chưa được duyệt production. Kiểm tra méo khớp, chân trượt và tiếp đất."}</div>
+          <div className={styles.canvasCaption}>{view === "source" ? "Vòng tím = root 1,35 · mũi tên xanh = khán giả cố định · vàng = hướng Hips +Z · orbit không đổi hướng sân" : realMesh ? "Mesh thật dùng cùng animation và global beat của bộ xương CMU; retarget QA chưa được duyệt production. Kiểm tra méo khớp, chân trượt và tiếp đất." : "Đang hiển thị bộ xương CMU thay thế; chưa có mesh để nghiệm thu."}</div>
           {view === "source" && <div className={styles.canvasCaption} data-testid="facing-indicator">{telemetry?.samplingDomain ? "Flare: hướng Hips khi chống sàn không phải hướng đứng" : `Lệch hướng: ${(telemetry?.orientation.facingErrorDeg ?? 0).toFixed(1)}°`} · {Math.abs(telemetry?.orientation.facingErrorDeg ?? 0) <= 45 ? "Chính diện" : Math.abs(telemetry?.orientation.facingErrorDeg ?? 0) <= 90 ? "Nghiêng" : "Quay lưng"} · {telemetry?.orientation.policy === "fixture-spatial-only" ? "Fixture: chỉ kiểm vị trí" : "Ưu tiên khán giả"}</div>}
           <div className={styles.rhythm}>
             {mode === "gameplay" && <div className={styles.gameplayHud} data-testid="gameplay-hud" data-finish={gameplayRow?.status === "FINISH"}>
@@ -1027,8 +1033,8 @@ export default function AnimationFlowV2({ catalogReview = false }: { catalogRevi
         <aside className={styles.sidebar}>
           <section className={styles.panel}><p className={styles.eyebrow}>ĐANG TRÌNH BÀY</p><h2>{view === "source" ? currentSpec?.label ?? telemetry?.current ?? "Chuẩn bị…" : view === "c1-casual-grace" ? "Casual Grace" : "Casual Boy"}</h2><div className={styles.sourceId}>{telemetry?.source ?? "—"}</div>{telemetry?.finishPresentation?.flare && <p className={styles.muted}>Rig Mixamo → CMU · {backend} · entry/đứng dậy thử nghiệm</p>}<p className={styles.muted}>{view === "source" ? `Phrase ${telemetry?.sourcePhrase?.map(n => n.toFixed(2)).join("–") ?? "—"} giây nguồn · ${telemetry?.policy ?? "FREE"}` : `${telemetry?.referenceStatus ?? "Chưa tải"} · Đang chạy ${telemetry?.current ?? "—"}`}</p>{telemetry?.pending && view === "source" && <p className={styles.pending}>Đã nhận SPACE · đợi exit tại beat {telemetry.pending.dueBeat.toFixed(2)}</p>}<p className={styles.muted} data-testid="presentation-phase">Pha: {telemetry?.finishPresentation?.phase ?? "DANCE"}{telemetry?.finishPresentation?.flare && ` · vòng ${telemetry.finishPresentation.completedLoops}/${telemetry.finishPresentation.loopCount} · còn ${telemetry.finishPresentation.remainingBeats?.toFixed(2)} beat · ${telemetry.finishPresentation.playbackRate?.toFixed(3)}×`}</p><p className={styles.muted}>Trước: {telemetry?.previous ?? "—"}</p></section>
           <details className={styles.panel+" "+styles.advancedPanel}><summary>Cài đặt nâng cao · crossfade / exit / auto</summary>
-            <label className={styles.control}>BPM <strong>{bpm}</strong><input aria-label="BPM" disabled={tempoLocked} type="range" min={80} max={200} step={1} value={bpm} onChange={e => setBpm(+e.target.value)} /></label>
-            <div className={styles.presets}>{[110,120,160,200].map(rate=><button key={rate} disabled={tempoLocked} onClick={() => setBpm(rate)}>{rate} BPM</button>)}</div>
+            <label className={styles.control}>BPM <strong>{bpm}</strong><input aria-label="BPM" disabled={tempoLocked} type="range" min={80} max={DEMO_MAX_BPM} step={1} value={bpm} onChange={e => setBpm(+e.target.value)} /></label>
+            <div className={styles.presets}>{[110,120,160,DEMO_MAX_BPM].map(rate=><button key={rate} disabled={tempoLocked} onClick={() => setBpm(rate)}>{rate} BPM</button>)}</div>
             <label className={styles.control}>Crossfade <select aria-label="Crossfade" value={fade} disabled={false} onChange={e => setFade(+e.target.value)}>{[0.15, 0.35, 0.7, 1].map(v => <option key={v} value={v}>{v} beat · {(v * 60 / bpm).toFixed(3)} giây</option>)}</select></label>
             <label className={styles.control}>Exit policy <select aria-label="Exit policy" value={policy} disabled={false} onChange={e => setPolicy(e.target.value as typeof policy)}><option value="metadata">Theo phrase metadata</option><option value="FREE">FREE · nếu không trong protected phase</option><option value="BEAT_WINDOW">BEAT_WINDOW</option><option value="PROTECTED">PROTECTED · thử chờ marker</option></select></label>
             <label className={styles.checkbox}><input type="checkbox" checked={auto} onChange={e => setAuto(e.target.checked)} />{mode === "gameplay" ? "Auto command tại target gốc; bỏ qua HIDDEN / REST" : "Tự SPACE mỗi bốn beat (Lab)"}</label>
@@ -1064,7 +1070,7 @@ export default function AnimationFlowV2({ catalogReview = false }: { catalogRevi
         {[["ROOT X / Z", view === "source" ? `${f(telemetry?.root[0])} / ${f(telemetry?.root[2])}` : "không đo Hips"], ["ANCHOR X / Z", view === "source" ? `${f(telemetry?.stageAnchor[0])} / ${f(telemetry?.stageAnchor[2])}` : telemetry?.referenceAnchor ? `${f(telemetry.referenceAnchor[0])} / ${f(telemetry.referenceAnchor[2])}` : "chưa tải"], ["ENTRY ΔXZ", view === "source" ? f(telemetry?.entryDisplacement) : "không áp dụng"], ["ĐỘ LỆCH TỪ ĐẦU", view === "source" ? f(telemetry?.cumulativeDisplacement) : "không áp dụng"], ["BÁN KÍNH LỚN NHẤT", view === "source" ? f(telemetry?.maxRadius) : "không áp dụng"], ["LOOP SEAM", view === "source" ? currentSpec?.id === FLARE_SPEC.id ? "Flare · pha liên tục" : currentSpec?.role === "idle" ? "Idle · seam đóng" : telemetry?.heldAtEnd ? "Giữ pose cuối" : "One-shot · không loop" : "controller gốc"]].map(([label, value]) => <div key={label}><small>{label}</small><strong>{value}</strong></div>)}
       </section>
       <section className={styles.panel}><div className={styles.historyHeader}><div><p className={styles.eyebrow}>LỊCH SỬ CHUYỂN</p><p className={styles.muted}>Seed {seed} · {telemetry?.transitionCount ?? 0} chuyển · {telemetry?.audioState ?? "chưa bắt đầu"}</p></div><div className={styles.buttons}><button disabled={!ready} onClick={() => commands.current.export()}>Xuất JSON</button><button disabled={!ready} onClick={() => commands.current.record()}>{recording ? "Dừng / tải video" : "Ghi video sân"}</button></div></div><div className={styles.history}>{history.map((row, i) => <div key={`${row.b}-${history.length - i}`}><b>{row.a ?? "Bắt đầu"} → {row.b}</b><span>{row.policy} · đợi {row.delayBeats.toFixed(2)} beat</span></div>)}</div></section>
-      <p className={styles.status} role="status">{status}</p>{error && <p className={styles.error} role="alert">{error}</p>}
+      <p className={styles.status} role="status">{status}</p>{error && <p className={styles.error} role="alert">{error}</p>}{referenceError?.view === view && <p className={styles.error} role="alert" data-testid="reference-error">{referenceError.message}</p>}
       <p className={styles.muted}>Flare: <a href="https://sketchfab.com/3d-models/kabal-flair-d001bbb3ba2b40909af9a71383afffdb" target="_blank" rel="noreferrer">Kabal_Flair — kehel</a> · <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>. Trích motion từ GLB chủ dự án gửi; đổi rig, sửa seam và thêm entry/dismount. Không dùng mesh Kabal, chưa duyệt production.</p><footer className={styles.footer}>{backend === "canvas2d-projection" && "WebGL bị vô hiệu hóa: đang dùng projection 2D để thử logic/telemetry, không tính WebGL hay mesh PASS. "}Tooling V2 · tempo CMU chưa được xác nhận âm nhạc · marker exit là ứng viên QA · chưa có nghiệm thu retarget CMU hoặc iPhone thật. Gauge này chỉ mô phỏng, không chỉnh gauge gameplay.</footer>
     </div>
   </main>;

@@ -1,3 +1,5 @@
+export const DEMO_MAX_BPM = 200;
+
 /** Pure, piecewise beat mapping. Its input is AudioContext.currentTime. */
 export class DemoBeatClock {
   private originSeconds = 0;
@@ -6,7 +8,7 @@ export class DemoBeatClock {
   reset(audioSeconds: number) { this.originSeconds = audioSeconds; this.originBeat = 0; }
   beat(audioSeconds: number) { return this.originBeat + Math.max(0, audioSeconds - this.originSeconds) * this.bpm / 60; }
   setBpm(bpm: number, audioSeconds: number) {
-    if (!Number.isFinite(bpm) || bpm < 60 || bpm > 200) throw new Error("BPM ngoài phạm vi demo.");
+    if (!Number.isFinite(bpm) || bpm < 60 || bpm > DEMO_MAX_BPM) throw new Error("BPM ngoài phạm vi demo.");
     this.originBeat = this.beat(audioSeconds); this.originSeconds = audioSeconds; this.bpm = bpm;
   }
 }

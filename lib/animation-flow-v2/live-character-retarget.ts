@@ -78,17 +78,19 @@ export class LiveCmuMeshPreview {
   readonly diagnostics: LiveCmuMeshDiagnostics;
   private readonly model: THREE.Object3D;
   private readonly pairs: Pair[];
+  private readonly targetHips: THREE.Bone;
   private readonly align: THREE.Quaternion;
   private readonly inverseAlign: THREE.Quaternion;
   private disposed=false;
 
   private constructor(
     readonly assetId: CharacterAssetId,
-    model: THREE.Object3D, pairs: Pair[],
+    model: THREE.Object3D, pairs: Pair[], targetHips: THREE.Bone,
     align: THREE.Quaternion, diagnostics: LiveCmuMeshDiagnostics,
   ) {
     this.model=model;
     this.pairs=pairs;
+    this.targetHips=targetHips;
     this.align=align;
     this.inverseAlign=align.clone().invert();
     this.diagnostics=diagnostics;
@@ -141,6 +143,12 @@ export class LiveCmuMeshPreview {
         if(!b)throw Error("Mixamo GLB thiếu "+name);
         return b;
       };
+      const targetHips=getTarget("Hips");
+      // Canonical motionRoot is an absolute pelvis position, not a delta
+      // above the floor. Put the GLB bind pelvis at the QA wrapper's origin
+      // before applying that motion; otherwise its bind height is added twice.
+      model.position.y-=targetHips.getWorldPosition(new THREE.Vector3()).y;
+      model.updateMatrixWorld(true);
       const sourceBasis=anatomicalBasis(getSource);
       const targetBasis=anatomicalBasis(getTarget);
       const align=targetBasis.multiply(sourceBasis.invert()).normalize();
@@ -163,7 +171,7 @@ export class LiveCmuMeshPreview {
       const stats:LiveCmuMeshDiagnostics={assetId,bonePairs:pairs.length,
         skinnedMeshes:count,triangles,assetUrl,
         source:"CMU-canonical-displayed-pose"};
-      return new LiveCmuMeshPreview(assetId,model,pairs,align,stats);
+      return new LiveCmuMeshPreview(assetId,model,pairs,targetHips,align,stats);
     } catch(error){
       disposeObjectResources(model);
       throw error;
@@ -187,6 +195,8 @@ export class LiveCmuMeshPreview {
       target.updateMatrixWorld(true);
     }
   }
+
+  hipsWorldY() { return this.targetHips.getWorldPosition(new THREE.Vector3()).y; }
 
   dispose(){
     if(this.disposed)return;

@@ -2,6 +2,7 @@ import * as T from "three";
 import type { ExitPolicy, PhraseSpec } from "./catalog";
 import { calibrateForward, degrees, headingOf, HEADING_LIMITS, STAGE_FRONT, wrapAngle } from "./heading";
 import type { FlarePlan } from "./flare-performance";
+import { DEMO_MAX_BPM } from "./clock";
 
 export type SourceMotion = { clip: T.AnimationClip; skeleton: T.Skeleton };
 export type Pose = { root: T.Vector3; rotations: T.Quaternion[] };
@@ -265,12 +266,12 @@ export class SourceFlowEngine {
     const delta = degrees(Math.abs(wrapAngle(yaw + phrase.headings[0] - rootYaw(this.pose.rotations[0]))));
     // Only root quaternion may outlast requested pose/XZ fade. This bounds the
     // entry-offset contribution, NOT the authored source twist velocity. Reserve
-    // 180 BPM so changing tempo within the supported UI range cannot reset it.
-    return Math.max(fade, 1.5 * delta / HEADING_LIMITS.transitionAddedYawDegPerSecond * Math.max(180, this.bpm) / 60);
+    // the maximum demo tempo so changing BPM mid-fade keeps the bound.
+    return Math.max(fade, 1.5 * delta / HEADING_LIMITS.transitionAddedYawDegPerSecond * Math.max(DEMO_MAX_BPM, this.bpm) / 60);
   }
   private predictRotation(phrase: PreparedPhrase, yaw: number) {
     // Reserve the full supported UI tempo range, including a BPM change mid-fade.
-    const duration = Math.max(this.headingBlendDuration(phrase, yaw), 1e-6), seconds = duration * 60 / Math.max(180, this.bpm);
+    const duration = Math.max(this.headingBlendDuration(phrase, yaw), 1e-6), seconds = duration * 60 / Math.max(DEMO_MAX_BPM, this.bpm);
     const steps = Math.max(16, Math.ceil(seconds * 240));
     const incoming = { phrase, yaw, offset: this.pose.root, startBeat: this.latestBeat };
     let previous = this.pose.rotations[0], maxYawSpeed = 0, maxQuaternionSpeed = 0;
@@ -294,9 +295,8 @@ export class SourceFlowEngine {
     if (!this.commit(id, beat, beat, "FREE", true)) throw new Error("Phrase không vừa vùng sân.");
     this.update(beat); this.startedAt.copy(this.pose.root); this.previousRoot.copy(this.pose.root);
   }
-  request(id: string, beat: number, fade?: number, immediateGameplay = false) {
-    this.update(beat);
-    if (!this.current) return this.commit(id, beat, beat, "FREE");
+  private requestExit(id: string, beat: number, immediateGameplay: boolean) {
+    if (!this.current) return { dueBeat: beat, policy: "FREE" as ExitPolicy };
     const time = this.time(this.current, beat);
     const outgoing = this.current.phrase.spec;
     const incomingRole = this.phrases.get(id)?.spec.role;
@@ -311,20 +311,26 @@ export class SourceFlowEngine {
     const exit = direct ? { localSeconds: time, policy: "FREE" as ExitPolicy }
       : safeExitTime(outgoing, time, this.current.phrase.duration, this.policyOverride);
     const dueBeat = beat + (exit.localSeconds - time) * this.current.phrase.spec.referenceBpm / 60;
-    if (dueBeat > beat + 1e-6) {
+    return { dueBeat: dueBeat > beat + 1e-6 ? this.pending?.dueBeat ?? dueBeat : beat, policy: exit.policy };
+  }
+  request(id: string, beat: number, fade?: number, immediateGameplay = false) {
+    this.update(beat);
+    if (!this.current) return this.commit(id, beat, beat, "FREE");
+    const exit = this.requestExit(id, beat, immediateGameplay);
+    if (exit.dueBeat > beat + 1e-6) {
       // Coalesce repeated SPACE, but retain the first recovery deadline. A later
       // request can replace the target; it cannot postpone the exit forever.
-      this.pending = { id, requestedBeat: beat, dueBeat: this.pending?.dueBeat ?? dueBeat, policy: exit.policy, blendBeats: fade };
+      this.pending = { id, requestedBeat: beat, dueBeat: exit.dueBeat, policy: exit.policy, blendBeats: fade };
       return true;
     }
     this.pending = null; return this.commit(id, beat, beat, exit.policy, false, fade);
   }
   /** Read-only recovery pose for expanded-pool selection; V2.1 scoring is unchanged. */
-  private exitPose(beat: number) {
+  private exitPose(beat: number, dueOverride?: number) {
     if (!this.current) return { pose: clonePose(this.pose), due: beat };
     const time = this.time(this.current, beat);
     const exit = safeExitTime(this.current.phrase.spec, time, this.current.phrase.duration, this.policyOverride);
-    const due = this.pending?.dueBeat ?? beat + (exit.localSeconds - time) * this.current.phrase.spec.referenceBpm / 60;
+    const due = dueOverride ?? this.pending?.dueBeat ?? beat + (exit.localSeconds - time) * this.current.phrase.spec.referenceBpm / 60;
     let pose = this.sample(this.current, due);
     if (this.blend) {
       const from = "phrase" in this.blend.from ? this.sample(this.blend.from, due) : this.blend.from;
@@ -346,12 +352,12 @@ export class SourceFlowEngine {
     return { pose: clonePose(out.pose), due: out.due };
   }
   placementAtExit(id: string, beat: number, immediateGameplay = false) {
-    if (immediateGameplay && this.current
-      && (this.current.phrase.spec.role === "core" || this.current.phrase.spec.role === "idle")) {
+    const { dueBeat } = this.requestExit(id, beat, immediateGameplay);
+    if (dueBeat <= beat + 1e-6) {
       this.update(beat);
-      return this.placement(id); // Evaluate the actually displayed SPACE pose.
+      return this.placement(id);
     }
-    const { pose } = this.exitPose(beat);
+    const { pose } = this.exitPose(beat, dueBeat);
     return this.placement(id, pose.root, rootYaw(pose.rotations[0]));
   }
   /**
@@ -733,7 +739,7 @@ export class SourceFlowEngine {
         maxTransitionQuaternionDegPerSecond: this.maxTransitionQuaternionDegPerSecond,
         sourceYawRangeUnwrappedDeg: current ? [degrees(Math.min(...current.phrase.headings)), degrees(Math.max(...current.phrase.headings))] : null,
         policy: flare?'authored-power-move; upright-facing-only-at-entry-exit':current?.phrase.spec.role === "fixture" ? "fixture-spatial-only" : "audience-biased",
-        placementDecisions: [...this.placementDecisions.values()], predictionBudgetBpm: Math.max(180, this.bpm),
+        placementDecisions: [...this.placementDecisions.values()], predictionBudgetBpm: Math.max(DEMO_MAX_BPM, this.bpm),
         headingBlendProgress: this.blend ? clamp((this.latestBeat - this.blend.startBeat) / this.blend.headingDurationBeats, 0, 1) : 1,
       },
     };
