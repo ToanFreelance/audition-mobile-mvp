@@ -35,3 +35,14 @@ test("two-segment knee target preserves bone lengths and natural knee pole even 
     expect(sol.knee.z).toBeGreaterThan(0);
   }
 });
+
+test("a stage-authored anatomical pole bends the knee forward and away from the centre", () => {
+  const hip = new T.Vector3(.08, .78, 0);
+  const knee = new T.Vector3(-.055, .39, .13);
+  const ankle = new T.Vector3(.13,.08,0);
+  const goal = new T.Vector3(.13,.11,0);
+  const solved = kneeTarget(hip,knee,ankle,goal,new T.Vector3(.49,0,1));
+  expect(solved.knee.x).toBeGreaterThan(.15);
+  expect(solved.knee.z).toBeGreaterThan(.10);
+  expect(solved.ankle.distanceTo(goal)).toBeLessThan(1e-6);
+});

@@ -40,7 +40,7 @@ export function plantWeights(times: ArrayLike<number>, feet: readonly FootSample
 
 /** Two-bone world-space solution. Length and natural knee plane are conserved;
  * clamp near straight extension to avoid flipping the knee pole. */
-export function kneeTarget(hip: T.Vector3, knee: T.Vector3, ankle: T.Vector3, goal: T.Vector3) {
+export function kneeTarget(hip: T.Vector3, knee: T.Vector3, ankle: T.Vector3, goal: T.Vector3, poleDirection?: T.Vector3) {
   const upper = hip.distanceTo(knee), lower = knee.distanceTo(ankle);
   const axis = goal.clone().sub(hip);
   if (axis.lengthSq() < 1e-10) axis.copy(ankle).sub(hip);
@@ -48,7 +48,7 @@ export function kneeTarget(hip: T.Vector3, knee: T.Vector3, ankle: T.Vector3, go
   const d = T.MathUtils.clamp(axis.length(), Math.abs(upper - lower) + 1e-5, upper + lower - 1e-5);
   axis.normalize();
   const along = (upper * upper - lower * lower + d * d) / (2 * d);
-  const pole = knee.clone().sub(hip);
+  const pole = poleDirection?.clone() ?? knee.clone().sub(hip);
   pole.addScaledVector(axis, -pole.dot(axis));
   if (pole.lengthSq() < 1e-9) return { knee: knee.clone(), ankle: ankle.clone() };
   pole.normalize();
@@ -75,9 +75,9 @@ function aim(bone: T.Bone, child: T.Bone, goal: T.Vector3) {
   setWorldRotation(bone, bone.getWorldQuaternion(new T.Quaternion()).premultiply(swing));
 }
 
-export function stabilizeLeg(thigh: T.Bone, shin: T.Bone, foot: T.Bone, offset: T.Vector3) {
+export function stabilizeLeg(thigh: T.Bone, shin: T.Bone, foot: T.Bone, offset: T.Vector3, poleDirection?: T.Vector3) {
   const h = worldPosition(thigh), k = worldPosition(shin), a = worldPosition(foot);
-  const { knee, ankle } = kneeTarget(h, k, a, a.clone().add(offset));
+  const { knee, ankle } = kneeTarget(h, k, a, a.clone().add(offset), poleDirection);
   const footRotation = foot.getWorldQuaternion(new T.Quaternion());
   aim(thigh, shin, knee);
   aim(shin, foot, ankle);

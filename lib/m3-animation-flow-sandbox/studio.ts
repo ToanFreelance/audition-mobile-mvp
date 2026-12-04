@@ -1,65 +1,63 @@
 import { SOLO_SEQUENCE_COUNTS, soloCycle, turnDurationMs } from "../../game/solo-easy";
-import { WINDOWS } from "./fixtures";
+import { DANCE_PHRASES } from "./dance-phrases";
+import { FINISH_PHRASES } from "./finish-phrases";
+export { FINISH_PHRASES };
+export type FinishId = keyof typeof FINISH_PHRASES;
+export const DEFAULT_FINISH: FinishId = "spin";
 
 export const SONG = {
   title: "Pocket Voltage", bpm: 120, durationMs: 88000,
   audioUrl: "/api/m3-animation-flow-sandbox/song?v=pocket-voltage-1", introMs: 2000,
 } as const;
 
-type Motion = { source: string; start: number; end: number; label: string; group: "Basic" | "Intermediate" | "Advanced" | "Finish" };
-const window = (source: string, start: number, end: number, label: string, group: Motion["group"]): Motion =>
-  ({ source, start, end, label, group });
 export const LIBRARY = {
-  "pocket-groove": window("111_05", .6, 3, "Pocket Groove", "Basic"),
-  "step-point": window("94_08", 19.5, 22.7, "Point Step", "Basic"),
-  "swing-kick": window("93_03", 1.2, 3.45, "Swing Kick", "Basic"),
-  "twist-groove": window("141_12", .6, 2.6, "Twist Groove", "Basic"),
-  "heel-switch": window("85_04", 2, 4.4, "Heel Switch", "Basic"),
-  "swing-return": window("93_04", .8, 3.15, "Swing Return", "Intermediate"),
-  "cross-step": window("85_04", 5, 7.6, "Cross Step", "Intermediate"),
-  "upright-hit": window("85_11", 1.3, 3.8, "Upright Hit", "Intermediate"),
-  "point-and-turn": window("94_08", 9.6, 12, "Point & Turn", "Intermediate"),
-  "twist-release": window("141_12", 2.1, 4.4, "Twist Release", "Intermediate"),
-  "charleston-pulse": window("93_08", 2, 4.6, "Charleston Pulse", "Intermediate"),
-  "break-combo": window("85_04", 8.1, 12.2, "Break Combo", "Advanced"),
-  "fancy-swing": window("93_08", .45, 4.55, "Fancy Swing", "Advanced"),
-  "upright-break": window("85_11", 4.2, 8.2, "Upright Break", "Advanced"),
-  "step-accent": window("94_08", 18.2, 22.2, "Step Accent", "Advanced"),
-  "quick-feet": window("85_04", 13, 17, "Quick Feet", "Advanced"),
-  "finish-reach": window(WINDOWS.Finish.id, WINDOWS.Finish.start, WINDOWS.Finish.end, "Upright Reach", "Finish"),
-} as const;
+  ...Object.fromEntries(Object.entries(DANCE_PHRASES)),
+  ...Object.fromEntries(Object.entries(FINISH_PHRASES).map(([id, phrase]) => [id, { ...phrase, group: "Finish" as const }])),
+} as Record<string, { label:string; style:string; group: "Basic"|"Intermediate"|"Advanced"|"Finish" }>;
 export type MotionId = keyof typeof LIBRARY;
 export type StudioId = MotionId | "Ready" | "REST";
 type Cue = { readonly id: StudioId; readonly startMs: number; readonly endMs: number };
 const turnMs = turnDurationMs(SONG.bpm);
 const chart = soloCycle(1);
-const picks = (group: Motion["group"]) =>
-  (Object.keys(LIBRARY) as MotionId[]).filter(id => LIBRARY[id].group === group);
-const basic = picks("Basic"), intermediate = picks("Intermediate"), advanced = picks("Advanced");
-const createCues = () => {
+const picks = (group: string) =>
+  Object.keys(DANCE_PHRASES).filter(id => DANCE_PHRASES[id as keyof typeof DANCE_PHRASES].group === group);
+const groups = [picks("Basic"), picks("Intermediate"), picks("Advanced")];
+function createCues(): Cue[] {
   const cues: Cue[] = [{ id: "Ready", startMs: 0, endMs: SONG.introMs }];
-  for (let i = 0; i < chart.length;) {
-    const step = chart[i];
-    const group = step.level <= 3 ? basic : step.level <= 6 ? intermediate : advanced;
-    // Two-turn phrases for advanced moves, except when the next beat is the Level 9 Finish.
-    const count = group === advanced && chart[i+1]?.level === step.level && !chart[i+1]?.isFinish ? 2 : 1;
-    const id = step.isFinish ? "finish-reach" : group[cues.filter(c => group.includes(c.id as MotionId)).length % group.length];
-    cues.push({ id, startMs: SONG.introMs + i * turnMs, endMs: SONG.introMs + (i + count) * turnMs });
-    i += count;
-  }
-  // Deliberately not part of chart duration: only the source's onended stops the transport.
+  const used = [0,0,0];
+  chart.forEach((step,i) => {
+    const level = step.level;
+    // Keep the chart. Use unrepeated phrases first, staying in the intended
+    // difficulty group when possible and avoiding adjacent repeated styles.
+    const rank = level <= 3 ? 0 : level <= 6 ? 1 : 2;
+    const main = groups[rank];
+    const remaining = [...main.slice(used[rank]), ...groups.flatMap((g,j) => j === rank ? [] : g.slice(used[j]))];
+    const last = cues.at(-1)!.id;
+    const chosen = step.isFinish ? DEFAULT_FINISH :
+      remaining.find(id => LIBRARY[id].style !== LIBRARY[last]?.style) ??
+      remaining[0] ?? main[(i + level) % main.length];
+    if (!step.isFinish) {
+      const j = groups.findIndex(g=>g.includes(chosen));
+      const at = groups[j].indexOf(chosen);
+      // Preserve the complete unused pool when switching between styles.
+      if (at >= used[j]) {
+        const [entry] = groups[j].splice(at,1);
+        groups[j].splice(used[j]++,0,entry);
+      }
+    }
+    cues.push({ id:chosen, startMs:SONG.introMs+i*turnMs, endMs:SONG.introMs+(i+1)*turnMs });
+  });
   cues.push({ id: "REST", startMs: SONG.introMs + chart.length * turnMs, endMs: SONG.durationMs });
   return cues;
-};
+}
 export const STUDIO_CUES = createCues();
-export const ALLOWED_STUDIO_SOURCES = [...new Set(Object.values(LIBRARY).map(m => m.source))];
-
-export function readSong(timeMs: number) {
+export function readSong(timeMs: number, finish: FinishId = DEFAULT_FINISH) {
   const time = Math.min(SONG.durationMs, Math.max(0, timeMs));
   const i = Math.floor((time - SONG.introMs) / turnMs);
   const entry = chart[i];
   const cueIndex = STUDIO_CUES.findLastIndex(cue => time >= cue.startMs);
-  const cue = STUDIO_CUES[cueIndex];
+  const original = STUDIO_CUES[cueIndex];
+  const cue = original.id === DEFAULT_FINISH ? { ...original, id:finish } : original;
   return {
     time, cue, cueIndex, level: i >= chart.length ? 9 : entry?.level ?? 0,
     turn: Math.min(chart.length, Math.max(0, i + 1)), total: SOLO_SEQUENCE_COUNTS.reduce((a, b) => Number(a) + b, 0 as number),

@@ -5,7 +5,6 @@ import { HUMAN_CHARACTER_ASSET_URL, loadHumanAnimationLibrary } from "@/componen
 import { applyPublishedDanceRelease, loadPublishedDanceRelease } from "@/components/character/published-animation-library";
 import { M3_GAMEPLAY_BONE_PAIRS, retargetQuaterniusToM3 } from "@/components/character/m3-gameplay-retarget";
 import { disposeObjectResources } from "@/components/character/CharacterActor";
-import { LIBRARY } from "./studio";
 import { CMU_PIN, PHASES, WINDOWS, type Phase, type Pipeline } from "./fixtures";
 
 import { plantWeights, smoothstep, stabilizeLeg, type FootSample } from "./stance";
@@ -318,25 +317,6 @@ async function fetchCmu(id: string, signal: AbortSignal) {
     throw Error("Pinned CMU source unavailable: " + id);
   }
   return response.text();
-}
-
-export async function loadStudioClips(target: T.Skeleton, floor: number, signal: AbortSignal) {
-  const entries = Object.entries(LIBRARY);
-  // Limit bursts on mobile; each source is downloaded once per browser cache.
-  const bySource = new Map<string, string>();
-  const ids = [...new Set(entries.map(([, motion]) => motion.source))];
-  for (let i = 0; i < ids.length; i += 3) {
-    await Promise.all(ids.slice(i, i + 3).map(async id => bySource.set(id, await fetchCmu(id, signal))));
-  }
-  const clips: Record<string, T.AnimationClip> = {};
-  for (const [id, motion] of entries) {
-    signal.throwIfAborted();
-    // Yield to rendering between bakes on lower-powered phones.
-    await new Promise<void>(resolve => setTimeout(resolve, 0));
-    signal.throwIfAborted();
-    clips[id] = bakeCmuWindow(bySource.get(motion.source)!, "Dance A", target, floor, true, { ...motion, name: id }).clip;
-  }
-  return clips;
 }
 
 export async function loadPipeline(mode: Pipeline, target: T.Skeleton, floor: number, signal: AbortSignal) {

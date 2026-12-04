@@ -111,3 +111,16 @@ using a specific artist's choreography. Motion data from the [CMU Graphics Lab M
 Capture Database](https://mocap.cs.cmu.edu/); the [FAQ](https://mocap.cs.cmu.edu/faqs.php)
 allows use and redistribution, but not resale of the motion files themselves. The source
 route only mirrors allowlisted excerpts' files at the commit pinned in `fixtures.ts`.
+
+## V2.1 — Modern library, anchored stage
+
+The music sandbox is a new original beat-keyed stage score, distinct from the retained
+four-clip CMU comparison. Each score describes planted ankle positions, timed releases
+and hand/torso accents on a four-beat grid; the same score is baked against each
+accepted M3 bind skeleton. The old CMU excerpts are not counted toward the V2.1
+library. Small steps and complete turns are authored in stage coordinates; residual
+start/end placement is removed before the clip is baked, not clamped at runtime.
+Camera Fixed is a stationary shot at the original stage, not a camera tracking a
+moving bound. Select a Finish to audition it in isolation and set the song's Level 9
+Finish. Song clock, beat/turn budget and audio end semantics do not change.
+See [V2.1 source manifest](V21-MOTION-SOURCES.md).

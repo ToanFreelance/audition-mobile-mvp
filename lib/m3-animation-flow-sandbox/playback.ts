@@ -1,6 +1,6 @@
 import * as T from "three";
 import type { Phase, Pipeline } from "./fixtures";
-import { SONG, STUDIO_CUES, readSong, type StudioId } from "./studio";
+import { SONG, STUDIO_CUES, readSong, DEFAULT_FINISH, type FinishId, type StudioId } from "./studio";
 import type { SoleMarker } from "./pipelines";
 
 const UP = new T.Vector3(0, 1, 0);
@@ -22,6 +22,8 @@ export class SandboxPlayback {
   private next: Phase[] = [];
   private recovering = false;
   private songIndex = -1;
+  private requestedFinish: FinishId = DEFAULT_FINISH;
+  private finishPreview?: FinishId;
   private songTime = 0;
   private footPrev: T.Vector3[] | null = null;
   private plant: (T.Vector3 | null)[] = [null, null];
@@ -33,7 +35,7 @@ export class SandboxPlayback {
 
   constructor(private root: T.Group, private hips: T.Bone, private soles: SoleMarker[],
     private readonly clips: Record<string, T.AnimationClip>, private readonly bindRotation: T.Quaternion,
-    private readonly mode: Pipeline, private readonly floor: number, anatomicalForward: T.Vector3) {
+    private readonly mode: Pipeline, private readonly floor: number, anatomicalForward: T.Vector3, private readonly stageAuthored = false) {
     this.mixer = new T.AnimationMixer(root);
     root.updateMatrixWorld(true);
     this.parent = hips.parent!.matrixWorld.clone();
@@ -55,7 +57,7 @@ export class SandboxPlayback {
 
   private place(phase: string, first: boolean) {
     const clip = this.clips[phase].clone();
-    if (this.mode === "quaternius") return clip;
+    if (this.mode === "quaternius" || this.stageAuthored) return clip;
     const position = clip.tracks.find(t => t.name === this.hips.uuid + ".position")!;
     const rotation = clip.tracks.find(t => t.name === this.hips.uuid + ".quaternion")!;
     const entry = new T.Vector3().fromArray(position.values, first ? position.values.length - 3 : 0).applyMatrix4(this.parent);
@@ -105,31 +107,16 @@ export class SandboxPlayback {
     return true;
   }
 
-  /** Predict the fixed shot from baked tracks without touching mixer state. */
-  songTravel() {
-    const path = [new T.Vector3()];
-    let position = new T.Vector3();
-    let heading = 0;
-    for (const cue of STUDIO_CUES) {
-      if (cue.id === "Ready") continue;
-      const clip = this.clips[cue.id];
-      const motion = clip.tracks.find(t => t.name === this.hips.uuid + ".position")!;
-      const rotation = clip.tracks.find(t => t.name === this.hips.uuid + ".quaternion")!;
-      const first = new T.Vector3().fromArray(motion.values).applyMatrix4(this.parent);
-      const turn = shortestTurn(heading - this.worldYaw(new T.Quaternion().fromArray(rotation.values)));
-      const clipStart = position;
-      for (let i = 0; i < motion.values.length; i += 3) {
-        position = new T.Vector3().fromArray(motion.values, i).applyMatrix4(this.parent)
-          .sub(first).applyAxisAngle(UP, turn).add(clipStart);
-        position.y = 0;
-        path.push(position);
-      }
-      heading = this.worldYaw(new T.Quaternion().fromArray(rotation.values, rotation.values.length - 4)) + turn;
-    }
-    return path;
+  beginFinish(id: FinishId) {
+    this.beginSong(id);
+    this.songIndex = -1;
+    this.finishPreview = id;
+    this.enter(id, .125);
   }
 
-  beginSong() {
+  beginSong(finish: FinishId = DEFAULT_FINISH) {
+    this.requestedFinish = finish;
+    this.finishPreview = undefined;
     this.release(this.outgoing);
     this.release(this.active);
     this.outgoing = this.active = null;
@@ -140,12 +127,12 @@ export class SandboxPlayback {
     this.songIndex = 0;
     this.songTime = 0;
     this.enter("Ready", 0);
-    this.active!.age = this.active!.clip.duration;
+    if (!this.stageAuthored) this.active!.age = this.active!.clip.duration;
     this.advance(0, SONG.bpm, .5);
   }
 
   advanceSong(timeMs: number, fadeBeats: number) {
-    const song = readSong(Math.max(timeMs, this.songTime));
+    const song = readSong(Math.max(timeMs, this.songTime), this.requestedFinish);
     // Consume boundaries in order on a delayed frame, using audio time only.
     // No unbounded per-frame catchup, no restarting or adding global turns.
     while (this.songIndex < song.cueIndex) {
@@ -153,7 +140,7 @@ export class SandboxPlayback {
       this.advance((cue.startMs - this.songTime) / 1000, SONG.bpm, fadeBeats);
       this.songTime = cue.startMs;
       this.songIndex++;
-      const id: StudioId = cue.id;
+      const id: StudioId = cue.id === DEFAULT_FINISH ? this.requestedFinish : cue.id;
       const rate = id === "REST" ? 1 : this.clips[id].duration / ((cue.endMs - cue.startMs) / 1000);
       this.enter(id, fadeBeats * 60 / SONG.bpm, rate);
     }
@@ -199,7 +186,8 @@ export class SandboxPlayback {
       x: root.x - this.anchor.x, z: root.z - this.anchor.z,
       pelvis: root.y - this.floor, yaw: this.worldYaw(this.hips.quaternion), feet };
     if (this.songIndex < 0 && !this.outgoing && snap.progress >= 1) {
-      if (phase === "Finish") {
+      if (phase === "Finish" || phase === this.finishPreview) {
+        this.finishPreview = undefined;
         this.recovering = true;
         this.enter("REST", fadeBeats * 60 / bpm);
       } else if (this.next.length) this.enter(this.next.shift()!, fadeBeats * 60 / bpm);
