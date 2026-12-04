@@ -38,3 +38,10 @@
   .layout { grid-template-columns: minmax(0, 1.8fr) minmax(280px, 1fr); }
   .panel { padding: 16px; }
 }
+.songHud { display:grid; gap:8px; padding:10px 12px 12px; background:#0e192c; border-top:1px solid #2b3b57; }
+.songTitle,.songMeta{ display:flex; flex-wrap:wrap; justify-content:space-between; gap:3px 12px; font-variant-numeric:tabular-nums; }
+.songTitle span,.songMeta{ color:#b9c8e2; font-size:12px; }
+.songMeta [data-finish=true]{ color:#ff9eaa; font-weight:800; }
+.beats{ display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:4px; }
+.beats span{ background:#172842; border:1px solid #334d71; border-radius:5px; color:#aec1df; text-align:center; font-size:11px; }
+.beats [data-active=true]{ background:#83ebd1; color:#10202a; border-color:#83ebd1; font-weight:800; }

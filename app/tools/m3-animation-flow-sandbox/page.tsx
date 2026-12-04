@@ -4,12 +4,14 @@ import { useEffect, useRef, useState } from "react";
 import * as T from "three";
 import { M3CharacterAssembler } from "@/components/character/m3-character-assembler";
 import { LOOKS, WINDOWS, type Rig, type Pipeline } from "@/lib/m3-animation-flow-sandbox/fixtures";
-import { bone, loadPipeline, soleMarkers } from "@/lib/m3-animation-flow-sandbox/pipelines";
+import { bone, loadPipeline, loadStudioClips, soleMarkers } from "@/lib/m3-animation-flow-sandbox/pipelines";
 import { SandboxPlayback, type Snapshot } from "@/lib/m3-animation-flow-sandbox/playback";
+import { WebAudioTransport, createWebAudioContext } from "@/game/web-audio-transport";
+import { fixedSongRadius, LIBRARY, SONG, readSong } from "@/lib/m3-animation-flow-sandbox/studio";
 import styles from "./sandbox.module.css";
 
 const DEFAULTS = { bpm: 120, fade: .5 };
-type Run = { playback: SandboxPlayback; audio: AudioContext | null; previous: number };
+type Run = { playback: SandboxPlayback; audio: AudioContext | null; previous: number; prepareStudio: () => Promise<SandboxPlayback>; studio?: SandboxPlayback; transport?: WebAudioTransport };
 const vector = () => new T.Vector3();
 const decimal = (x: number) => x.toFixed(3);
 const degrees = (x: number) => (x * 180 / Math.PI).toFixed(1);
@@ -24,11 +26,15 @@ export default function Lab() {
   const [fade, setFade] = useState(DEFAULTS.fade);
   const [angle, setAngle] = useState<"front"|"side"|"rear">("front");
   const angleRef = useRef(angle);
+  const [tracking, setTracking] = useState<"follow" | "fixed">("follow");
+  const trackingRef = useRef(tracking);
   const [ready, setReady] = useState(false);
   const [enabled, setEnabled] = useState(false);
   const [label, setLabel] = useState("Loading actual VRM and motion…");
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
+  const [song, setSong] = useState<ReturnType<typeof readSong> | null>(null);
+  const [songState, setSongState] = useState<"idle" | "loading" | "playing" | "ended">("idle");
   const [snap, setSnap] = useState<Snapshot | null>(null);
 
   useEffect(() => {
@@ -51,11 +57,11 @@ export default function Lab() {
     key.position.set(3, 4, 5); fill.position.set(-2, 2, -3);
     scene.add(light, key, fill);
     const camera = new T.PerspectiveCamera(32, 1, .025, 30);
-    const fit = (playerHeight: number, worldCenter: T.Vector3, bearing: number) => {
+    const fit = (playerHeight: number, worldCenter: T.Vector3, bearing: number, minimumRadius = 0) => {
       camera.aspect = host.clientWidth / Math.max(1, host.clientHeight);
       const vertical = playerHeight * 1.46;
       const effective = Math.max(vertical, playerHeight * 1.25 / camera.aspect);
-      const radius = effective / (2 * Math.tan(T.MathUtils.degToRad(16)));
+      const radius = Math.max(minimumRadius, effective / (2 * Math.tan(T.MathUtils.degToRad(16))));
       camera.position.set(worldCenter.x + radius * Math.sin(bearing), worldCenter.y + playerHeight * .18,
         worldCenter.z + radius * Math.cos(bearing));
       camera.lookAt(worldCenter);
@@ -65,8 +71,10 @@ export default function Lab() {
       event.preventDefault();
       abort.abort();
       cancelAnimationFrame(raf);
+      void control?.transport?.destroy();
       if (control?.audio) void control.audio.close().catch(() => {});
       run.current = null;
+      setSongState("idle"); setSong(null);
       setReady(false); setEnabled(false); setError("WebGL context lost. Retry to reload the real rig.");
       delete host.dataset.renderer;
     };
@@ -109,17 +117,42 @@ export default function Lab() {
         if (abort.signal.aborted) return;
         playback = new SandboxPlayback(assembly.root, hips, soles, result.clips, result.bindRotation, mode, floor, facing);
         const player = playback;
-        const c: Run = { playback, audio: null, previous: 0 };
+        let studio: SandboxPlayback | undefined;
+        let fixedCenter: T.Vector3 | undefined;
+        let fixedPath: T.Vector3[] = [];
+        let fixedViewKey = "";
+        let fixedRadius = 0;
+        const c: Run = { playback, audio: null, previous: 0, async prepareStudio() {
+          if (studio) return studio;
+          const clips = await loadStudioClips(skel, floor, abort.signal);
+          abort.signal.throwIfAborted();
+          // The silent comparison mixer must not write the same skeleton while the score owns it.
+          player.dispose();
+          studio = new SandboxPlayback(assembly!.root, hips, soles,
+            { ...result.clips, ...clips, Ready: result.clips.REST }, result.bindRotation, "cmu", floor, facing.clone());
+          const path = studio.songTravel();
+          const pivot = new T.Box3().setFromPoints(path).getCenter(vector());
+          fixedCenter = center.clone().add(pivot);
+          fixedPath = path.map(p => p.clone().sub(pivot));
+          return studio;
+        } };
         control = c;
         run.current = c;
         const look = LOOKS[rig];
         let skinned = 0;
-        assembly.root.traverse(obj => { if ((obj as T.SkinnedMesh).isSkinnedMesh) skinned++; });
+        assembly.root.traverse(obj => {
+          if (!(obj as T.SkinnedMesh).isSkinnedMesh) return;
+          // The preview can translate the pelvis across the floor while the
+          // SkinnedMesh object/bind-space bounds stay at the original anchor.
+          obj.frustumCulled = false;
+          skinned++;
+        });
         host.dataset.skinned = String(skinned);
         host.dataset.wardrobe = look.m3Outfit.top + "/" + look.m3Outfit.bottom;
         host.dataset.rig = rig;
         host.dataset.pipeline = mode;
         host.dataset.bones = String(result.mapped);
+        host.dataset.supportFrames = JSON.stringify(result.supportFrames ?? {});
         host.dataset.bindDelta = String(assembly.maxBindDelta);
         setLabel(result.source);
         const head = bone(skel, "head");
@@ -133,9 +166,25 @@ export default function Lab() {
           const seconds = !document.hidden && elapsed <= .25 ? Math.max(0, elapsed) : 0;
           c.previous = time;
           const { bpm, fade } = settings.current;
-          const sample = player.advance(seconds, bpm, fade);
+          const score = c.transport && c.studio ? readSong(c.transport.getCurrentTimeMs()) : null;
+          const sample = score && c.studio ? c.studio.advanceSong(score.time, fade) : player.advance(seconds, bpm, fade);
+          if (score) host.dataset.song = JSON.stringify(score);
           const offset = angleRef.current === "side" ? Math.PI / 2 : angleRef.current === "rear" ? Math.PI : 0;
-          fit(height, center.clone().add(new T.Vector3(sample.x, 0, sample.z)), frontalBearing + offset);
+          const fixed = trackingRef.current === "fixed";
+          const bearing = frontalBearing + offset;
+          if (score && fixed && fixedCenter) {
+            const key = host.clientWidth + "/" + host.clientHeight + "/" + bearing;
+            if (fixedViewKey !== key) {
+              fixedViewKey = key;
+              fixedRadius = fixedSongRadius(fixedPath, bearing, height,
+                host.clientWidth / Math.max(1, host.clientHeight), Math.tan(Math.PI * 16 / 180));
+            }
+            fit(height, fixedCenter, bearing, fixedRadius);
+          } else {
+            const viewCenter = fixed ? center : center.clone().add(new T.Vector3(sample.x, 0, sample.z));
+            fit(fixed ? height * 1.34 : height, viewCenter, bearing);
+          }
+          host.dataset.camera = trackingRef.current;
           gl.render(scene, camera);
           const pts = [head, hips, ...hands, ...feet].map(b => {
             const point = b.getWorldPosition(vector()).project(camera);
@@ -145,10 +194,14 @@ export default function Lab() {
           const lateral = thighs[0].getWorldPosition(vector()).sub(thighs[1].getWorldPosition(vector()));
           lateral.y = 0;
           const stanceWidth = lateral.normalize().dot(feet[0].getWorldPosition(vector()).sub(feet[1].getWorldPosition(vector())));
-          host.dataset.snapshot = JSON.stringify({ ...sample, jointsNdc: pts, stanceWidth,
+          host.dataset.snapshot = JSON.stringify({ ...sample, jointsNdc: pts, stanceWidth, cameraPosition: camera.position.toArray(),
             draws: gl.info.render.calls, triangles: gl.info.render.triangles });
-          if (time - lastReport >= .10 || lastReport < 0) {
+          if (time - lastReport >= .045 || lastReport < 0) {
             setSnap(sample);
+            if (score) {
+              setSong(score);
+              if (!c.transport?.playing && score.ended) setSongState("ended");
+            }
             lastReport = time;
           }
           raf = requestAnimationFrame(frame);
@@ -165,8 +218,9 @@ export default function Lab() {
     return () => {
       abort.abort(); cancelAnimationFrame(raf); resize?.disconnect();
       run.current = null;
+      void control?.transport?.destroy();
       if (control?.audio) void control.audio.close().catch(() => {});
-      playback?.dispose();
+      (control?.studio ?? playback)?.dispose();
       if (assembly) { scene.remove(assembly.root); assembly.dispose(); }
       grid.geometry.dispose();
       const materials = Array.isArray(grid.material) ? grid.material : [grid.material];
@@ -175,21 +229,21 @@ export default function Lab() {
       renderer?.dispose();
       renderer?.forceContextLoss();
       renderer?.domElement.remove();
-      for (const key of ["renderer", "skinned", "wardrobe", "rig", "pipeline", "bones", "bindDelta", "snapshot"]) {
+      for (const key of ["renderer", "skinned", "wardrobe", "rig", "pipeline", "bones", "supportFrames", "camera", "bindDelta", "snapshot", "song"]) {
         delete host.dataset[key];
       }
     };
   }, [rig, mode, retry]);
 
   function reset() {
-    setReady(false); setEnabled(false); setSnap(null); setError(""); setLabel("Loading actual VRM and motion…");
+    setSongState("idle"); setSong(null); setReady(false); setEnabled(false); setSnap(null); setError(""); setLabel("Loading actual VRM and motion…");
   }
 
   async function enable() {
     const c = run.current;
     if (!c) return;
     try {
-      c.audio ??= new AudioContext();
+      c.audio ??= createWebAudioContext();
       await c.audio.resume();
       if (run.current !== c) return;
       if (c.audio.state !== "running") throw Error("WebAudio is not running");
@@ -201,38 +255,79 @@ export default function Lab() {
     }
   }
 
+  async function playSong() {
+    const c = run.current;
+    if (!c || mode !== "cmu" || songState === "loading" || songState === "playing") return;
+    setSongState("loading"); setError("");
+    try {
+      // Unlock before fetching or baking; required by iOS gesture policy.
+      c.audio ??= createWebAudioContext();
+      c.transport ??= new WebAudioTransport(SONG.audioUrl, c.audio, "force-cache");
+      await c.transport.unlock();
+      await c.transport.prepare();
+      if (run.current !== c) return;
+      c.studio = await c.prepareStudio();
+      if (run.current !== c) return;
+      c.studio.beginSong();
+      c.transport.reset();
+      await c.transport.play();
+      if (run.current === c) setSongState("playing");
+    } catch (cause) {
+      if (run.current === c) {
+        setSongState("idle");
+        setError(cause instanceof Error ? cause.message : "Song unavailable");
+      }
+    }
+  }
+
   function transition(kind: "dance" | "finish" | "auto") {
     run.current?.playback.request(kind, settings.current.bpm, settings.current.fade);
   }
 
-  const locked = !ready || !enabled || Boolean(snap?.previous) || snap?.phase === "Finish" ||
+  const musicMode = songState !== "idle" || Boolean(song);
+  const locked = musicMode || !ready || !enabled || Boolean(snap?.previous) || snap?.phase === "Finish" ||
     Boolean(snap?.recovering);
   return (
     <main className={styles.lab}>
       <header>
-        <p className={styles.kicker}>AUDITION · MOTION R&amp;D / 01</p>
-        <h1>Animation Flow Lab</h1>
-        <p>Two production M3 rigs. One isolated motion sandbox.</p>
+        <p className={styles.kicker}>AUDITION · M3 MOTION / 02</p>
+        <h1>M3 Dance Animation Studio</h1>
+        <p>Two selectable M3 rigs. One full track. Dance library preview only.</p>
       </header>
       <div className={styles.layout}>
         <section className={styles.screen} aria-label="Stage">
           <div className={styles.stage} ref={mount} data-testid="stage" data-ready={ready}>
             {!ready && <div className={styles.loading}>{error ? "Stage unavailable" : "Loading actual VRM and motion…"}</div>}
-            {ready && <div className={styles.badge}>{mode === "cmu" ? "CMU CANDIDATE" : "QUATERNIUS BASELINE"} · WEBGL</div>}
+            {ready && <div className={styles.badge}>{mode === "cmu" ? "CMU V1.1 AFTER" : mode === "cmu-v1" ? "CMU V1 BEFORE" : "QUATERNIUS BASELINE"} · WEBGL</div>}
           </div>
           <div className={styles.caption}>
-            <span>{label}</span>
+            <span>{musicMode ? "M3 · contact-aware retarget" : label}</span>
             <span>{snap?.phase ?? "—"}{snap?.previous ? " ← " + snap.previous : ""}</span>
+          </div>
+          <div className={styles.songHud} data-testid="song-hud" aria-label="Song playback">
+            <div className={styles.songTitle}><strong>{SONG.title}</strong><span>{SONG.bpm} BPM · {songState === "ended" ? "AUDIO END" : songState === "loading" ? "Preparing…" : songState === "playing" ? "Playing" : "Ready"}</span></div>
+            <div className={styles.beats} aria-label={`Beat ${song?.beat ?? 1} of 4`}>
+              {[1,2,3,4].map(i => <span key={i} data-active={song?.beat === i}>{i}</span>)}
+            </div>
+            <div className={styles.songMeta}>
+              <span>{song?.level ? "Level " + song.level : "Ready"} · Turn {song?.turn ?? 0}/{song?.total ?? readSong(0).total}</span>
+              <span data-finish={song?.cue.id.startsWith("finish")}>{song && song.cue.id in LIBRARY
+                ? (song.cue.id.startsWith("finish") ? "Finish · " : "") + LIBRARY[song.cue.id as keyof typeof LIBRARY].label + " · " + song.cue.id
+                : song?.cue.id ?? "Ready"}</span>
+            </div>
           </div>
         </section>
         <aside className={styles.panel} aria-label="Playback controls">
+          <button className={styles.primary} type="button" disabled={!ready || mode !== "cmu" || songState === "loading" || songState === "playing"}
+            onClick={() => void playSong()}>{songState === "loading" ? "Preparing motion library…" : songState === "ended" ? "Play full song again" : "Play full song"}</button>
           <div className={styles.selects}>
             <label>Character<select value={rig} onChange={event => { reset(); setRig(event.target.value as Rig); }}>
               <option value="m3-drophunter">M3 Drophunter</option>
               <option value="m3-neurohacker">M3 Neurohacker</option>
             </select></label>
             <label>Pipeline<select value={mode} onChange={event => { reset(); setMode(event.target.value as Pipeline); }}>
-              <option value="cmu">CMU Animation Flow</option>
+              <option value="cmu">CMU V1.1 After</option>
+              <option value="cmu-v1">CMU V1 Before</option>
               <option value="quaternius">Quaternius baseline</option>
             </select></label>
             <label>Camera<select value={angle} onChange={e => {
@@ -241,6 +336,12 @@ export default function Lab() {
               <option value="front">Front · full body</option><option value="side">Side · feet</option>
               <option value="rear">Rear · wardrobe</option>
             </select></label>
+            <label>Camera tracking<select value={tracking} onChange={event => {
+              const value = event.target.value as typeof tracking;
+              trackingRef.current = value; setTracking(value);
+            }}>
+              <option value="follow">Follow root</option><option value="fixed">Fixed stage</option>
+            </select></label>
           </div>
           <div className={styles.selects}>
             <label>BPM <output>{bpm}</output><input aria-label="BPM" type="range" min="90" max="180" step="5" value={bpm}
@@ -248,7 +349,7 @@ export default function Lab() {
             <label>Crossfade <output>{fade.toFixed(2)} beat</output><input aria-label="Crossfade" type="range" min=".25" max="1" step=".25" value={fade}
               onChange={e => { const value = e.target.valueAsNumber; setFade(value); settings.current = { ...settings.current, fade: value }; }} /></label>
           </div>
-          {!enabled && <button className={styles.primary} type="button" disabled={!ready} onClick={() => void enable()}>Enable playback</button>}
+          {!enabled && !musicMode && <button className={styles.primary} type="button" disabled={!ready} onClick={() => void enable()}>Enable playback</button>}
           <div className={styles.actions}>
             <button type="button" disabled={locked} onClick={() => transition("auto")}>Auto sequence</button>
             <button type="button" disabled={locked} onClick={() => transition("dance")}>Dance transition</button>
@@ -262,7 +363,8 @@ export default function Lab() {
             <div><dt>Sole contact L / R</dt><dd>{snap ? snap.feet.map(f => f.contact ? "near" : "off").join(" / ") : "—"}</dd></div>
             <div><dt>Blend</dt><dd>{snap ? Math.round(snap.blend * 100) + "%" : "—"}</dd></div>
           </dl>
-          <p className={styles.note}>{snap && mode === "cmu" ? WINDOWS[snap.phase].label + " · " : ""}Sole contact is a height/speed proxy, not foot lock. Silent WebAudio drives this demo only.</p>
+          <p className={styles.note}>{snap && mode !== "quaternius" && snap.phase in WINDOWS
+            ? WINDOWS[snap.phase as keyof typeof WINDOWS].label + " · " : ""}Contact is a proxy. The four-clip controls below the song button retain the V1.1 comparison; the full track uses the new library at fixed 120 BPM.</p>
         </aside>
       </div>
       <footer>Not gameplay. No motion or timing is exported back to the match.</footer>

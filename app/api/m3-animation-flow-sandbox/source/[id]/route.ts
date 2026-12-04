@@ -1,10 +1,12 @@
 import { CMU_PIN, WINDOWS } from "@/lib/m3-animation-flow-sandbox/fixtures";
 
+import { ALLOWED_STUDIO_SOURCES } from "@/lib/m3-animation-flow-sandbox/studio";
+
 export const runtime = "nodejs";
 
 export async function GET(_request: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  if (!Object.values(WINDOWS).some(window => window.id === id)) {
+  if (!ALLOWED_STUDIO_SOURCES.includes(id) && !Object.values(WINDOWS).some(window => window.id === id)) {
     return Response.json({ error: "CMU fixture not allowed" }, { status: 404 });
   }
   const subject = id.split("_")[0].padStart(3, "0");

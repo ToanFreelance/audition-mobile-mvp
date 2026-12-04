@@ -7,7 +7,7 @@ export const WINDOWS = {
   "REST": { id: "83_01", start: 3.65, end: 5.2, label: "Close and settle" },
 } as const;
 export type Phase = keyof typeof WINDOWS;
-export type Pipeline = "cmu" | "quaternius";
+export type Pipeline = "cmu" | "cmu-v1" | "quaternius";
 export const PHASES = Object.keys(WINDOWS) as Phase[];
 export const LOOKS = {
   "m3-drophunter": { hairStyle: "short", hairColor: "red",
