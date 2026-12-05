@@ -1,6 +1,6 @@
 export const RIGS=Object.freeze(['drophunter','neurohacker']);
 export const STATUS=Object.freeze({ready:'Ready','needs-refinement':'Needs refinement',failed:'Failed','not-exercised':'Not exercised'});
-export const PACK_SHA256='18bb036980b0724042c2d59fd5d0e6386912dcc60f7030fa40c7147a43d1e0c7';
+export const PACK_SHA256='2a9bad1b9c0ed3df143b10d45ea269b6483abc784e29373ec0388427de049b1f';
 const ALLOWED=new Set(['hips','spine','chest','upperChest','neck','head','leftShoulder','rightShoulder','leftUpperArm','rightUpperArm','leftLowerArm','rightLowerArm','leftHand','rightHand','leftUpperLeg','rightUpperLeg','leftLowerLeg','rightLowerLeg','leftFoot','rightFoot','leftToes','rightToes',...['left','right'].flatMap(s=>['ThumbMetacarpal','ThumbProximal','ThumbDistal',...['Index','Middle','Ring','Little'].flatMap(f=>['Proximal','Intermediate','Distal'].map(p=>f+p))].map(k=>s+k))]);
 function arr16(str,len,inv){
  if(typeof str!=='string')throw Error('Retarget track thiếu dữ liệu.');
@@ -64,4 +64,19 @@ export function sampleRig(c,p,meta,inGame,decodedIdle){
  if(meta.nativeLoop||meta.category==='Idle')return poseAt(c,p%length*c.fps);
  const fade=Math.min(.28,length*.18),phase=(p-length)%(length+fade);
  return phase<fade?mix(poseAt(c,c.frames-1),poseAt(c,0),phase/fade):poseAt(c,(phase-fade)*c.fps);
+}
+
+
+// This offset is in the presentation layer only: the incoming action starts
+// at the cue; its own root trajectory plus an eased residual returns to stage.
+export const ANCHOR_SPEED_MPS = 1.25;
+export function planAnchor(prior, incoming, poseSeconds) {
+ if(!prior||!incoming)return null;
+ const x=prior.hip[0]-incoming.hip[0],z=prior.hip[2]-incoming.hip[2];
+ return { x,z, seconds:Math.max(poseSeconds,1.5*Math.hypot(x,z)/ANCHOR_SPEED_MPS) };
+}
+export function applyAnchor(pose,incoming,plan,elapsed) {
+ if(!plan||elapsed>=plan.seconds)return pose;
+ const t=Math.max(0,Math.min(1,elapsed/plan.seconds)), residual=1-t*t*(3-2*t);
+ return {...pose,hip:[incoming.hip[0]+residual*plan.x,pose.hip[1],incoming.hip[2]+residual*plan.z]};
 }

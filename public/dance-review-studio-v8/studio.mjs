@@ -1,5 +1,5 @@
 import {VERSION,DEMO_CUES,DEMO_MISS_TURN,adaptFinish,phasePlan,finishWindow,shuffleBag,motionTab,BANK_DIGEST,STATUSES,matching,permutation,CUES,cursor,sample,blend,movingSample,reviewRows,toCSV,parseReview} from './core.mjs';
-import {RIGS,STATUS,PACK_SHA256,validatePack,decodeClip,sampleRig,mix} from './actor-core.mjs';
+import {RIGS,STATUS,PACK_SHA256,validatePack,decodeClip,sampleRig,mix,planAnchor,applyAnchor} from './actor-core.mjs';
 const $=id=>document.getElementById(id);
 const list=$('list'),stage=$('stage'),canvas=$('avatar'),ctx=canvas.getContext('2d');
 const STORE='audition.review.v8';
@@ -59,9 +59,9 @@ async function openRigBank(bytes){
  if(bytes.byteLength>18_000_000)throw Error('Rig Pack quá lớn.');
  const digest=new Uint8Array(await crypto.subtle.digest('SHA-256',bytes));
  const hash=Array.from(digest,x=>x.toString(16).padStart(2,'0')).join('');
- if(hash!==PACK_SHA256)throw Error('Rig Pack không khớp đúng bản V8.');
+ if(hash!==PACK_SHA256)throw Error('Rig Pack không khớp đúng bản V8-R2.');
  rigBank=validatePack(JSON.parse(new TextDecoder().decode(bytes)),bank);rigCache.clear();
- $('rigFileStatus').textContent='Rig Pack V8 đã nạp. Trạng thái tách riêng cho từng rig.';render();redraw=true;actorUI();
+ $('rigFileStatus').textContent='Rig Pack V8-R2 đã nạp. Trạng thái tách riêng cho từng rig.';render();redraw=true;actorUI();
 }
 function status(rig,id){return rigBank?.rigs[rig]?.status[id]??'not-exercised';}
 function rigClip(id){
@@ -78,7 +78,7 @@ function actorUI(){
  if(isActor()){
   if(actorState?.rig===character&&actorState.error)msg='Không mở được model M3: '+actorState.error;
   else if(!actorState?.ready||actorState.rig!==character)msg='Đang chuẩn bị model M3…';
-  else if(!rigBank)msg='Nạp Rig Pack V8 để xem chuyển động M3.';
+  else if(!rigBank)msg='Nạp Rig Pack V8-R2 để xem chuyển động M3.';
   else if(activeClip&&status(character,activeClip.id)!=='ready')msg=STATUS[status(character,activeClip.id)]+(rigClip(activeClip.id)?' · Bản chẩn đoán, chưa đạt nghiệm thu.':' · Không có clip M3 cho motion này.');
  }
  label.textContent=msg;label.hidden=!msg;
@@ -88,7 +88,9 @@ function sendActor(payload){
  frame.contentWindow?.postMessage({rig:character,angle:viewAngle,tracking,preset,...payload},location.origin);
 }
 function selectCharacter(){
- character=$('character').value;poseSnapshot=null;
+ const selected=$('character').value;
+ if(fade&&selected!==character){fade.anchor=null;fade.actorDisabled=true;}
+ character=selected;poseSnapshot=null;
  if(isActor()&&!frameSource){frameSource=true;frame.src=actorPath;}
  actorUI();redraw=true;sendActor({type:'v8-config'});
 }
@@ -103,16 +105,16 @@ function actorPose(t=sceneTime){
  if(!isActor()||!activeClip)return null;
  const idle=rigClip(bank.idleId);
  const m=activeClip,target=sampleRig(rigClip(m.id),position,m,!!run||postIdle,idle);
- if(!target||!fade)return target;
+ if(!target||!fade||fade.actorDisabled)return target;
  const elapsed=Math.max(0,t-fade.start);
- if(elapsed>=fade.seconds)return target;
+ if(elapsed>=fade.seconds)return applyAnchor(target,target,fade.anchor,elapsed);
  const prev=fade.previous,prior=poseSnapshot||sampleRig(rigClip(prev.id),fade.offset+elapsed,prev,!!run||postIdle,idle);
- return mix(prior,target,elapsed/fade.seconds);
+ return applyAnchor(mix(prior,target,elapsed/fade.seconds),target,fade.anchor,elapsed);
 }
 function updateActor(){
  if(!isActor())return;
  const p=actorPose();
- const motionRadius=Math.max(rigClip(activeClip?.id)?.radius??0,fade?rigClip(fade.previous.id)?.radius??0:0);
+ const motionRadius=Math.max(rigClip(activeClip?.id)?.radius??0,fade?rigClip(fade.previous.id)?.radius??0:0,Math.hypot(p?.hip[0]??0,p?.hip[2]??0));
  if(p)sendActor({type:'v8-pose',id:activeClip.id,rot:p.rot,hip:p.hip,root:[0,0,0],motionRadius});
  else sendActor({type:'v8-pose',id:null,rot:{},hip:[0,0,0],root:[0,0,0]});
 }
@@ -183,12 +185,14 @@ function tab(t){
 function activate(id,animate=true,t=sceneTime,remember=true,seconds=null,fadeLength=.42){
   redraw=true;
   const previous=activeClip,snapshot=fade?visiblePose(t):null,previousPosition=position;
-  poseSnapshot=fade?actorPose(t):null;
+  const priorActor=animate&&previous?actorPose(t):null;
+  poseSnapshot=fade?priorActor:null;
   const incoming=clip(id);
   activeClip=seconds===null?incoming:adaptFinish(incoming,seconds);framingPeer=animate?previous:null;
   if(remember) current[motionTab(activeClip)]=id;
   position=0;
-  fade=animate&&previous?{previous,offset:previousPosition,start:t,seconds:fadeLength,snapshot}:null;
+  const actorStart=priorActor?sampleRig(rigClip(id),0,activeClip,!!run||postIdle,rigClip(bank.idleId)):null;
+  fade=animate&&previous?{previous,offset:previousPosition,start:t,seconds:fadeLength,snapshot,anchor:planAnchor(priorActor,actorStart,fadeLength)}:null;
   $('playing').textContent=id+' · '+activeClip.title;
   $('playing').title=activeClip.title;actorUI();
 }
@@ -463,7 +467,7 @@ function tick(now){
     if(position>=until){position=until;advance(1,true);render();}
     showBeat(-1);
   }
-  if(fade&&sceneTime-fade.start>=fade.seconds)fade=null;
+  if(fade&&sceneTime-fade.start>=Math.max(fade.seconds,fade.anchor?.seconds??0))fade=null;
   if(playing||redraw){if(!isActor()){measured=visiblePose();renderStage(measured);}else if(redraw||now-lastPush>=29){updateActor();lastPush=now;}redraw=false;}
   if(activeClip)$('progress').textContent=run?format(run.seconds):format(position)+' / '+format(activeClip.duration);
   requestAnimationFrame(tick);

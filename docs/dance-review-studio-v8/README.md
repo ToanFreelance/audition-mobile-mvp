@@ -1,18 +1,48 @@
-# M3 Character Review Studio V8
+# M3 Character Review Studio V8-R2
 
-Isolated scope: static review UI in `public/dance-review-studio-v8/` and one Next.js renderer route
-`/tools/m3-character-review-studio-v8/actor`. Baseline: `021466fa5b0772508b713cdbdd4ecfbc13f67038`.
-No production gameplay, catalogue, wardrobe asset, timing, CI or database changes.
+Private **review sandbox**, not a production gameplay or wardrobe change.
+Parent: `74b561339b383de57acd6d51919327a84f8db152`. This final focused pass
+keeps the 190 V7 catalogue records byte-identical and derives separate M3
+tracks from the 70 priority records plus 2 diagnostics. The private pack
+and machine-readable compatibility matrix are delivered through Library,
+not through the deployed site.
 
 ## Review on iPhone
 
-1. Open `/dance-review-studio-v8/index.html` in the work branch preview. Use the V7 Private Motion Bank and V8 Private M3 Rig Pack from the owner's Library. Import both files locally; the application verifies exact SHA-256. The motion bytes are not uploaded or part of deployment. The origin may cache your imports and reviews locally; export reviews before switching hosts or browsers.
-2. Select the same motion and switch Stick Figure / Drophunter / Neurohacker. Choose the default or alternate current wardrobe, Front, Side, Rear or 3/4, Fixed or Follow. Use Motion Preview for full source-length isolated playback, including diagnostic clips.
-3. For Gameplay Rehearsal choose vetted Dance clips and a vetted Finish for your rig. This V8 pilot has **no Ready M3 Finish**; enable the opt-in **Bỏ qua Finish chưa đạt** for a diagnostic run without a Finish move. The same level, turn and RestFinish markers continue. Neurohacker does not yet have a Ready Dance clip; inspect its clips individually in Motion Preview. Studio Click uses WebAudio; Pocket Voltage requires a lawfully held local file. The preview is not production gameplay.
-4. Review labels are rig-specific. **Ready** means eligible for this isolated review/rehearsal only, not production or compatibility with every wardrobe. **Needs refinement** plays for visual diagnosis only; **Failed** is not eligible for rehearsal; **Not exercised** has no tested V8 rig payload and can still be reviewed on Stick Figure. No automatic substitution for a missing rig clip.
+1. Sign into the existing Vercel preview if prompted, then visit
+   `/dance-review-studio-v8/index.html`. Open the existing
+   `V7-Private-Motion-Bank.json`, then `V8-R2-Private-M3-Rig-Pack.json`
+   from Library. The app checks both digests. Local review data remains
+   local; export it before changing origin or browser.
+2. Switch Stick Figure / Drophunter / Neurohacker and inspect the same
+   motion in Motion Preview. Bad or unverified tracks remain searchable
+   for diagnostics. Ready is scoped to the isolated MVP candidate, not
+   product approval or guaranteed compatibility with untested outfits.
+3. In Gameplay Rehearsal, select Ready Dance motions. No R2 Finish is
+   admitted. Opt in to **Bỏ qua Finish chưa đạt (kiểm thử)** to review
+   WebAudio timing without playing a motion in the Finish slot. The
+   original Finish/RestFinish markers and budgets remain intact. Studio
+   Click exercises the full timeline; Pocket Voltage requires an
+   existing local audio file.
 
-## Boundaries
+## Technical boundaries
 
-The one renderer uses the existing Character Catalog and M3CharacterAssembler, lazy-loads a character and retains the body across wardrobe changes. Native skeletal tracks and position-derived tracks are distinguished in the private manifest; the latter have no observable palm or finger articulation. The stage clips preserve authored timing and use pose blending to re-anchor, not a hard clamp. None of these guarantees planted contact at every transition.
+Drophunter/Neurohacker accepted VRMs, wardrobe and production bind space
+are untouched. Verified rotational data has precedence over
+position-inferred rotation. The latter does not have palm articulation,
+and position proxies never prove hand loading. For Neurohacker, an
+offline thigh-axis correction preserves the downstream skeleton
+trajectory, but extreme flex can still deform both wardrobe presets.
+Unqualified clips stay out of the pool.
 
-Motion, restricted source bytes, M3 fixture copies, and review evidence are deliberately not checked in. For local testing, run the existing development setup and visit the same path. The tests used Chromium software WebGL with replayed canonical VRM bytes; this is not iPhone GPU/FPS or an asset network/load test.
+Sandbox root re-anchoring keeps incoming authored XZ motion. Only the
+residual offset from the outgoing presentation is eased back to the
+incoming anchor; its added speed is limited to 1.25 m/s. This is
+not a contacted-foot lock and does not cap total authored motion speed.
+The presentation starts at the cue without adding turns, rewriting
+Finish, changing the phase-aware planner, or competing with WebAudio.
+Review the candidate matrix and phase-transition evidence before V9.
+
+Evidence reflects actual Chromium software WebGL with cached VRM bytes,
+not physical Safari/iPhone, mobile GPU FPS, arbitrary outfits, or
+approval of a production release.
