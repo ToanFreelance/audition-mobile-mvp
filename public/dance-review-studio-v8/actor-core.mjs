@@ -1,6 +1,6 @@
 export const RIGS=Object.freeze(['drophunter','neurohacker']);
 export const STATUS=Object.freeze({ready:'Ready','needs-refinement':'Needs refinement',failed:'Failed','not-exercised':'Not exercised'});
-export const PACK_SHA256='b8dca4b429e2f0e5ef0b139135421d42a07a4c38193e298b0cb68fc70f88ffc9';
+export const PACK_SHA256='18bb036980b0724042c2d59fd5d0e6386912dcc60f7030fa40c7147a43d1e0c7';
 const ALLOWED=new Set(['hips','spine','chest','upperChest','neck','head','leftShoulder','rightShoulder','leftUpperArm','rightUpperArm','leftLowerArm','rightLowerArm','leftHand','rightHand','leftUpperLeg','rightUpperLeg','leftLowerLeg','rightLowerLeg','leftFoot','rightFoot','leftToes','rightToes',...['left','right'].flatMap(s=>['ThumbMetacarpal','ThumbProximal','ThumbDistal',...['Index','Middle','Ring','Little'].flatMap(f=>['Proximal','Intermediate','Distal'].map(p=>f+p))].map(k=>s+k))]);
 function arr16(str,len,inv){
  if(typeof str!=='string')throw Error('Retarget track thiếu dữ liệu.');

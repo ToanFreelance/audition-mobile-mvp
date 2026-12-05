@@ -279,7 +279,8 @@ async function startGame(){
   const diagnostic=isActor()&&$('diagnostic').checked;
   const dance=bank.motions.filter(m=>motionTab(m)==='Dance'&&m.rehearsalEligible&&chosen.has(m.id)&&allowed(m));
   const finishes=bank.motions.filter(m=>m.category==='Finish'&&m.rehearsalEligible&&chosen.has(m.id)&&allowed(m));
-  if(!dance.length||(!finishes.length&&!diagnostic)){notice('Chọn Dance và Finish đủ điều kiện cho rig này. Motion chưa đạt chỉ xem riêng; có thể chọn bỏ qua Finish để kiểm thử nhịp.');return;}
+  if(!dance.length){const available=bank.motions.some(m=>motionTab(m)==='Dance'&&m.rehearsalEligible&&allowed(m));notice(available?'Chọn ít nhất một Dance đủ điều kiện cho rig này.':'Chưa có Dance đủ điều kiện cho rig này. Motion Preview vẫn có thể xem các clip chẩn đoán.');return;}
+  if(!finishes.length&&!diagnostic){notice('Chọn Finish đủ điều kiện hoặc bật Bỏ qua Finish chưa đạt để kiểm thử nhịp trên M3.');return;}
   if(run)stopAudio();postIdle=false;
   pending=true;playing=false;setPlayUI();notice('Đang chuẩn bị nhạc…');
   try{
