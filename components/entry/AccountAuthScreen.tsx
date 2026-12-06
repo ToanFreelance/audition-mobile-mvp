@@ -1,10 +1,14 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import styles from "./AccountAuthScreen.module.css";
 import { resolveAccountLanding } from "./account-landing";
 
 type Account = { id: string; email: string | null };
+type ConfirmationFeedback = { kind: "confirmed" | "expired" };
+const SESSION_CHECK_TIMEOUT_MS = 12_000;
+const SESSION_CHECK_ERROR = "Chưa xác minh được phiên đăng nhập. Hãy kiểm tra kết nối và thử lại.";
+
 type AuthResult = { ok?: boolean; authenticated?: boolean; pendingConfirmation?: boolean; user?: Account | null; error?: string };
 
 function requestedRoute() {
@@ -13,9 +17,9 @@ function requestedRoute() {
     ? value : undefined;
 }
 
-async function authRequest(payload: Record<string, unknown>) {
+async function authRequest(payload: Record<string, unknown>, signal?: AbortSignal) {
   const response = await fetch("/api/auth", {
-    method: "POST", credentials: "same-origin", cache: "no-store",
+    method: "POST", credentials: "same-origin", cache: "no-store", signal,
     headers: { "content-type": "application/json" },
     body: JSON.stringify(payload),
   });
@@ -34,39 +38,79 @@ export default function AccountAuthScreen() {
   const [error, setError] = useState("");
   const [initializing, setInitializing] = useState(true);
 
+  const [sessionCheckFailed, setSessionCheckFailed] = useState(false);
+  const [sessionAttempt, setSessionAttempt] = useState(0);
+  // The URL is scrubbed before adoption, so retain the in-flight outcome
+  // across Strict Mode's repeated effect setup without posting tokens twice.
+  const confirmation = useRef<Promise<ConfirmationFeedback | null> | null>(null);
+
   useEffect(() => {
-    if (new URLSearchParams(window.location.search).get("mode") === "register") {
-      setMode("register");
-    }
-    let cancelled = false;
-    const initialize = async () => {
-      try {
-        // Supabase email verification implicit links provide tokens in the fragment.
+
+    if (!confirmation.current) {
+      const readConfirmation = async (): Promise<ConfirmationFeedback | null> => {
         const hash = new URLSearchParams(window.location.hash.slice(1));
         const access = hash.get("access_token");
         const refresh = hash.get("refresh_token");
-        if (access && refresh) {
-          history.replaceState(null, "", window.location.pathname + window.location.search);
-          const result = await authRequest({ action: "adopt", accessToken: access,
-            refreshToken: refresh, expiresIn: Number(hash.get("expires_in")) || 3600 });
-          if (!cancelled) setAccount(result.user ?? null);
-          if (!cancelled) setMessage("Email đã xác nhận. Tài khoản đã đăng nhập.");
-        } else if (hash.get("error_description")) {
-          if (!cancelled) setError("Liên kết xác nhận không hợp lệ hoặc hết hạn.");
-          history.replaceState(null, "", window.location.pathname + window.location.search);
+        if (!access && !refresh && !hash.has("error_description")) return null;
+        history.replaceState(null, "", window.location.pathname + window.location.search);
+        if (!access || !refresh) return { kind: "expired" };
+        const controller = new AbortController();
+        const timeout = window.setTimeout(() => controller.abort(), SESSION_CHECK_TIMEOUT_MS);
+        try {
+          await authRequest({ action: "adopt", accessToken: access, refreshToken: refresh,
+            expiresIn: Number(hash.get("expires_in")) || 3600 }, controller.signal);
+          return { kind: "confirmed" };
+        } catch {
+          return { kind: "expired" };
+        } finally {
+          window.clearTimeout(timeout);
         }
-        const response = await fetch("/api/auth", { cache: "no-store" });
-        const data = await response.json() as AuthResult;
-        if (!cancelled && response.ok) setAccount(data.authenticated ? data.user ?? null : null);
-      } catch (cause) {
-        if (!cancelled) setError(cause instanceof Error ? cause.message : "Không xác minh được phiên đăng nhập.");
+      };
+      confirmation.current = readConfirmation();
+    }
+    const controller = new AbortController();
+    let cancelled = false;
+
+    const initialize = async () => {
+      const callback = await confirmation.current;
+      if (cancelled) return;
+      if (new URLSearchParams(window.location.search).get("mode") === "register") setMode("register");
+      const timeout = window.setTimeout(() => controller.abort(), SESSION_CHECK_TIMEOUT_MS);
+      try {
+        const response = await fetch("/api/auth", {
+          cache: "no-store", credentials: "same-origin", signal: controller.signal,
+        });
+        if (!response.ok) throw new Error(SESSION_CHECK_ERROR);
+        const data = await response.json() as AuthResult | null;
+        if (data?.authenticated !== false
+          && !(data?.authenticated === true && typeof data.user?.id === "string" && data.user.id)) {
+          throw new Error(SESSION_CHECK_ERROR);
+        }
+        if (cancelled) return;
+        setAccount(data.authenticated === true ? data.user ?? null : null);
+        if (callback?.kind === "confirmed") {
+          setMessage(data.authenticated === true
+            ? "Email đã xác nhận. Tài khoản đã đăng nhập."
+            : "Email đã xác nhận. Hãy đăng nhập để vào game.");
+        } else if (callback?.kind === "expired") {
+          setError("Không xác nhận được qua liên kết này. Hãy thử đăng nhập hoặc yêu cầu gửi lại email.");
+        }
+      } catch {
+        if (!cancelled) setSessionCheckFailed(true);
       } finally {
+        window.clearTimeout(timeout);
         if (!cancelled) setInitializing(false);
       }
     };
     void initialize();
-    return () => { cancelled = true; };
-  }, []);
+    return () => { cancelled = true; controller.abort(); };
+  }, [sessionAttempt]);
+
+  const retrySessionCheck = () => {
+    setInitializing(true);
+    setSessionCheckFailed(false);
+    setSessionAttempt(previous => previous + 1);
+  };
 
   const resendVerification = async () => {
     if (!email.trim() || busy) return;
@@ -102,8 +146,9 @@ export default function AccountAuthScreen() {
       } else {
         // Resolve the account-owned character before navigation. Never flash
         // Character Creation only to redirect after its heavy 3D scene mounts.
-        const destination = await resolveAccountLanding(requestedRoute());
+        if (result.user?.id) setAccount(result.user);
         setPassword("");
+        const destination = await resolveAccountLanding(requestedRoute());
         window.location.replace(destination);
       }
     } catch (cause) {
@@ -133,7 +178,12 @@ export default function AccountAuthScreen() {
           <a href="/auth">ĐĂNG KÝ</a>
           <a href="/admin" data-testid="auth-admin-tab">ADMIN</a>
         </div>}
-        {initializing ? <p>Đang xác minh phiên đăng nhập…</p> : account ? (
+        {initializing ? <p role="status">Đang xác minh phiên đăng nhập…</p> : sessionCheckFailed ? (
+          <div data-testid="auth-session-retry">
+            <p className={styles.error} role="alert">{SESSION_CHECK_ERROR}</p>
+            <button className={styles.submit} type="button" onClick={retrySessionCheck}>THỬ LẠI</button>
+          </div>
+        ) : account ? (
           <>
             <p className={styles.account} data-testid="auth-user-email">{account.email || "Tài khoản đã đăng nhập"}</p>
             <button className={styles.submit} type="button" onClick={() => void enterGame()}
@@ -170,7 +220,9 @@ export default function AccountAuthScreen() {
         )}
         {message && <p role="status" className={styles.notice}>{message}</p>}
         {error && <p role="alert" className={styles.error}>{error}</p>}
-        <div className={styles.links}><a href="/character/create">Character Studio</a><a href="/rooms">Room Browser</a></div>
+        {!initializing && !sessionCheckFailed && (
+          <div className={styles.links}><a href="/character/create">Character Studio</a><a href="/rooms">Room Browser</a></div>
+        )}
       </section>
     </main>
   );

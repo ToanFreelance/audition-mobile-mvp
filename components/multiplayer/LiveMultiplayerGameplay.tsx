@@ -35,6 +35,7 @@ import PerformanceDiagnosticsOverlay from "../diagnostics/PerformanceDiagnostics
 import transitionStyles from "./LiveMultiplayerGameplay.module.css";
 import StageLaunchArtwork from "./StageLaunchArtwork";
 import PreparingStagePanel from "./PreparingStagePanel";
+import MultiplayerMatchResult from "./MultiplayerMatchResult";
 import { recordC3StartCheckpoint } from "./c3-start-trace";
 import { localLaunchElapsedMs } from "../../multiplayer/lobby-launch-observation";
 
@@ -110,7 +111,7 @@ export default function LiveMultiplayerGameplay(props: {
     return () => window.clearTimeout(reveal);
   }, [stagePresentationReady, snapshot.started, snapshot.songTimeMs > 0]);
   useEffect(() => {
-    if (entryCurtainVisible || launchRecordedRef.current) return;
+    if (snapshot.audioEnded || entryCurtainVisible || launchRecordedRef.current) return;
     let raf = 0;
     const observe = () => {
       const curtain = curtainRef.current;
@@ -126,7 +127,7 @@ export default function LiveMultiplayerGameplay(props: {
     };
     raf = requestAnimationFrame(observe);
     return () => cancelAnimationFrame(raf);
-  }, [entryCurtainVisible]);
+  }, [entryCurtainVisible, snapshot.audioEnded]);
   const [scoreReceipts, setScoreReceipts] = useState<{
     matchId: string;
     byParticipant: Record<string, LiveScoreSnapshot>;
@@ -407,7 +408,8 @@ export default function LiveMultiplayerGameplay(props: {
     pressSpace(event.timeStamp, "pointer");
   };
 
-  keyboardInputRef.current = { pressSpace, pressDirection, menuOpen, diagnostics: Boolean(props.performanceDiagnostics) };
+  keyboardInputRef.current = { pressSpace, pressDirection, menuOpen: menuOpen || snapshot.audioEnded,
+    diagnostics: Boolean(props.performanceDiagnostics) };
   useEffect(() => {
     // Runtime snapshots may render every RAF. Never rebind a global listener
     // each frame just because HUD numbers/gauge changed.
@@ -479,6 +481,7 @@ export default function LiveMultiplayerGameplay(props: {
         <div
           className={`${transitionStyles.entryCurtain} ${entryCurtainVisible ? "" : transitionStyles.entryCurtainHidden}`}
           ref={curtainRef}
+          hidden={snapshot.audioEnded}
           data-testid="gameplay-entry-curtain"
           data-visible={entryCurtainVisible ? "1" : "0"}
           data-stage-ready={stagePresentationReady ? "1" : "0"}
@@ -530,7 +533,7 @@ export default function LiveMultiplayerGameplay(props: {
             )}
           </PreparingStagePanel>
         </div>
-        <div className="audition-hud">
+        <div className="audition-hud" inert={snapshot.audioEnded}>
           {/* Same GameShell song widget, not the discarded custom multiplayer HUD. */}
           <div className="hud-song">
             <div className="song-cover">♫</div>
@@ -678,7 +681,7 @@ export default function LiveMultiplayerGameplay(props: {
               ))}
             </div>
           </div>
-          {menuOpen && (
+          {menuOpen && !snapshot.audioEnded && (
             <PortraitGameMenu
               controlLayout={controlLayout}
               cameraPreset={cameraPreset}
@@ -695,7 +698,8 @@ export default function LiveMultiplayerGameplay(props: {
               }}
               onRequestExit={() => setExitConfirmOpen(true)}
               onCancelExit={() => setExitConfirmOpen(false)}
-              onConfirmExit={() => window.location.assign("/rooms")}
+              exitDescription="Bạn sẽ về danh sách phòng mà không có kết quả hoàn tất cho bài nhảy này."
+              onConfirmExit={() => window.location.replace("/rooms")}
               onClose={closeMenu}
             />
           )}
@@ -707,18 +711,9 @@ export default function LiveMultiplayerGameplay(props: {
             <span data-testid="gameplay-start-at-server-ms">{props.startAtServerMs}</span>
             <span data-testid="gameplay-local-player">{localParticipant?.displayName}</span>
           </div>
-          {snapshot.audioEnded && (
-            <div className="start-overlay" data-testid="gameplay-audio-ended">
-              <div className="ready-card results-card">
-                <span>DANCE COMPLETE · AUDIO END</span>
-                <h1>{snapshot.stats.score.toLocaleString()}</h1>
-                <p>P {snapshot.stats.perfect} · G {snapshot.stats.great} · C {snapshot.stats.cool} · B {snapshot.stats.bad} · M {snapshot.stats.miss}</p>
-                <button onClick={() => window.location.assign("/rooms")}>VỀ DANH SÁCH PHÒNG</button>
-              </div>
-            </div>
-          )}
         </div>
       </section>
+      {snapshot.audioEnded && <MultiplayerMatchResult stats={snapshot.stats} />}
     </main>
   );
 }
