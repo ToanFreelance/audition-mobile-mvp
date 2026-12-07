@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { NextRequest } from "next/server";
-import { GET as authGet, POST as authPost, emailConfirmationRedirect } from "../app/api/auth/route";
+import { GET as authGet, POST as authPost } from "../app/api/auth/route";
+import { emailConfirmationRedirect } from "../lib/account-auth";
 import { GET as characterGet, POST as characterPost } from "../app/api/account/character/route";
 import { GET as adminGet, POST as adminPost } from "../app/api/admin/accounts/route";
 import { POST as quickAdminPost } from "../app/api/admin/quick-access/route";
