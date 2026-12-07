@@ -10,6 +10,7 @@ type Props = {
   controlSize: ControlSize;
   controlSpacing: number;
   exitConfirmOpen: boolean;
+  exitDescription?: string;
   onControlLayoutChange: (value: ControlLayout) => void;
   onCameraPresetChange: (value: CameraPreset) => void;
   onControlSizeChange: (value: ControlSize) => void;
@@ -42,6 +43,7 @@ export default function PortraitGameMenu({
   controlSize,
   controlSpacing,
   exitConfirmOpen,
+  exitDescription,
   onControlLayoutChange,
   onCameraPresetChange,
   onControlSizeChange,
@@ -68,7 +70,7 @@ export default function PortraitGameMenu({
         {exitConfirmOpen ? (
           <div className="portrait-exit-confirm">
             <strong>Rời màn chơi?</strong>
-            <p>Nhạc và lượt chơi hiện tại sẽ kết thúc.</p>
+            <p>{exitDescription ?? "Nhạc và lượt chơi hiện tại sẽ kết thúc."}</p>
             <div>
               <button type="button" onClick={onCancelExit}>HỦY</button>
               <button className="danger" type="button" onClick={onConfirmExit}>RỜI</button>
