@@ -109,13 +109,17 @@ export async function POST(request: NextRequest) {
       access_token?: string; refresh_token?: string; expires_in?: number;
       user?: { id?: string; email?: string }; id?: string;
     };
-    if (response.access_token && response.refresh_token) {
+    if (typeof response.access_token === "string" && response.access_token.trim()
+      && typeof response.refresh_token === "string" && response.refresh_token.trim()) {
       return setAuthCookies(json({ ok: true, pendingConfirmation: false,
         user: response.user ? { id: response.user.id, email: response.user.email } : null }),
       { access_token: response.access_token, refresh_token: response.refresh_token,
         expires_in: response.expires_in });
     }
-    // When Confirm Email is enabled, Supabase returns a user but no session.
+    if (action === "login") {
+      return json({ error: "Không tạo được phiên đăng nhập. Hãy thử lại." }, 502);
+    }
+    // When Confirm Email is enabled, signup can return a user but no session.
     return json({ ok: true, pendingConfirmation: true });
   } catch {
     return json({ error: "Không kết nối được dịch vụ đăng nhập." }, 503);
