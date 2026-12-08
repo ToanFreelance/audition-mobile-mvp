@@ -1,6 +1,6 @@
 // Loopback test only. No upstream auth calls or real credentials.
-const { createHash, randomUUID } = require("node:crypto");
-const { writeFileSync } = require("node:fs");
+import { createHash, randomUUID } from "node:crypto";
+import { writeFileSync } from "node:fs";
 const original = globalThis.fetch;
 const flows = new Map();
 const ok = value => Response.json(value);

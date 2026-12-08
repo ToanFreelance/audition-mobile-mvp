@@ -1,7 +1,7 @@
-const { test } = require("node:test");
-const assert = require("node:assert/strict");
-const { readFileSync } = require("node:fs");
-const { chromium, request } = require("playwright");
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { chromium, request } from "playwright";
 const baseURL = "http://127.0.0.1:3147";
 const post = (api,data,headers={})=>api.post("/api/auth/recovery",{data,headers:{origin:baseURL,...headers}});
 const getFixture = ()=>JSON.parse(readFileSync(process.env.E06_FIXTURE_CODE,"utf8"));
