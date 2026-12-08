@@ -7,6 +7,7 @@ import { recordC3StartCheckpoint } from "../multiplayer/c3-start-trace";
 import WaitingRoomPanel from "../multiplayer/WaitingRoomPanel";
 import StageLaunchArtwork from "../multiplayer/StageLaunchArtwork";
 import styles from "./EntryWaitingRoom.module.css";
+import EntryLoadingScreen from "./EntryLoadingScreen";
 import { isEntryRoomId } from "./entry-session";
 import { resolveWaitingRoomIdentity, roomAvatarMatchesSavedIdentity } from "./entry-room-identity";
 
@@ -84,16 +85,17 @@ export default function EntryWaitingRoom({ roomId }: { roomId: string }) {
     return () => { canceled = true; };
   }, [roomId]);
 
-  if (error || !entry) return (
+  if (error) return (
     <main className={styles.cover} data-testid="entry-room-cover">
       <StageLaunchArtwork />
       <section className={styles.status} role="status" aria-live="polite">
-        <strong>{error ? "KHÔNG VÀO ĐƯỢC PHÒNG" : "ĐANG KẾT NỐI PHÒNG"}</strong>
-        <p>{error || "Đang xác nhận thành viên và trạng thái phòng…"}</p>
-        {error && <a href="/rooms">← Quay lại sảnh phòng</a>}
+        <strong>KHÔNG VÀO ĐƯỢC PHÒNG</strong>
+        <p>{error}</p>
+        <a href="/rooms">← Quay lại sảnh phòng</a>
       </section>
     </main>
   );
+  if (!entry) return <EntryLoadingScreen phase="room" />;
   return (
     <WaitingRoomPanel
       // P5.6 owner-accepted golden-sketch stage, including reflective floor.

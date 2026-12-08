@@ -6,6 +6,7 @@ import { resolveGuestEntryIdentity, isEntryRoomId, type EntryIdentity } from "./
 import { parseM3LobbyAppearance } from "../character/m3-lobby-appearance";
 import styles from "./RoomBrowser.module.css";
 import RoomProfileAvatar from "./RoomProfileAvatar";
+import EntryLoadingScreen from "./EntryLoadingScreen";
 
 type RoomSummary = { roomId: string; roomName: string; modeId: string; playerCount: number; maxPlayers: number; openSlots: number };
 type RoomResponse = { ok: boolean; error?: string; conflict?: boolean; snapshot?: RoomState };
@@ -275,7 +276,7 @@ export default function RoomBrowser() {
     }
   };
 
-  if (!initialized) return <main className={styles.shell}><p className={styles.centerState}>Đang tải sảnh phòng…</p></main>;
+  if (!initialized) return <EntryLoadingScreen phase="session" />;
   if (!identity) return (
     <main className={styles.shell}>
       <section className={styles.onboarding}>

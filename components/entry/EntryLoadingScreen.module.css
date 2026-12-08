@@ -1,0 +1,31 @@
+.screen {
+  position: fixed;
+  inset: 0;
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right))
+    max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  color: #f9f4ff;
+  background: radial-gradient(ellipse at 45% -10%, #44236e 0%, #12132b 43%, #070b1b 100%);
+  font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+}
+.card {
+  box-sizing: border-box;
+  width: min(100%, 390px);
+  padding: 16px;
+  color: #eec7ff;
+  text-align: center;
+  border: 1px solid #72cfff;
+  border-radius: 18px;
+  background: #0d0d37;
+  box-shadow: 0 12px 38px rgba(0, 0, 0, .5);
+  overflow-wrap: anywhere;
+}
+.card p {
+  margin: 8px 0 0;
+  color: #e3e0ff;
+  font-size: 14px;
+  line-height: 1.4;
+}
