@@ -1,35 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
-  clearAuthCookies, isSameOrigin, propagateSession,
+  clearAuthCookies, emailConfirmationRedirect, isSameOrigin, propagateSession,
   providerError, resolveAccountSession, setAuthCookies, supabaseRequest,
 } from "../../../lib/account-auth";
 
 export const dynamic = "force-dynamic";
-
-/** Use a stable Git-branch URL for email confirmation, never a one-off
- * deployment URL. The destination must still be in Supabase's redirect allow list. */
-export function emailConfirmationRedirect(request: NextRequest) {
-  const configured = process.env.AUTH_REDIRECT_ORIGIN;
-  const branchHostname = process.env.VERCEL_BRANCH_URL;
-  const preview = process.env.VERCEL === "1" && process.env.VERCEL_ENV === "preview";
-  // Development is the owner-approved stable integration origin, independent
-  // of deployment hashes, inbound Host, or a stale shared override.
-  const developmentOrigin = preview && process.env.VERCEL_GIT_COMMIT_REF === "development"
-    ? "https://audition-mobile-mvp-git-development-toan-freelances-projects.vercel.app" : undefined;
-  const origin = developmentOrigin || configured || (branchHostname ? "https://" + branchHostname : undefined);
-  // A preview without stable routing metadata must not send a confirmation
-  // link to an ephemeral or request-derived deployment.
-  if (preview && !origin) throw new Error("Missing stable Auth redirect origin");
-  const url = new URL(origin || request.nextUrl.origin);
-  if (url.username || url.password || url.pathname !== "/" || url.search || url.hash) {
-    throw new Error("Invalid Auth redirect origin");
-  }
-  if (url.protocol !== "https:" && !(process.env.NODE_ENV !== "production"
-    && url.protocol === "http:" && (url.hostname === "localhost" || url.hostname === "127.0.0.1"))) {
-    throw new Error("Invalid Auth redirect origin");
-  }
-  return new URL("/auth", url).toString();
-}
 
 function json(body: unknown, status = 200) {
   return NextResponse.json(body, { status, headers: { "cache-control": "no-store" } });
@@ -134,13 +109,17 @@ export async function POST(request: NextRequest) {
       access_token?: string; refresh_token?: string; expires_in?: number;
       user?: { id?: string; email?: string }; id?: string;
     };
-    if (response.access_token && response.refresh_token) {
+    if (typeof response.access_token === "string" && response.access_token.trim()
+      && typeof response.refresh_token === "string" && response.refresh_token.trim()) {
       return setAuthCookies(json({ ok: true, pendingConfirmation: false,
         user: response.user ? { id: response.user.id, email: response.user.email } : null }),
       { access_token: response.access_token, refresh_token: response.refresh_token,
         expires_in: response.expires_in });
     }
-    // When Confirm Email is enabled, Supabase returns a user but no session.
+    if (action === "login") {
+      return json({ error: "Không tạo được phiên đăng nhập. Hãy thử lại." }, 502);
+    }
+    // When Confirm Email is enabled, signup can return a user but no session.
     return json({ ok: true, pendingConfirmation: true });
   } catch {
     return json({ error: "Không kết nối được dịch vụ đăng nhập." }, 503);

@@ -6,6 +6,7 @@ import { resolveGuestEntryIdentity, isEntryRoomId, type EntryIdentity } from "./
 import { parseM3LobbyAppearance } from "../character/m3-lobby-appearance";
 import styles from "./RoomBrowser.module.css";
 import RoomProfileAvatar from "./RoomProfileAvatar";
+import EntryLoadingScreen from "./EntryLoadingScreen";
 
 type RoomSummary = { roomId: string; roomName: string; modeId: string; playerCount: number; maxPlayers: number; openSlots: number };
 type RoomResponse = { ok: boolean; error?: string; conflict?: boolean; snapshot?: RoomState };
@@ -71,6 +72,7 @@ export default function RoomBrowser() {
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
+  const [browseError, setBrowseError] = useState("");
   const [walletInfoOpen, setWalletInfoOpen] = useState(false);
   const [dashboardHint, setDashboardHint] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
@@ -106,9 +108,10 @@ export default function RoomBrowser() {
       const data = await response.json() as { ok: boolean; rooms?: RoomSummary[]; error?: string };
       if (!response.ok || !data.ok) throw new Error(data.error ?? "Không tải được phòng.");
       setRooms(data.rooms ?? []);
-      setError("");
+      // Background list refresh must not dismiss an account or room-action error.
+      setBrowseError("");
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Không tải được danh sách phòng.");
+      setBrowseError(cause instanceof Error ? cause.message : "Không tải được danh sách phòng.");
     } finally { setRefreshing(false); }
   }, []);
   useEffect(() => {
@@ -121,10 +124,10 @@ export default function RoomBrowser() {
         const authResponse = await fetch("/api/auth", { cache: "no-store" });
         if (!authResponse.ok) throw new Error("Không thể xác minh tài khoản.");
         const auth = await authResponse.json() as {
-          authenticated: boolean; user?: { id: string; email?: string };
-        };
+          authenticated?: boolean; user?: { id?: string } | null;
+        } | null;
         if (cancelled) return;
-        if (auth.authenticated && auth.user) {
+        if (auth?.authenticated === true && typeof auth.user?.id === "string" && auth.user.id.trim()) {
           const saved = await fetch("/api/account/character", { cache: "no-store" });
           if (!saved.ok) throw new Error("Không tải được nhân vật tài khoản.");
           const data = await saved.json() as { profile: EntryIdentity["profile"] | null };
@@ -148,11 +151,13 @@ export default function RoomBrowser() {
                 .catch(() => { /* Waiting Room can retry via normal asset loading. */ });
             }
           }
-        } else {
+        } else if (auth?.authenticated === false && auth.user === null) {
           const guest = await resolveGuestEntryIdentity();
           if (cancelled) return;
           setAccountState("guest");
           setIdentity(guest);
+        } else {
+          throw new Error("Không thể xác minh tài khoản. Hãy thử lại từ màn hình Tài khoản.");
         }
       } catch (cause) {
         if (cancelled) return;
@@ -271,7 +276,7 @@ export default function RoomBrowser() {
     }
   };
 
-  if (!initialized) return <main className={styles.shell}><p className={styles.centerState}>Đang tải sảnh phòng…</p></main>;
+  if (!initialized) return <EntryLoadingScreen phase="session" />;
   if (!identity) return (
     <main className={styles.shell}>
       <section className={styles.onboarding}>
@@ -444,7 +449,7 @@ export default function RoomBrowser() {
             <p>Khu vực này sẽ mở trong các giai đoạn tiếp theo. Hiện tại bạn có thể tạo phòng và chơi cùng bạn bè.</p>
             <button type="button" className={styles.backToRooms} onClick={() => setSection("rooms")}>Trở về danh sách phòng</button>
           </section>}
-          {error && <p className={styles.error} role="alert">{error}</p>}
+          {(error || browseError) && <p className={styles.error} role="alert">{error || browseError}</p>}
         </div>
         <footer className={styles.bottomNav} aria-label="Điều hướng chính">
           {NAV.map(item => <button key={item.id} type="button"

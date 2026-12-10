@@ -22,11 +22,11 @@ export async function resolveWaitingRoomIdentity(): Promise<WaitingRoomIdentity>
   });
   if (!authResponse.ok) throw new Error("Không thể kiểm tra phiên tài khoản.");
   const auth = await authResponse.json() as {
-    authenticated?: boolean; user?: { id?: string };
-  };
-  if (auth.authenticated) {
+    authenticated?: boolean; user?: { id?: string } | null;
+  } | null;
+  if (auth?.authenticated === true) {
     const userId = auth.user?.id;
-    if (!userId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(userId)) {
+    if (typeof userId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(userId)) {
       throw new Error("Danh tính tài khoản không hợp lệ.");
     }
     const response = await fetch("/api/account/character", {
@@ -42,7 +42,10 @@ export async function resolveWaitingRoomIdentity(): Promise<WaitingRoomIdentity>
       identity: result.profile ? { participantId: "player-" + userId, profile: result.profile } : null,
     };
   }
-  return { kind: "guest", identity: await resolveGuestEntryIdentity() };
+  if (auth?.authenticated === false && auth.user === null) {
+    return { kind: "guest", identity: await resolveGuestEntryIdentity() };
+  }
+  throw new Error("Danh tính tài khoản không hợp lệ.");
 }
 
 /** Prevent wrong 3D rig/outfit after account reset, migration or old room links.

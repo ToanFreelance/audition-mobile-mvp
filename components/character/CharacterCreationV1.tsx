@@ -5,6 +5,7 @@ import CharacterCreationStage3D from "./CharacterCreationStage3D";
 import {
   CHARACTER_CATALOG_V1,
   getCharacterCatalogEntry,
+  isCharacterAssetId,
   type CharacterAssetId,
   type CharacterCatalogChoice,
 } from "./character-catalog";
@@ -22,6 +23,11 @@ import styles from "./CharacterCreationV1.module.css";
 import CreatorIcon from "./CreatorIcon";
 
 type CreatorTab = "hair" | "face" | "body" | "outfit" | "accessory" | "shoes";
+
+const IDENTITY_TIMEOUT_MS = 12_000;
+const ACCOUNT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const SESSION_UNAVAILABLE = "Không xác minh được phiên đăng nhập. Hãy thử lại.";
+const PROFILE_UNAVAILABLE = "Không xác minh được nhân vật của tài khoản. Hãy thử lại.";
 
 const NAME_SUGGESTIONS = ["Luna", "Yuna", "Mina", "Ari", "Nari", "Sora"];
 
@@ -115,6 +121,7 @@ export default function CharacterCreationV1() {
   const [lockedAssetId, setLockedAssetId] = useState<CharacterAssetId | null>(null);
   const [saveError, setSaveError] = useState("");
   const [accountState, setAccountState] = useState<"checking" | "guest" | "account" | "error">("checking");
+  const [identityAttempt, setIdentityAttempt] = useState(0);
   const [accountRevision, setAccountRevision] = useState<number | null>(null);
   const [saveBusy, setSaveBusy] = useState(false);
   const [yaw, setYaw] = useState(-0.08);
@@ -195,7 +202,11 @@ export default function CharacterCreationV1() {
   }, []);
 
   useEffect(() => {
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), IDENTITY_TIMEOUT_MS);
+    const options = { cache: "no-store", credentials: "same-origin", signal: controller.signal } as const;
     let cancelled = false;
+    let failure = SESSION_UNAVAILABLE;
     const applyProfile = (draft: CharacterCreationProfileV1) => {
       setName(draft.name);
       setCharacterAssetId(draft.characterAssetId);
@@ -208,30 +219,41 @@ export default function CharacterCreationV1() {
       setCreated(true);
     };
     void (async () => {
+      // Strict Mode can tear down the first setup synchronously. Do not
+      // start a session read (which may refresh cookies) for that setup.
+      await Promise.resolve();
+      if (cancelled) return;
       try {
-        const auth = await fetch("/api/auth", { cache: "no-store" });
-        if (!auth.ok) throw new Error("Không xác minh được phiên đăng nhập.");
-        const user = await auth.json() as { authenticated: boolean };
+        const auth = await fetch("/api/auth", options);
+        if (!auth.ok) throw new Error();
+        const session = await auth.json() as { authenticated?: unknown; user?: { id?: unknown } | null } | null;
         if (cancelled) return;
-        if (user.authenticated) {
-          const response = await fetch("/api/account/character", { cache: "no-store" });
-          if (!response.ok) throw new Error("Không tải được nhân vật của tài khoản.");
+        if (controller.signal.aborted) throw new Error();
+        const accountId = session?.user?.id;
+        if (session?.authenticated === true && typeof accountId === "string"
+          && accountId.length === 36 && ACCOUNT_ID.test(accountId)) {
+          failure = PROFILE_UNAVAILABLE;
+          const response = await fetch("/api/account/character", options);
+          if (!response.ok) throw new Error();
           const data = await response.json() as {
-            profile: CharacterCreationProfileV1 | null; revision: number | null;
-          };
+            ok?: unknown; profile?: { characterAssetId?: unknown } | null; revision?: unknown;
+          } | null;
           if (cancelled) return;
-          if (data.profile) {
-            // One saved character per authenticated account. The Creator is
-            // for initial creation only; future edits belong to Dashboard.
-            window.location.replace("/rooms");
+          if (controller.signal.aborted || data?.ok !== true) throw new Error();
+          if (data.profile === null && data.revision === null) {
+            // An account without a character starts from M3 defaults.
+            // Never implicitly import a legacy guest draft from localStorage.
+            setAccountState("account");
             return;
           }
-          setAccountState("account");
-          setAccountRevision(data.revision);
-          // An account without a character starts from M3 defaults.
-          // Never implicitly import a legacy guest draft from localStorage.
+          if (!isCharacterAssetId(data.profile?.characterAssetId) || typeof data.revision !== "number"
+            || !Number.isSafeInteger(data.revision) || data.revision < 1) throw new Error();
+          // One saved character per authenticated account. The Creator is
+          // for initial creation only; future edits belong to Dashboard.
+          window.location.replace("/rooms");
           return;
         }
+        if (session?.authenticated !== false || session.user !== null) throw new Error();
         setAccountState("guest");
         const draft = loadCharacterCreationDraft(window.localStorage);
         if (!draft) return;
@@ -259,14 +281,27 @@ export default function CharacterCreationV1() {
           }
         }
         applyProfile(draft);
-      } catch (error) {
+      } catch {
         if (cancelled) return;
         setAccountState("error");
-        setSaveError(error instanceof Error ? error.message : "Không xác minh được tài khoản.");
+        setSaveError(failure);
+      } finally {
+        window.clearTimeout(timeout);
       }
     })();
-    return () => { cancelled = true; };
-  }, []);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timeout);
+      controller.abort();
+    };
+  }, [identityAttempt]);
+
+  const retryIdentity = () => {
+    setSaveError("");
+    setAccountState("checking");
+    setIdentityAttempt(previous => previous + 1);
+  };
+  const identityVerified = accountState === "account" || accountState === "guest";
 
   const selectCharacter = (assetId: CharacterAssetId) => {
     const next = getCharacterCatalogEntry(assetId);
@@ -318,7 +353,7 @@ export default function CharacterCreationV1() {
   };
 
   const createCharacter = async () => {
-    if (!valid || saveBusy || accountState === "checking" || accountState === "error"
+    if (!valid || saveBusy || !identityVerified
       || (creatorCharacter.m3RigFamily && !m3PreviewReady)
       || (lockedAssetId && lockedAssetId !== profile.characterAssetId)) return;
     setSaveBusy(true);
@@ -632,7 +667,7 @@ export default function CharacterCreationV1() {
 
           {/* A saved character uses the SAME dock slot for navigation.
               Never grow the dock (and shrink the 3D preview) after save. */}
-          {created && accountState !== "checking" && (creatorCharacter.runtimeReady || creatorCharacter.lobbyReady) ? (
+          {created && identityVerified && (creatorCharacter.runtimeReady || creatorCharacter.lobbyReady) ? (
             <a
               className={[styles.createButton, styles.continueButton].join(" ")}
               data-testid="entry-continue-rooms"
@@ -640,11 +675,13 @@ export default function CharacterCreationV1() {
             >
               TIẾP TỤC → SẢNH PHÒNG
             </a>
+          ) : accountState === "error" ? (
+            <button className={styles.createButton} onClick={retryIdentity} type="button">THỬ LẠI</button>
           ) : (
             <button
               className={styles.createButton}
               data-testid="c2-confirm-character"
-              disabled={!valid || saveBusy || accountState === "checking" || accountState === "error" || Boolean(creatorCharacter.m3RigFamily && !m3PreviewReady)}
+              disabled={!valid || saveBusy || !identityVerified || Boolean(creatorCharacter.m3RigFamily && !m3PreviewReady)}
               onClick={createCharacter}
               type="button"
             >

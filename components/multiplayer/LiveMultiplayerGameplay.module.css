@@ -521,3 +521,39 @@
 .epochHandoffFailure{width:100%;display:grid;gap:5px;padding:10px;border:1px solid rgba(255,135,167,.78);border-radius:12px;color:#ffe4ec;background:rgba(56,12,44,.92);font:500 11px/1.35 system-ui,sans-serif}
 .epochHandoffFailure strong{font-size:10px;letter-spacing:.06em;color:#ffb3ce}
 .epochHandoffFailure small{font-size:9px;overflow-wrap:anywhere;color:#f5c4df}
+
+/* A3: the terminal view is a sibling of the stage. It must not sit under
+   the preparing curtain or compete with the still-open in-game menu. */
+.matchResultOverlay {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: grid;
+  place-items: center;
+  padding: max(16px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right))
+    max(16px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
+  overflow: auto;
+  background: rgba(0, 0, 8, .73);
+}
+.matchResultCard {
+  width: min(100%, 420px);
+  padding: clamp(16px, 5vw, 30px);
+}
+.matchResultCard h1 {
+  font-size: clamp(26px, 9vw, 52px);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.matchResultCard button {
+  width: 100%;
+  min-height: 48px;
+  height: auto;
+  padding: 10px;
+  font-size: clamp(13px, 4vw, 17px);
+}
+.matchResultCard button:focus-visible {
+  outline: 2px solid #8eeaff;
+  outline-offset: 3px;
+}
+
+.entryCurtain[hidden] { display: none; }
