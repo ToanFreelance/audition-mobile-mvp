@@ -1,0 +1,38 @@
+name: PC1 browser runner qualification (no credentials)
+on:
+  push:
+    branches: [work/pc1-focused-hosted-qa-probe-v1]
+    paths: [.github/workflows/pc1-runner-qualify.yml, qa/runner-qualification.cjs]
+permissions: {}
+concurrency:
+  group: pc1-runner-qualification-v1
+  cancel-in-progress: false
+jobs:
+  qualify:
+    if: github.event_name == 'push' && github.run_attempt == 1 && github.event.created && github.repository == 'ToanFreelance/audition-mobile-mvp' && github.ref == 'refs/heads/work/pc1-focused-hosted-qa-probe-v1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - name: Verify public source and pinned Playwright package
+        env:
+          GIT_CONFIG_GLOBAL: /dev/null
+          GIT_CONFIG_NOSYSTEM: "1"
+          GIT_TERMINAL_PROMPT: "0"
+          PLAYWRIGHT_SKIP_BROWSER_GC: "1"
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          git init -q qa-public
+          cd qa-public
+          git -c credential.helper= -c http.followRedirects=false fetch -q --depth=1 https://github.com/ToanFreelance/audition-mobile-mvp.git "$GITHUB_SHA" 7613c18b572d622d4f566074082683218c90c691
+          git show "$GITHUB_SHA:qa/runner-qualification.cjs" > "$RUNNER_TEMP/qualification.cjs"
+          git show 7613c18b572d622d4f566074082683218c90c691:package-lock.json > "$RUNNER_TEMP/candidate-lock.json"
+          cd "$RUNNER_TEMP"
+          node -e 'const p=require("./candidate-lock.json").packages["node_modules/playwright-core"]; if(p.version!=="1.62.1"||p.resolved!=="https://registry.npmjs.org/playwright-core/-/playwright-core-1.62.1.tgz"||p.integrity!=="sha512-wPYSwEBJY9GHraISXqyqtx0na0LpO3XEX7jNDhntbex7tzUS7kLnZsOlFruFJB4Hi/rhDMjXGqHewDZ68nYZVw==")process.exit(1);'
+          curl --fail --silent --show-error --proto '=https' --max-time 25 https://registry.npmjs.org/playwright-core/-/playwright-core-1.62.1.tgz -o playwright-core.tgz
+          node -e 'const expected=require("./candidate-lock.json").packages["node_modules/playwright-core"].integrity;const actual="sha512-"+require("node:crypto").createHash("sha512").update(require("node:fs").readFileSync("playwright-core.tgz")).digest("base64");if(actual!==expected)process.exit(1);'
+          mkdir pinned-core
+          tar -xzf playwright-core.tgz -C pinned-core --strip-components=1
+          export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/qualification-browsers"
+          node pinned-core/cli.js install chromium --only-shell
+          QUAL_PLAYWRIGHT="$RUNNER_TEMP/pinned-core" node qualification.cjs
