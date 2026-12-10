@@ -1,20 +1,22 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { waitForFixture } from "./recovery-fixture-files.mjs";
 import { chromium, request } from "playwright";
 const baseURL = "http://127.0.0.1:3147";
 const post = (api,data,headers={})=>api.post("/api/auth/recovery",{data,headers:{origin:baseURL,...headers}});
-const getFixture = ()=>JSON.parse(readFileSync(process.env.E06_FIXTURE_CODE,"utf8"));
+const fixtureEmail = ()=>`recovery-${randomUUID()}@example.test`;
+const getFixture = email=>waitForFixture(process.env.E06_FIXTURE_CODE,email);
 test("HTTP guards and neutral response for existence and upstream limits", async () => {
   const api = await request.newContext({baseURL});
   try {
-    assert.equal((await post(api,{action:"request",email:"known@example.test"},{origin:"https://cross-origin.example.test"})).status(),403);
+    assert.equal((await post(api,{action:"request",email:fixtureEmail()},{origin:"https://cross-origin.example.test"})).status(),403);
     assert.equal((await post(api,['invalid'])).status(),400);
     assert.equal((await post(api,{action:"request",email:"!!"})).status(),400);
     assert.equal((await post(api,{action:"request",email:"x".repeat(5000)})).status(),413);
     assert.equal((await post(api,{action:"adopt"})).status(),400);
     assert.equal((await post(api,{action:"reset",code:"b6aa11f1-07df-4a96-a223-9a6255da5d64",password:"fictional-password"})).status(),400);
-    for (const email of ["known@example.test","unknown@example.test","limited@example.test"]) {
+    for (const email of [fixtureEmail(),"unknown@example.test","limited@example.test"]) {
       const response = await post(api,{action:"request",email});
       assert.equal(response.status(),200);
       assert.deepEqual(await response.json(),{ok:true});
@@ -26,12 +28,16 @@ test("HTTP guards and neutral response for existence and upstream limits", async
 test("HTTP can only reset the bound account, then cannot reuse a spent provider code", async()=>{
   const api = await request.newContext({baseURL});
   try {
-    let out = await post(api,{action:"request",email:"known@example.test"});
-    let {wrong} = getFixture();
+    const wrongEmail=fixtureEmail();
+    let out = await post(api,{action:"request",email:wrongEmail});
+    assert.equal(out.status(),200);
+    const {wrong} = await getFixture(wrongEmail);
     assert.equal((await post(api,{action:"reset",code:wrong,password:"fictional-password"})).status(),400);
-    out = await post(api,{action:"request",email:"known@example.test"});
+    const boundEmail=fixtureEmail();
+    out = await post(api,{action:"request",email:boundEmail});
+    assert.equal(out.status(),200);
     const storedCookie = out.headers()["set-cookie"].split(";")[0];
-    const {code} = getFixture();
+    const {code} = await getFixture(boundEmail);
     out = await post(api,{action:"reset",code,password:"fictional-password"});
     assert.equal(out.status(),200);
     assert.match(out.headers()["set-cookie"], /audition_account_access=;.*Max-Age=0/);
@@ -52,11 +58,12 @@ test("Chromium iPhone-sized 390/430 request and reset, natural layout and URL sc
         console.error("Auth body:",await page.locator("body").innerText(),"page errors:",errors);
         throw err;
       });
-      await page.getByRole("textbox",{name:"EMAIL"}).fill("known@example.test");
+      const email=fixtureEmail();
+      await page.getByRole("textbox",{name:"EMAIL"}).fill(email);
       await page.screenshot({path:`${process.env.E06_EVIDENCE_DIR}/request-${width}.png`, animations:"disabled"});
       await page.getByRole("button",{name:"GỬI LIÊN KẾT"}).click();
       await page.getByText("Nếu email thuộc tài khoản đủ điều kiện", {exact:false}).waitFor();
-      const {code} = getFixture();
+      const {code} = await getFixture(email);
       const callback = await page.goto("/auth/recovery?code="+code);
       assert.equal(callback.headers()["referrer-policy"], "no-referrer");
       // Next dev sets no-cache/revalidate itself; hosted headers are a separate gate.

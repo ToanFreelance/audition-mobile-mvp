@@ -1,7 +1,10 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 
 export const recoveryCookie = "audition_recovery_v1";
-export const recoveryTtlSeconds = 15 * 60;
+// Absolute application reset eligibility; does not configure the provider email-token TTL.
+export const recoveryTtlSeconds = 5 * 60;
+// Never reaccept a legacy 15-minute state in its final five minutes.
+const recoveryStateMacDomain = "state:v2";
 const base64url = /^[A-Za-z0-9_-]{43}$/;
 
 export function normalizeRecoveryEmail(value: unknown) {
@@ -42,7 +45,7 @@ export function createRecoveryState(email: string, key: string, now = Date.now()
   const payload = [verifier, expires, mac(key, "email", email)].join(".");
   return {
     challenge: createHash("sha256").update(verifier).digest("base64url"),
-    cookie: payload + "." + mac(key, "state", payload),
+    cookie: payload + "." + mac(key, recoveryStateMacDomain, payload),
   };
 }
 
@@ -52,7 +55,7 @@ export function readRecoveryState(value: string | undefined, key: string, now = 
   if (rest.length || !base64url.test(verifier) || !/^\d{13}$/.test(expires)
     || !base64url.test(emailTag) || !base64url.test(signature) || Number(expires) <= now
     || Number(expires) > now + recoveryTtlSeconds * 1000) return null;
-  if (!equal(mac(key, "state", [verifier, expires, emailTag].join(".")), signature)) return null;
+  if (!equal(mac(key, recoveryStateMacDomain, [verifier, expires, emailTag].join(".")), signature)) return null;
   return { verifier, emailTag };
 }
 

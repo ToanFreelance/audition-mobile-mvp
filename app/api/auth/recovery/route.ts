@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
 import { clearAuthCookies, isSameOrigin, supabaseRequest } from "../../../../lib/account-auth";
 import {
   createRecoveryState, getRecoveryConfiguration, matchesRecoveryAccount, normalizeRecoveryEmail,
@@ -63,16 +63,31 @@ export async function POST(request: NextRequest) {
   if (data.action === "request") {
     const email = normalizeRecoveryEmail(data.email);
     if (!email) return json({ error: "Email không hợp lệ." }, 400);
-    const flow = createRecoveryState(email, key);
+    const { challenge, cookie } = createRecoveryState(email, key);
     const redirectTo = new URL("/auth/recovery", origin);
-    // Do not expose account existence, provider rate-limit status or provider bodies.
-    // Keep all outcomes on the same bounded response schedule; provider limits still apply.
-    const delay = new Promise<void>(resolve => setTimeout(resolve, 2000));
-    await Promise.all([delay, supabaseRequest("/auth/v1/recover?redirect_to=" + encodeURIComponent(redirectTo.href), {
-      method: "POST", signal: AbortSignal.timeout(1700), redirect: "error",
-      body: JSON.stringify({ email, code_challenge: flow.challenge, code_challenge_method: "s256" }),
-    }).then(async result => { await result.body?.cancel(); }).catch(() => undefined)]);
-    return putCookie(json({ ok: true }), flow.cookie, recoveryTtlSeconds);
+    // Keep the neutral acknowledgement independent of account-dependent provider work.
+    // Next.js owns the callback lifetime, bounded by the platform execution limit.
+    after(async () => {
+      try {
+        const result = await supabaseRequest("/auth/v1/recover?redirect_to=" + encodeURIComponent(redirectTo.href), {
+          method: "POST", redirect: "error",
+          body: JSON.stringify({ email, code_challenge: challenge, code_challenge_method: "s256" }),
+        });
+        const body = result.body?.getReader();
+        if (body) {
+          try {
+            while (!(await body.read()).done) {
+              // Discard provider bytes without parsing, buffering, or logging.
+            }
+          } finally {
+            body.releaseLock();
+          }
+        }
+      } catch {
+        // Never expose the provider outcome or retry an ambiguous request.
+      }
+    });
+    return putCookie(json({ ok: true }), cookie, recoveryTtlSeconds);
   }
 
   if (data.action !== "reset") return json({ error: "Thao tác không hợp lệ." }, 400);

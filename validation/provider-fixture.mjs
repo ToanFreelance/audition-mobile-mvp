@@ -1,6 +1,6 @@
 // Loopback test only. No upstream auth calls or real credentials.
 import { createHash, randomUUID } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { publishFixture } from "./recovery-fixture-files.mjs";
 const original = globalThis.fetch;
 const flows = new Map();
 const ok = value => Response.json(value);
@@ -17,7 +17,7 @@ globalThis.fetch = async (input, init) => {
     const wrong = randomUUID();
     flows.set(code, data);
     flows.set(wrong, { ...data, email: "different@example.test" });
-    writeFileSync(process.env.E06_FIXTURE_CODE, JSON.stringify({code, wrong}), { mode: 0o600 });
+    publishFixture(process.env.E06_FIXTURE_CODE, {email:data.email, code, wrong});
     return ok({});
   }
   if (url.pathname === "/auth/v1/token" && url.searchParams.get("grant_type") === "pkce") {
