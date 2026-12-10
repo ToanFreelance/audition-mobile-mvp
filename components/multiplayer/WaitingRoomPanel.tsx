@@ -2021,6 +2021,7 @@ export default function WaitingRoomPanel({
           roomId: clickedRoom.roomId,
           roomRevision: clickedRoom.revision,
           songId: clickedRoom.selectedSongId,
+          serverOwnsSeed: Boolean(syncOptions),
           containsM3: clickedRoom.participants.some(item => isM3CatalogAvatar(item.avatar)),
         }).then(result => {
           recordC3StartCheckpoint("start-metadata-resolved");

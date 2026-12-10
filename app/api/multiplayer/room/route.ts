@@ -18,7 +18,7 @@ import {
   applyLobbyLoadedAck,
   beginLobbyCountdown,
   beginLobbyPlaying,
-  beginLobbyPreload,
+  beginCanonicalLobbyPreload,
   markLobbyParticipantLoadFailed,
   markLobbyParticipantLoading,
 } from "../../../../multiplayer/lobby-start-handoff";
@@ -355,12 +355,12 @@ function mutateRoom(row: StoredRoomRow, body: Exclude<RoomMutationBody, { action
       // Validate frozen runtime version and canonical wardrobe, independent
       // of room-page URL flags. Ordinary START/CAS remains authoritative.
       assertM3Stage3dServerStartGate(requestHostname, room, body.manifest);
-      return beginLobbyPreload(
+      return beginCanonicalLobbyPreload(
         room,
         body.actorParticipantId,
         body.manifest,
         body.startRevision,
-      ).room;
+      );
     case "preload-loading":
       return markLobbyParticipantLoading(
         room,

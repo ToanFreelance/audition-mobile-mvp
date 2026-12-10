@@ -22,12 +22,11 @@ import { resolveRuntimeStageCatalogEntry } from "../stage/stage-catalog";
 import { runLobbyWarmupTasks, type LobbyWarmupTask, type LobbyWarmupProgress } from "../../multiplayer/lobby-asset-warmup";
 import { isM3CatalogAvatar, resolveM3Stage3dAvatar, M3_STAGE3D_RUNTIME_VERSION, M3_STAGE3D_QA_RUNTIME_VERSION, isM3Stage3dRuntimeVersion } from "../character/m3-stage3d-qa-gate";
 import { HUMAN_CHARACTER_ASSET_URL } from "../character/human-animation-library";
-import type { LobbyMatchFreezeInput } from "../../multiplayer/lobby-match-freeze";
+import { generateLobbyMatchSeed, type LobbyMatchFreezeInput } from "../../multiplayer/lobby-match-freeze";
 import type { MatchManifest, RoomState } from "../../multiplayer/types";
 import type { PresentationResourceReadiness } from "../../multiplayer/match-start-protocol";
 import { selectLobbyMusicConfig } from "../../multiplayer/lobby-song-config";
 
-const LOBBY_QA_MATCH_SEED = 123;
 const GAMEPLAY_CONFIG_VERSION = "solo-easy-locked-v1";
 
 type MusicConfigResponse = {
@@ -86,6 +85,7 @@ export async function prepareLobbyMatchFreezeInput(input: {
   roomRevision: number;
   songId: string;
   containsM3?: boolean;
+  serverOwnsSeed?: boolean;
 }): Promise<LobbyMatchFreezeInput> {
   // Independent lightweight authoritative metadata reads; neither waits
   // for the other's network round trip. No use of speculative metadata.
@@ -139,7 +139,8 @@ export async function prepareLobbyMatchFreezeInput(input: {
     animationReleaseHash: await sha256(animationIdentity),
     gameplayConfigVersion: GAMEPLAY_CONFIG_VERSION,
     gameplayConfigHash: await sha256(gameplayIdentity),
-    seed: LOBBY_QA_MATCH_SEED,
+    // Synced START sends a draft; the committed server manifest replaces this value.
+    seed: input.serverOwnsSeed ? 0 : generateLobbyMatchSeed(),
     bpmExact: music.BPM_exact as number,
     spaceStartMs: music.spaceStartMs,
     sequenceCounts: DEFAULT_SOLO_SETTINGS.sequenceCounts,
