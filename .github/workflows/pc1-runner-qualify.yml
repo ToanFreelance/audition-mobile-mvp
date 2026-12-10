@@ -1,17 +1,17 @@
-name: PC1 browser runner qualification (no credentials)
+name: PC1 sandbox root-cause and runner qualification
 on:
   push:
-    branches: [work/pc1-focused-hosted-qa-probe-v1]
+    branches: [work/pc1-runner-golden-rca-v1]
     paths: [.github/workflows/pc1-runner-qualify.yml, qa/runner-qualification.cjs]
 permissions: {}
 concurrency:
-  group: pc1-runner-qualification-v1
+  group: pc1-runner-golden-rca-v1
   cancel-in-progress: false
 jobs:
   qualify:
-    if: github.event_name == 'push' && github.run_attempt == 1 && github.event.created && github.repository == 'ToanFreelance/audition-mobile-mvp' && github.ref == 'refs/heads/work/pc1-focused-hosted-qa-probe-v1'
+    if: github.event_name == 'push' && github.run_attempt == 1 && github.event.created && github.repository == 'ToanFreelance/audition-mobile-mvp' && github.ref == 'refs/heads/work/pc1-runner-golden-rca-v1'
     runs-on: ubuntu-24.04
-    timeout-minutes: 6
+    timeout-minutes: 8
     steps:
       - name: Verify public source and pinned Playwright package
         env:
@@ -35,4 +35,37 @@ jobs:
           tar -xzf playwright-core.tgz -C pinned-core --strip-components=1
           export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/qualification-browsers"
           node pinned-core/cli.js install chromium --only-shell
-          QUAL_PLAYWRIGHT="$RUNNER_TEMP/pinned-core" node qualification.cjs
+          export QUAL_PLAYWRIGHT="$RUNNER_TEMP/pinned-core"
+          export DEBUG=pw:browser
+          echo "=== READ-ONLY sandbox and dependency diagnostics ==="
+          uname -sr
+          node --version
+          id -u
+          for key in kernel.apparmor_restrict_unprivileged_userns kernel.unprivileged_userns_clone user.max_user_namespaces; do sysctl "$key" 2>/dev/null || true; done
+          if test -r /etc/apparmor.d/chrome; then grep -E 'profile chrome|userns,' /etc/apparmor.d/chrome || true; fi
+          shell_bin=$(find "$PLAYWRIGHT_BROWSERS_PATH" -type f -name chrome-headless-shell -print -quit)
+          test -n "$shell_bin"
+          ldd "$shell_bin" | grep 'not found' || true
+          echo "=== CASE A: original pinned Headless Shell, sandbox ON ==="
+          set +e
+          node qualification.cjs > "$RUNNER_TEMP/case-a.log" 2>&1
+          a=$?
+          set -e
+          cat "$RUNNER_TEMP/case-a.log"
+          echo "CASE_A_EXIT=$a"
+          echo "=== CASE B: runner-installed Chrome stable, sandbox ON ==="
+          if test -x /opt/google/chrome/chrome; then
+            /opt/google/chrome/chrome --version
+            ldd /opt/google/chrome/chrome | grep 'not found' || true
+            set +e
+            QUAL_CHROME=/opt/google/chrome/chrome node qualification.cjs > "$RUNNER_TEMP/case-b.log" 2>&1
+            b=$?
+            set -e
+            cat "$RUNNER_TEMP/case-b.log"
+            echo "CASE_B_EXIT=$b"
+          else
+            echo "CASE_B_NOT_AVAILABLE"
+            b=125
+          fi
+          echo "QUALIFICATION_RECEIPT case_a=$a case_b=$b"
+          test "$a" = 0 || test "$b" = 0

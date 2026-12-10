@@ -47,9 +47,9 @@ const server = http.createServer((req,res) => {
     }));
     console.log('PASS Host',JSON.stringify(result[0]));
     console.log('PASS Guest',JSON.stringify(result[1]));
-    console.log('PASS 3/3 Native loopback browser='+browser.version());
+    console.log('PASS 3/3 credential-free loopback browser='+browser.version());
   } finally {
     if(browser) await browser.close();
     await new Promise(ok=>server.close(ok));
   }
-})().catch(e=>{console.error(e.message.split('\n')[0]);process.exitCode=1;});
+})().catch(e=>{console.error(e.stack || String(e));process.exitCode=1;});
