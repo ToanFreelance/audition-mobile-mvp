@@ -53,6 +53,13 @@ export function sharedAppearanceAtTurn(manifest: MatchManifest, absoluteTurn: nu
   return repeatCycle[(absoluteTurn - firstCycle.length) % repeatCycle.length];
 }
 
+/** Reserve the existing last ordinary L9 slot; never move the Finish target. */
+export function isSharedPreFinishRestTurn(manifest: MatchManifest, absoluteTurn: number) {
+  const appearance = sharedAppearanceAtTurn(manifest, absoluteTurn);
+  return appearance.level === 9 && !appearance.isFinish
+    && appearance.sequenceIndex === manifest.gameplay.sequenceCounts[8] - 2;
+}
+
 export function firstFinishTurn(manifest: MatchManifest) {
   const cycle = soloCycle(1, soloSettingsFromManifest(manifest));
   const index = cycle.findIndex(appearance => appearance.isFinish);

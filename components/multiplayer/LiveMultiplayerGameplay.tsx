@@ -370,6 +370,7 @@ export default function LiveMultiplayerGameplay(props: {
     [props.manifest, snapshot.activeCommandTurn],
   );
   const arrowCommand = snapshot.commandVisible ? active.command : [];
+  const finishCommandVisible = snapshot.commandVisible && active.isFinish;
   const nextArrow = arrowCommand[snapshot.completedDirections]?.requiredDirection ?? null;
   const audioInterrupted = Boolean(
     (props.audioContextState && props.audioContextState !== "running") || audioClockStalled,
@@ -604,10 +605,10 @@ export default function LiveMultiplayerGameplay(props: {
             data-command-visible={snapshot.commandVisible ? "1" : "0"}
             data-testid="gameplay-command"
           >
-            <div className={`command-label ${active.isFinish ? "finish" : "normal"}`}>
+            <div className={`command-label ${finishCommandVisible ? "finish" : "normal"}`}>
               <span>
                 <span className="command-level-prefix">LEVEL <b>{snapshot.activeCommandLevel}</b></span>
-                {active.isFinish && <strong data-testid="finish-label" style={{ color: "#ffde79", textShadow: "0 0 10px #f43" }}> FINISH MOVE</strong>}
+                {finishCommandVisible && <strong data-testid="finish-label" style={{ color: "#ffde79", textShadow: "0 0 10px #f43" }}> FINISH MOVE</strong>}
               </span>
               <small className="command-progress">{snapshot.commandVisible
                 ? snapshot.completedDirections : 0} / {arrowCommand.length}</small>

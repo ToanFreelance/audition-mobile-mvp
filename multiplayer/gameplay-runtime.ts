@@ -9,7 +9,7 @@ import {
   zoneExitMs,
 } from "../game/solo-easy";
 import type { Direction, GameStats, Judgement } from "../game/types";
-import { describeSharedTurn } from "./determinism";
+import { describeSharedTurn, isSharedPreFinishRestTurn } from "./determinism";
 import type { MatchManifest } from "./types";
 
 export type MultiplayerGameplayJudgementEvent = {
@@ -129,15 +129,10 @@ export class MultiplayerGameplayRuntime {
     this.engine = new RhythmEngine();
     this.started = true;
     this.audioEnded = false;
-    this.activeCommandTurn = 0;
-    this.commandIndex = 0;
-    this.awaitingSpace = false;
-    this.commandVisible = false;
     this.hiddenThroughTurn = -1;
-    this.resolvedActiveTurn = false;
     this.lastJudgement = null;
     this.judgementAtSongTimeMs = null;
-    this.revealAtSongTimeMs = Math.max(
+    this.moveToActiveTurn(
       0,
       targetSpaceMs(this.manifest.gameplay.spaceStartMs, this.manifest.gameplay.bpmExact, 0)
         - turnDurationMs(this.manifest.gameplay.bpmExact),
@@ -311,8 +306,22 @@ export class MultiplayerGameplayRuntime {
       throw new Error("active command turn must be a non-negative integer.");
     }
     finite(revealAtSongTimeMs, "revealAtSongTimeMs");
-    this.activeCommandTurn = absoluteTurn;
-    this.revealAtSongTimeMs = Math.max(0, revealAtSongTimeMs);
+    // Reserve this global slot for everybody, including a catch-up path that
+    // lands here directly. It must never become an actionable command or MISS.
+    const reserve = isSharedPreFinishRestTurn(this.manifest, absoluteTurn);
+    const commandTurn = reserve ? absoluteTurn + 1 : absoluteTurn;
+    if (reserve) this.hiddenThroughTurn = Math.max(this.hiddenThroughTurn, absoluteTurn);
+
+    // Reveal Finish at the same chart boundary regardless of local outcomes.
+    const afterPreFinishRest = reserve
+      || (commandTurn > 0 && isSharedPreFinishRestTurn(this.manifest, commandTurn - 1));
+    const { spaceStartMs, bpmExact } = this.manifest.gameplay;
+    const revealAt = afterPreFinishRest
+      ? targetSpaceMs(spaceStartMs, bpmExact, commandTurn - 1)
+      : revealAtSongTimeMs;
+
+    this.activeCommandTurn = commandTurn;
+    this.revealAtSongTimeMs = Math.max(0, revealAt);
     this.commandIndex = 0;
     this.awaitingSpace = false;
     this.commandVisible = false;
