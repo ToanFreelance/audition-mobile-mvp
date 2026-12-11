@@ -1,0 +1,54 @@
+name: PC1 OIDC identity qualification (no Preview access)
+on:
+  push:
+    branches:
+      - 'work/pc1-golden-qa-oidc-claims-v1'
+permissions: {}
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      id-token: write
+    steps:
+      - name: Verify signed GitHub OIDC identity (claims only)
+        shell: bash
+        run: |
+          node <<'NODE'
+          const crypto = require('node:crypto');
+          const fail = () => { console.error('OIDC identity qualification failed (no token output)'); process.exitCode = 1; };
+          (async () => {
+            const audience = 'urn:danceup:pc1:golden-qa:preview:v1';
+            const issuer = 'https://token.actions.githubusercontent.com';
+            const ref = 'refs/heads/work/pc1-golden-qa-oidc-claims-v1';
+            const u = new URL(process.env.ACTIONS_ID_TOKEN_REQUEST_URL);
+            if (u.protocol !== 'https:' || !u.hostname.endsWith('.actions.githubusercontent.com')) throw Error();
+            u.searchParams.set('audience', audience);
+            const response = await fetch(u, {headers: {Authorization: 'Bearer ' + process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN}, redirect: 'error'});
+            if (!response.ok) throw Error();
+            const {value: token} = await response.json();
+            const pieces = token.split('.');
+            if (pieces.length !== 3) throw Error();
+            const [h,p,s] = pieces;
+            const header = JSON.parse(Buffer.from(h, 'base64url'));
+            const claims = JSON.parse(Buffer.from(p, 'base64url'));
+            const discovery = await fetch(issuer + '/.well-known/openid-configuration', {redirect:'error'});
+            if (!discovery.ok) throw Error();
+            const config = await discovery.json();
+            if (config.issuer !== issuer || new URL(config.jwks_uri).origin !== issuer) throw Error();
+            const keys = await fetch(config.jwks_uri, {redirect:'error'});
+            if (!keys.ok) throw Error();
+            const jwk = (await keys.json()).keys.find(k => k.kid === header.kid && k.kty === 'RSA');
+            if (!jwk || header.alg !== 'RS256' || !crypto.verify('RSA-SHA256', Buffer.from(h+'.'+p), crypto.createPublicKey({key:jwk,format:'jwk'}), Buffer.from(s,'base64url'))) throw Error();
+            const expected = {
+              iss: issuer, aud: audience,
+              repository: 'ToanFreelance/audition-mobile-mvp', repository_id: '1346275720', repository_owner_id: '80197261',
+              ref, workflow_ref: 'ToanFreelance/audition-mobile-mvp/.github/workflows/pc1-oidc-claims.yml@'+ref,
+              workflow_sha: process.env.GITHUB_SHA, sha: process.env.GITHUB_SHA, event_name:'push',
+              runner_environment:'github-hosted'
+            };
+            const now = Math.floor(Date.now()/1000);
+            if (!Object.entries(expected).every(([k,v]) => claims[k]===v) || !Number.isInteger(claims.exp) || !Number.isInteger(claims.iat) || claims.exp <= now || claims.iat > now+30 || claims.exp-claims.iat > 600 || (claims.nbf && claims.nbf>now+30)) throw Error();
+            console.log(JSON.stringify({result:'PASS',signature_verified:true,claims:expected,ttl_seconds:claims.exp-claims.iat,run_id:process.env.GITHUB_RUN_ID,image:process.env.ImageVersion}));
+          })().catch(fail);
+          NODE
