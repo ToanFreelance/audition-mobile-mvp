@@ -1,0 +1,43 @@
+name: DanceUp PC1 isolated no-room Preview preflight
+on:
+  push:
+    branches: [work/pc1-golden-qa-hosted-v1]
+permissions: {}
+jobs:
+  register:
+    # No checkout, network, secret, or OIDC permission on the first attempt.
+    if: github.run_attempt == 1 && github.repository_id == '1346275720' && github.ref == 'refs/heads/work/pc1-golden-qa-hosted-v1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    permissions: {}
+    steps:
+      - name: Record registration only
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}"
+          echo "Registration only: no OIDC request, Preview access, or room creation."
+  preflight:
+    # First attempt completes registration without issuing a token; re-run all jobs on the same run ID.
+    # Only one independently cleared rerun may execute the preflight.
+    if: github.run_attempt == 2 && github.repository_id == '1346275720' && github.ref == 'refs/heads/work/pc1-golden-qa-hosted-v1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      id-token: write
+    steps:
+      - name: Run the exact pinned no-room preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          dir=$(mktemp -d)
+          git -C "$dir" init -q
+          git -C "$dir" fetch --quiet --depth=1 https://github.com/ToanFreelance/audition-mobile-mvp.git "$GITHUB_SHA"
+          git -C "$dir" checkout --quiet --detach FETCH_HEAD
+          test "$(git -C "$dir" rev-parse HEAD)" = "$GITHUB_SHA"
+          cd "$dir"
+          npm ci --ignore-scripts --no-audit --no-fund
+          node --test preview-transport.test.cjs
+          node preview-transport.cjs
