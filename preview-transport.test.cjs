@@ -21,3 +21,18 @@ test("requires exact immutable GitHub workflow and fresh claims",()=>{
   for(const bad of [{sub:"repo:unrelated"},{workflow_sha:"b".repeat(40)},{ref:"refs/heads/main"},{event_name:"pull_request"},{exp:now},{iat:now+60},{repository_id:"1"}])
     a.equal(x.claimsMatch({...c,...bad},sha,now),false);
 });
+test("immutable subject binds owner, repository and exact R2 branch",()=>{
+  a.equal(x.SUB,"repo:ToanFreelance@80197261/audition-mobile-mvp@1346275720:ref:refs/heads/work/pc1-golden-qa-hosted-r2");
+});
+test("identity probe uses separate audience and fixed subject classification",()=>{
+  a.equal(x.identityAudience, x.AUDIENCE+".identity");
+  a.equal(x.subjectClass(x.SUB),"immutable");
+  a.equal(x.subjectClass(x.LEGACY_SUB),"legacy");
+  a.equal(x.subjectClass("private unexpected input"),"other");
+});
+test("direct HTTP classification refuses unapproved redirects and arbitrary values",()=>{
+  a.equal(x.httpOutcome(302,"https://vercel.com/sso-api?secret=hidden"),"vercel-sso");
+  a.equal(x.httpOutcome(302,"https://unrelated.invalid/sso-api"),"redirect");
+  a.equal(x.httpOutcome(403,""),"http-403");
+  a.equal(x.httpOutcome(200,""),"http-200");
+});
