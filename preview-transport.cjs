@@ -3,7 +3,7 @@ const { createPublicKey, verify } = require("node:crypto");
 const ORIGIN = "https://audition-mobile-o3tt534hr-toan-freelances-projects.vercel.app";
 const ISSUER = "https://token.actions.githubusercontent.com";
 const AUDIENCE = "urn:danceup:pc1:golden-qa:hosted:v1";
-const REF = "refs/heads/work/pc1-golden-qa-hosted-r2";
+const REF = "refs/heads/work/pc1-golden-qa-hosted-r3";
 const identityAudience = AUDIENCE + ".identity";
 const LEGACY_SUB = "repo:ToanFreelance/audition-mobile-mvp:ref:" + REF;
 const SUB = "repo:ToanFreelance@80197261/audition-mobile-mvp@1346275720:ref:" + REF;
@@ -19,7 +19,8 @@ function httpOutcome(status, location) {
   }
   return "http-"+status;
 }
-const stages = new Set(["token-issue","token-signature","token-claims","auth-http","browser-launch","browser-auth-render","clock","internal"]);
+const isAnonymousSession = v => Boolean(v && v.authenticated===false && v.user===null);
+const stages = new Set(["token-issue","token-signature","token-claims","auth-http","browser-launch","browser-auth-render","browser-auth-session","clock","internal"]);
 class ProbeFailure extends Error {
   constructor(stage){super("probe-failed");this.stage=stages.has(stage)?stage:"internal";}
 }
@@ -34,6 +35,7 @@ const b64 = text => Buffer.from(text, "base64url");
 function classify(url, method, body) {
   const u = new URL(url);
   if (u.origin !== ORIGIN || u.username || u.password || u.hash) return "deny";
+  if (method === "GET" && u.pathname === "/api/auth" && !u.search && body == null) return "auth-session";
   if ((method === "GET" || method === "HEAD") &&
       ((u.pathname === "/auth" && !u.search) || u.pathname.startsWith("/_next/static/") ||
       (u.pathname === "/favicon.ico" && !u.search))) return "read";
@@ -133,11 +135,17 @@ async function run() {
     const c=await browser.newContext({serviceWorkers:"block",acceptDownloads:false,viewport:{width:390,height:844}});
     await makeTransport(c,token);
     const page=await c.newPage();
-    await at("browser-auth-render",async()=>{
-      const entry=await page.goto(ORIGIN+"/auth",{waitUntil:"domcontentloaded",timeout:20000});
-      if (entry?.status()!==200 || page.url()!==ORIGIN+"/auth") throw Error();
-      await page.getByTestId("auth-submit").waitFor({timeout:10000});
+    const session=at("browser-auth-session",async()=>{
+      const response=await page.waitForResponse(r=>r.url()===ORIGIN+"/api/auth"&&r.request().method()==="GET",{timeout:22000});
+      if(response.status()!==200||!isAnonymousSession(await response.json()))throw Error();
+      console.log(JSON.stringify({stage:"browser-auth-session",anonymous:true}));
     });
+    const entry=at("browser-auth-render",async()=>{
+      const r=await page.goto(ORIGIN+"/auth",{waitUntil:"domcontentloaded",timeout:20000});
+      if(r?.status()!==200||page.url()!==ORIGIN+"/auth")throw Error();
+    });
+    await Promise.all([session,entry]);
+    await at("browser-auth-render",()=>page.getByTestId("auth-submit").waitFor({timeout:10000}));
     const samples=await page.evaluate(async ()=>{
       const valid=[];
       for(let i=0;i<5;i++){
@@ -166,4 +174,4 @@ if(require.main===module){
     process.exitCode=1;
   });
 }
-module.exports={classify,claimsMatch,ORIGIN,ISSUER,AUDIENCE,REF,SUB,LEGACY_SUB,WORKFLOW_REF,identityAudience,subjectClass,httpOutcome};
+module.exports={classify,claimsMatch,ORIGIN,ISSUER,AUDIENCE,REF,SUB,LEGACY_SUB,WORKFLOW_REF,identityAudience,subjectClass,httpOutcome,isAnonymousSession};

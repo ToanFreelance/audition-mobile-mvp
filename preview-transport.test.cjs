@@ -22,7 +22,7 @@ test("requires exact immutable GitHub workflow and fresh claims",()=>{
     a.equal(x.claimsMatch({...c,...bad},sha,now),false);
 });
 test("immutable subject binds owner, repository and exact R2 branch",()=>{
-  a.equal(x.SUB,"repo:ToanFreelance@80197261/audition-mobile-mvp@1346275720:ref:refs/heads/work/pc1-golden-qa-hosted-r2");
+  a.equal(x.SUB,"repo:ToanFreelance@80197261/audition-mobile-mvp@1346275720:ref:refs/heads/work/pc1-golden-qa-hosted-r3");
 });
 test("identity probe uses separate audience and fixed subject classification",()=>{
   a.equal(x.identityAudience, x.AUDIENCE+".identity");
@@ -35,4 +35,13 @@ test("direct HTTP classification refuses unapproved redirects and arbitrary valu
   a.equal(x.httpOutcome(302,"https://unrelated.invalid/sso-api"),"redirect");
   a.equal(x.httpOutcome(403,""),"http-403");
   a.equal(x.httpOutcome(200,""),"http-200");
+});
+test("Auth browser may read only the exact bodyless session initializer",()=>{
+  a.equal(x.classify(x.ORIGIN+"/api/auth","GET",null),"auth-session");
+  for(const [u,m,b] of [[x.ORIGIN+"/api/auth?x=1","GET",null],[x.ORIGIN+"/api/auth","HEAD",null],[x.ORIGIN+"/api/auth","POST",null],[x.ORIGIN+"/api/auth","GET","{}"],[x.ORIGIN+"/api/profile","GET",null],["https://example.test/api/auth","GET",null]])a.equal(x.classify(u,m,b),"deny");
+});
+test("session read accepts explicit anonymous only",()=>{
+  const good={authenticated:false,user:null};
+  a.equal(x.isAnonymousSession(good),true);
+  for(const data of [null,{}, {authenticated:false}, {authenticated:false,user:{}},{authenticated:true,user:null},{authenticated:true,user:{id:"must-not-be-used"}}]) a.equal(x.isAnonymousSession(data),false);
 });

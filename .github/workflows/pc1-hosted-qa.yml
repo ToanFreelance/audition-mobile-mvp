@@ -1,12 +1,12 @@
-name: DanceUp PC1 private Preview preflight R2
+name: DanceUp PC1 private Preview preflight R3
 on:
   push:
-    branches: [work/pc1-golden-qa-hosted-r2]
+    branches: [work/pc1-golden-qa-hosted-r3]
 permissions: {}
 jobs:
   signed-identity:
     # First attempt verifies newly changed subject only. Distinct audience; no Preview request.
-    if: github.run_attempt == 1 && github.repository_id == '1346275720' && github.ref == 'refs/heads/work/pc1-golden-qa-hosted-r2'
+    if: github.run_attempt == 1 && github.repository_id == '1346275720' && github.ref == 'refs/heads/work/pc1-golden-qa-hosted-r3'
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     permissions:
@@ -26,7 +26,7 @@ jobs:
   preflight:
     # Re-run all jobs only after actual signed identity and bounded Preview authorization.
     # Only one independently cleared rerun may execute the preflight.
-    if: github.run_attempt == 2 && github.repository_id == '1346275720' && github.ref == 'refs/heads/work/pc1-golden-qa-hosted-r2'
+    if: github.run_attempt == 2 && github.repository_id == '1346275720' && github.ref == 'refs/heads/work/pc1-golden-qa-hosted-r3'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
