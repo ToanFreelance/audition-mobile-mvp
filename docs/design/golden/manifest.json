@@ -1,0 +1,170 @@
+{
+  "baseline": "DanceUp PC1 — Golden Handoff R2, 2026-12-13",
+  "decision_log_version": 59,
+  "golden_index_version": 24,
+  "development_sha": "021466fa5b0772508b713cdbdd4ecfbc13f67038",
+  "status": "14 approved originals unchanged + 1 Owner-selected group banner + 1 Owner-directed Yuna clean candidate. Binary delivery and specialist retrieval pending.",
+  "library": "https://chatgpt.com/library/d/6b1cdef22a448191974b18b622eab8b9",
+  "images": [
+    {
+      "filename": "01-Login.webp",
+      "sha256": "883f0627f53d32b4d27c8bea32031178de72343094d4af79f44b115867b79bba",
+      "bytes": 64488,
+      "width": 728,
+      "height": 1536,
+      "source_page": "https://toannguyenfreelance.atlassian.net/wiki/spaces/DANCEUP/pages/66235",
+      "source_version": 6,
+      "tickets": "DM-16"
+    },
+    {
+      "filename": "02-Registration.webp",
+      "sha256": "507433248f6efe77a3e97a5d45aacfbf62f2862ed49849c70138d54f24f34d0e",
+      "bytes": 71694,
+      "width": 728,
+      "height": 1536,
+      "source_page": "https://toannguyenfreelance.atlassian.net/wiki/spaces/DANCEUP/pages/66235",
+      "source_version": 6,
+      "tickets": "DM-16"
+    },
+    {
+      "filename": "03-Forgot-Password.webp",
+      "sha256": "8488130cf1d09650221dff419a47589b398158f76e00d321c0f90f77a10b97cb",
+      "bytes": 62248,
+      "width": 728,
+      "height": 1536,
+      "source_page": "https://toannguyenfreelance.atlassian.net/wiki/spaces/DANCEUP/pages/66235",
+      "source_version": 6,
+      "tickets": "DM-16"
+    },
+    {
+      "filename": "04-Reset-Password.webp",
+      "sha256": "57255fa8294c31676080ed71065ebab0e5a41d44794dd125c47e8a27b7143871",
+      "bytes": 64050,
+      "width": 728,
+      "height": 1536,
+      "source_page": "https://toannguyenfreelance.atlassian.net/wiki/spaces/DANCEUP/pages/66235",
+      "source_version": 6,
+      "tickets": "DM-16"
+    },
+    {
+      "filename": "05-Waiting-List-Create-Room.webp",
+      "sha256": "0b42a16ec13f3bb988953a98214bd6aaf93601742748bb3fee78db5500b289c7",
+      "bytes": 90410,
+      "width": 728,
+      "height": 1536,
+      "source_page": "https://toannguyenfreelance.atlassian.net/wiki/spaces/DANCEUP/pages/66253",
+      "source_version": 3,
+      "tickets": "DM-17"
+    },
+    {
+      "filename": "06-Waiting-Room-Host.webp",
+      "sha256": "98b375dc4fa1f2f673d381cdbea4e1aa41cbb9835919b326257389b03f1a2ffe",
+      "bytes": 129300,
+      "width": 864,
+      "height": 1536,
+      "source_page": "https://toannguyenfreelance.atlassian.net/wiki/spaces/DANCEUP/pages/262493",
+      "source_version": 10,
+      "tickets": "DM-17"
+    },
+    {
+      "filename": "07-Song-Picker-Golden.png",
+      "sha256": "cbd99f70c85d4158bcafdc143fbf84ccb68e5fa2c9d7b489dd7b9d0f14f71319",
+      "bytes": 1840950,
+      "width": 941,
+      "height": 1672,
+      "source_page": "https://toannguyenfreelance.atlassian.net/wiki/spaces/DANCEUP/pages/262493",
+      "source_version": 10,
+      "tickets": "DM-17"
+    },
+    {
+      "filename": "08-Stage-Picker-Golden.png",
+      "sha256": "a5ca1e7a1ec9cec022d7efc4828061c9eb6d0add22d642ea3ac6603ee293372a",
+      "bytes": 1919748,
+      "width": 941,
+      "height": 1672,
+      "source_page": "https://toannguyenfreelance.atlassian.net/wiki/spaces/DANCEUP/pages/262493",
+      "source_version": 10,
+      "tickets": "DM-17"
+    },
+    {
+      "filename": "09-Gameplay-Golden.png",
+      "sha256": "95c1804aa2bb320a07b5f0374217c36e3a56092c5aacdb85c429a7a8ca79cbc1",
+      "bytes": 2119661,
+      "width": 941,
+      "height": 1672,
+      "source_page": "https://toannguyenfreelance.atlassian.net/wiki/spaces/DANCEUP/pages/262511",
+      "source_version": 12,
+      "tickets": "DM-18, DM-20"
+    },
+    {
+      "filename": "10-Results-Golden.png",
+      "sha256": "15773e2d06e38e331d394de5231b32893b86be1ee48a94b9ffbb7132b7aaa3e1",
+      "bytes": 2089886,
+      "width": 941,
+      "height": 1672,
+      "source_page": "https://toannguyenfreelance.atlassian.net/wiki/spaces/DANCEUP/pages/262511",
+      "source_version": 12,
+      "tickets": "DM-18, DM-22"
+    },
+    {
+      "filename": "11-Profile-Golden.png",
+      "sha256": "40dea26d50051b97a15181dd4b64b1980b9973bdcd784a7cbd9f56e42f4ff5f5",
+      "bytes": 1895793,
+      "width": 941,
+      "height": 1672,
+      "source_page": "https://toannguyenfreelance.atlassian.net/wiki/spaces/DANCEUP/pages/98612",
+      "source_version": 5,
+      "tickets": "DM-22"
+    },
+    {
+      "filename": "12-Shop-Golden.png",
+      "sha256": "e3dce8cd7b945a15eefd3f28066a951215bd8820ab6446cad8d327856dc4d62f",
+      "bytes": 1951540,
+      "width": 941,
+      "height": 1672,
+      "source_page": "https://toannguyenfreelance.atlassian.net/wiki/spaces/DANCEUP/pages/98612",
+      "source_version": 5,
+      "tickets": "DM-23"
+    },
+    {
+      "filename": "13-Inventory-Golden.png",
+      "sha256": "5f2f070518ef6271f6743f7b012672839ea5b5c337ea91b027812e6cb00a86b0",
+      "bytes": 1855606,
+      "width": 941,
+      "height": 1671,
+      "source_page": "https://toannguyenfreelance.atlassian.net/wiki/spaces/DANCEUP/pages/98612",
+      "source_version": 5,
+      "tickets": "DM-23"
+    },
+    {
+      "filename": "14-Settings-Golden.png",
+      "sha256": "fb33b7291b1bc927a09db9b0a5c368fdab27ac58c9e2d4b4487d11013f4653dc",
+      "bytes": 1947762,
+      "width": 941,
+      "height": 1672,
+      "source_page": "https://toannguyenfreelance.atlassian.net/wiki/spaces/DANCEUP/pages/262529",
+      "source_version": 3,
+      "tickets": "DM-24"
+    },
+    {
+      "filename": "15-Loading-Group-Golden.webp",
+      "sha256": "9029d4a9068ba0c6df40ab320d253ac4a3528ab344382793d51969c81fbad4fc",
+      "bytes": 140088,
+      "width": 864,
+      "height": 1536,
+      "source_page": "https://toannguyenfreelance.atlassian.net/wiki/spaces/DANCEUP/pages/262529",
+      "tickets": "DM-17 / DM-18 / DM-25",
+      "status": "Owner-selected exact upload"
+    },
+    {
+      "filename": "16-Loading-Yuna-Clean.png",
+      "sha256": "a45818386f56ada0b165f4495a7db286eb492904e6dc889a429c9391c2d5e1d9",
+      "bytes": 2375015,
+      "width": 941,
+      "height": 1672,
+      "source_page": "https://toannguyenfreelance.atlassian.net/wiki/spaces/DANCEUP/pages/262529",
+      "tickets": "DM-17 / DM-18 / DM-25",
+      "status": "Owner-directed clean artwork edit; exact rendered revision pending visual confirmation"
+    }
+  ]
+}
