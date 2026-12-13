@@ -1737,21 +1737,57 @@ button.goldenCard:disabled{opacity:.65}
     gap:6px;
   }
 }
-.goldenDockMaterial,.goldenDockFrame {
-  position:absolute;
-  inset:-1px;
-  width:calc(100% + 2px);
-  height:calc(100% + 2px);
-  display:block;
-  pointer-events:none;
-  z-index:-1;
+.goldenDockMaterial {
+  position:absolute;inset:-1px;width:calc(100% + 2px);height:calc(100% + 2px);
+  display:block;pointer-events:none;z-index:-1;
 }
-.goldenDockFrame {
-  background:url("/room-ui/waiting-skins/generated-dock.webp") center / 100% 100% no-repeat;
-  --dock-local-mask:radial-gradient(ellipse 36px 42px at calc(100% - 5px) calc(100% - 6px),
-    rgb(0 0 0 / .23) 0%,rgb(0 0 0 / .29) 42%,rgb(0 0 0 / .69) 73%,#000 100%);
-  -webkit-mask-image:var(--dock-local-mask);
-  mask-image:var(--dock-local-mask);
+.vectorDockRail{stroke-width:2.38}
+.vectorDockLiner{stroke-width:.83;opacity:.46}
+.vectorDockSpark{stroke-width:4.05}
+.vectorDockPlinth{stroke-width:2.05}
+.vectorDockPlinthInset{stroke-width:1.06;opacity:.82}
+.goldenDockCrest{
+  position:absolute;z-index:-1;pointer-events:none;top:2px;left:50%;transform:translateX(-50%);
+  display:flex;align-items:center;gap:4px;font-size:11px;font-weight:950;font-style:italic;
+  line-height:12px;color:var(--wr-text);text-shadow:-1px 1px #5da6ff,1px -1px #ff82ff;
+}
+.goldenDockCrest i{
+  width:19px;height:7px;background:repeating-linear-gradient(90deg,var(--wr-edge-violet) 0 1px,transparent 1px 3px);
+  opacity:.65;clip-path:polygon(0 85%,18% 45%,41% 55%,55% 0,72% 40%,88% 25%,100% 70%,100% 100%,0 100%);
+}
+/* Adapt the live slots instead of copying the gallery avatars or status. */
+.phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .slotNumber{
+  padding:0 4px;border-radius:8px;line-height:12px;background:#241b60;
+}
+.phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .slot.occupied .slotAvatar{
+  background:radial-gradient(ellipse at 50% 90%,#5a40d9,var(--wr-card-bg) 76%);
+  border-color:var(--wr-edge-cyan);font-size:15px;
+}
+.phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .slot.occupied[data-ready="ready"] .slotAvatar{
+  border-color:var(--wr-ready-fg);
+}
+.phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .slot.slotSelected .slotAvatar{
+  width:42px;height:42px;
+}
+.phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .slot.slotHost .slotAvatar::before{
+  content:none;
+}
+.phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .slot.slotHost::after{
+  content:"♛";position:absolute;pointer-events:none;z-index:1;top:13px;
+  left:calc(50% + 10px);color:var(--wr-host-gold);font-size:13px;line-height:14px;
+  text-shadow:0 0 4px #7b4200,0 0 7px var(--wr-host-gold);
+}
+.phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .goldenCard{
+  background:radial-gradient(ellipse at 5% 100%,#355bff4d,transparent 44%),
+    radial-gradient(ellipse at 85% 0%,#892bf86e,transparent 49%),var(--wr-card-bg);
+  border-color:color-mix(in srgb,var(--wr-edge-violet) 68%,var(--wr-text));
+  box-shadow:inset 0 0 0 1px #fff9fc24,inset 0 0 6px #ac58fb75;
+}
+.phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .goldenArt{
+  background:linear-gradient(143deg,var(--wr-selected-fill),var(--wr-card-bg) 68%);
+}
+@media(max-height:640px){
+  .phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .slot.slotSelected .slotAvatar{width:36px;height:36px}
 }
 .phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .startButton:enabled {
   position:relative;
@@ -1771,8 +1807,8 @@ button.goldenCard:disabled{opacity:.65}
   transform:translateY(-50%);
   pointer-events:none;
 }
-/* Interior fallback stays inside the approved alpha face, not in its corners.
-   The ordinary skin paints above; it is safe to lose either request. */
+/* The clipped gradient supplies the readable CTA face. A separately clipped
+   optical highlight paints its bevel without any asset request. */
 .phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .startButton:enabled::before {
   z-index:-2;
   clip-path:polygon(9% 12%,91% 12%,97% 32%,97% 68%,91% 88%,9% 88%,3% 68%,3% 32%);
@@ -1780,5 +1816,7 @@ button.goldenCard:disabled{opacity:.65}
 }
 .phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .startButton:enabled::after {
   z-index:-1;
-  background:url("/room-ui/waiting-skins/generated-start.webp") center / 100% 100% no-repeat;
+  clip-path:polygon(9% 10%,91% 10%,97% 32%,97% 68%,91% 90%,9% 90%,3% 68%,3% 32%);
+  background:linear-gradient(116deg,transparent 4%,#ffe2ff80 12%,transparent 24%,transparent 84%,#ffd1fa57 94%,transparent),
+    linear-gradient(180deg,var(--wr-start-edge),var(--wr-start-top) 17%,transparent 38%,transparent 72%,#de74ff 91%,var(--wr-start-edge));
 }

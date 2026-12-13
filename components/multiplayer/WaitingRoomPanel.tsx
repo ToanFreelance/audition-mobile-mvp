@@ -309,6 +309,27 @@ function participantPortraitUrl(participant: RoomParticipant) {
   return getCharacterCatalogEntry(avatarCharacterAssetId(participant.avatar))?.portraitUrl ?? null;
 }
 
+// Native rendered portraits are exact look exemplars, not per-player images.
+// Do not substitute a different face or color when the current look is unknown.
+function goldenParticipantPortraitUrl(participant: RoomParticipant) {
+  const { avatar } = participant;
+  const characterId = avatarCharacterAssetId(avatar);
+  const portrait = participantPortraitUrl(participant);
+  if (portrait !== "/room-ui/demo-avatar.svg") return portrait;
+  const appearance = avatar.m3Appearance;
+  if (!appearance || appearance.hairStyle !== "short" || appearance.hairColor !== "black" ||
+      appearance.skinTone !== "originalskin" || avatar.accessoryIds.length) return null;
+  if (characterId === "m3-drophunter" &&
+      appearance.m3Outfit.top === "shirt" && appearance.m3Outfit.bottom === "casualshorts") {
+    return "/room-ui/waiting-portraits/drophunter-short-black.webp";
+  }
+  if (characterId === "m3-neurohacker" &&
+      appearance.m3Outfit.top === "logotee" && appearance.m3Outfit.bottom === "cargoshorts") {
+    return "/room-ui/waiting-portraits/neurohacker-short-black.webp";
+  }
+  return null;
+}
+
 function statusLabel(participant: RoomParticipant) {
   if (participant.role === "host") return "HOST";
   if (participant.kind === "bot") return "READY";
@@ -2357,7 +2378,9 @@ export default function WaitingRoomPanel({
                 : slot.state === "open" ? "Trống" : "Đóng"
               : participant ? statusLabel(participant) : slot.state.toUpperCase();
             const selected = participant?.participantId === selectedParticipantId;
-            const portraitUrl = participant ? participantPortraitUrl(participant) : null;
+            const portraitUrl = !participant ? null : goldenEntry
+              ? goldenParticipantPortraitUrl(participant)
+              : participantPortraitUrl(participant);
             return (
               <button
                 className={`${styles.slot} ${styles[slot.state]} ${participant?.role === "host" ? styles.slotHost : ""} ${selected ? styles.slotSelected : ""}`}
