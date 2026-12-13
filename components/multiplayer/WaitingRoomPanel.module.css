@@ -1749,10 +1749,6 @@ button.goldenCard:disabled{opacity:.65}
   display:flex;align-items:center;gap:7px;font-size:19px;font-weight:950;font-style:italic;
   line-height:18px;color:var(--wr-text);text-shadow:-1px 1px #63c7ff,1px -1px #ff82ff,0 0 7px #807dff;
 }
-.goldenDockCrest i{
-  width:27px;height:11px;background:repeating-linear-gradient(90deg,#d89bff 0 1px,transparent 1px 3px);
-  opacity:.85;clip-path:polygon(0 85%,18% 45%,41% 55%,55% 0,72% 40%,88% 25%,100% 70%,100% 100%,0 100%);
-}
 /* Adapt the live slots instead of copying the gallery avatars or status. */
 .phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .slot{
   --dock-portrait-size:clamp(34px,12vw,48px);
@@ -1840,4 +1836,61 @@ button.goldenCard:disabled{opacity:.65}
   clip-path:polygon(9% 8%,91% 8%,97% 28%,97% 72%,91% 92%,9% 92%,3% 72%,3% 28%);
   background:radial-gradient(ellipse at 50% 0%,#ffb9faab,transparent 63%),
     linear-gradient(180deg,var(--wr-start-top),var(--wr-start-mid) 55%,var(--wr-start-bottom));
+}
+
+/* One proportional, ringless canvas of artwork fills the phone including the HUD
+   and safe area. It has no bearing on the actual stage dimensions. */
+.goldenRoomBackdrop {
+  position:absolute;inset:0;z-index:0;display:block;
+  /* Keep the wordmark above the actors as in W10; only the scenery moves.
+     The oversized layer still reaches exactly to the viewport bottom. */
+  --wr-backdrop-lift:clamp(75px,17dvh,156px);
+  top:calc(-1 * var(--wr-backdrop-lift));
+  width:100%;height:calc(100% + var(--wr-backdrop-lift));object-fit:cover;object-position:center top;
+  opacity:0;pointer-events:none;
+}
+.phone[data-room-artwork="ready"] .goldenRoomBackdrop{opacity:1}
+.phone[data-room-artwork="ready"]::before{content:none}
+.phone.goldenEntry[data-visual-preset="sketch"][data-room-artwork="ready"] .stageWrap{
+  border-bottom-color:transparent;box-shadow:none;background:transparent;
+}
+.phone.goldenEntry[data-visual-preset="sketch"][data-room-artwork="ready"] .stageWrap::before,
+.phone.goldenEntry[data-visual-preset="sketch"][data-room-artwork="ready"] .stageWrap::after{content:none}
+
+/* V4's animated lengths are normalized to the full notched path. The static
+   rail/crest stay readable with reduced motion or in a hidden tab. */
+.dockDecoration{position:absolute;inset:0;z-index:-1;pointer-events:none}
+.dockDecoration .goldenDockMaterial,.dockDecoration .goldenDockCrest{z-index:auto}
+.dockDecoration::before{
+  content:"";position:absolute;z-index:1;top:-6px;left:50%;
+  width:110px;height:28px;transform:translateX(-50%);
+  background:radial-gradient(ellipse,#fff8 0%,#c084fc83 35%,transparent 72%);
+}
+.dockDecoration .goldenDockCrest{z-index:2;top:6px;gap:6px}
+.animatedCrestMark{width:25px;height:19px;filter:drop-shadow(0 0 3px #e879f9a6)}
+.animatedEqualizer{display:flex;align-items:flex-end;gap:2.5px;height:16px}
+.animatedEqualizerBar{
+  display:block;width:2.5px;border-radius:4px;transform-origin:center bottom;
+  background:linear-gradient(#38bdf8,#c084fc 55%,#ec4899);
+  animation:crestPulse 1.25s ease-in-out infinite alternate;
+}
+@keyframes crestPulse{from{transform:scaleY(.5);opacity:.65}to{transform:scaleY(1.08);opacity:1}}
+.orbitCyanBeam,.orbitPinkBeam{stroke-dasharray:170 830;stroke-width:5;opacity:.75}
+.orbitCyanCore,.orbitPinkCore{stroke-dasharray:70 930;stroke-width:1.65;opacity:.94}
+.orbitCyanBeam,.orbitCyanCore,.orbitPinkBeam,.orbitPinkCore{stroke-linecap:round}
+.orbitCyanBeam,.orbitCyanCore{animation:cyanLap 4.2s linear infinite}
+.orbitPinkBeam,.orbitPinkCore{animation:pinkLap 4.2s linear infinite}
+@keyframes cyanLap{from{stroke-dashoffset:0}to{stroke-dashoffset:-1000}}
+@keyframes pinkLap{from{stroke-dashoffset:-500}to{stroke-dashoffset:-1500}}
+.dockDecoration[data-motion-paused="true"] :is(.animatedEqualizerBar,.orbitCyanBeam,.orbitCyanCore,.orbitPinkBeam,.orbitPinkCore){
+  animation-play-state:paused;
+}
+@media(prefers-reduced-motion:reduce){
+  .dockDecoration :is(.orbitCyanBeam,.orbitCyanCore,.orbitPinkBeam,.orbitPinkCore){display:none}
+  .animatedEqualizerBar{animation:none;transform:scaleY(.75);opacity:.9}
+}
+@media(max-height:640px){
+  .dockDecoration .goldenDockCrest{top:3px}
+  .animatedCrestMark{height:15px}
+  .animatedEqualizer{transform:scaleY(.8);transform-origin:bottom}
 }

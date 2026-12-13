@@ -2473,3 +2473,9 @@
   .stage[data-visual-preset="sketch"][data-danceup-decor="fallback"] .architecture .brand strong{font-size:22px!important}
   .stage[data-visual-preset="sketch"][data-danceup-decor="fallback"] .architecture .brand small{display:none}
 }
+
+/* The integrated room has one shared photo below the HUD and the actor canvas. */
+.stage[data-danceup-decor-scope="room"][data-danceup-decor="ready"]{
+  background:transparent!important; /* supersedes the legacy sketch gradient */
+  box-shadow:none;
+}

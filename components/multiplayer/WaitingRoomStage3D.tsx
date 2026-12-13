@@ -38,6 +38,7 @@ import {
   sketchStageRect,
 } from "./waiting-room-sketch-blueprint";
 import styles from "./WaitingRoomStage3D.module.css";
+import { renderWaitingRoomPortrait, WAITING_ROOM_PORTRAIT_LIMIT, waitingRoomPortraitKey } from "./waiting-room-portrait";
 
 export type WaitingRoomStageView = "wide" | "center" | "close";
 export type WaitingRoomVisualPreset = "default" | "sketch";
@@ -58,6 +59,7 @@ type Props = {
   roomId: string;
   stageId: string;
   visualPreset?: WaitingRoomVisualPreset;
+  roomArtworkReady?: boolean;
   viewMode: WaitingRoomStageView;
   pageIndex: number;
   selectedParticipantId: string | null;
@@ -67,6 +69,7 @@ type Props = {
   calibrationResetToken?: number;
   onCalibrationLayoutChange?: (layout: WaitingRoomCalibrationLayout) => void;
   onSelectParticipant?: (participant: RoomParticipant) => void;
+  onAppearancePortrait?: (roomId: string, appearanceKey: string, src: string) => void;
 };
 
 type StageNode = {
@@ -771,6 +774,7 @@ export default function WaitingRoomStage3D({
   roomId,
   stageId,
   visualPreset = "default",
+  roomArtworkReady,
   viewMode,
   pageIndex,
   selectedParticipantId,
@@ -780,11 +784,13 @@ export default function WaitingRoomStage3D({
   calibrationResetToken = 0,
   onCalibrationLayoutChange,
   onSelectParticipant,
+  onAppearancePortrait,
 }: Props) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [danceUpDecorReady, setDanceUpDecorReady] = useState(false);
   const showDanceUpDecor = visualPreset === "sketch" && !blueprintMode && !calibrationMode;
-  const useArtworkScenery = showDanceUpDecor && danceUpDecorReady;
+  const useExternalArtwork = roomArtworkReady !== undefined;
+  const useArtworkScenery = showDanceUpDecor && (roomArtworkReady ?? danceUpDecorReady);
   const useArtworkSceneryRef = useRef(false);
   const identityRefs = useRef(new Map<string, HTMLButtonElement>());
   const stageNodesRef = useRef(new Map<string, StageNode>());
@@ -795,6 +801,7 @@ export default function WaitingRoomStage3D({
   const layoutRef = useRef<(() => void) | null>(null);
   const reconcileParticipantsRef = useRef<(() => void) | null>(null);
   const selectCallbackRef = useRef(onSelectParticipant);
+  const appearancePortraitCallbackRef = useRef(onAppearancePortrait);
   const calibrationModeRef = useRef(calibrationMode);
   const visualPresetRef = useRef<WaitingRoomVisualPreset>(visualPreset);
   const calibrationCallbackRef = useRef(onCalibrationLayoutChange);
@@ -822,13 +829,19 @@ export default function WaitingRoomStage3D({
   slotsRef.current = slots;
   viewRef.current = { viewMode, pageIndex, pageSize, selectedParticipantId };
 
+  useLayoutEffect(() => {
+    appearancePortraitCallbackRef.current = onAppearancePortrait;
+  }, [onAppearancePortrait]);
+
   const slotStateKey = useMemo(
     () => slots.map(slot => `${slot.slotIndex}:${slot.state}`).join("|"),
     [slots],
   );
 
   const participantRenderKey = useMemo(
-    () => participants.map(participant => lobbyStageParticipantIdentity(participant) + ":" + (m3ParticipantLookKey(participant) ?? "")).join("|"),
+    () => participants.map(participant => lobbyStageParticipantIdentity(participant)
+      + ":" + (m3ParticipantLookKey(participant) ?? "")
+      + ":" + Number(participant.avatar.accessoryIds.length > 0)).join("|"),
     [participants],
   );
 
@@ -1509,6 +1522,51 @@ export default function WaitingRoomStage3D({
       );
     };
 
+    const portraitAttempts = new Set<string>();
+    let pendingPortraits: [string, M3CharacterAssembler][] = [];
+    let portraitInFlight = false;
+    let nextPortraitAtMs = 0;
+    const queuePortraits = (participants: readonly RoomParticipant[]) => {
+      if (!appearancePortraitCallbackRef.current) return;
+      const candidates = new Map<string, M3CharacterAssembler>();
+      const host = participants.find(participant => participant.role === "host");
+      for (const participant of host ? [host, ...participants.filter(item => item !== host)] : participants) {
+        const key = waitingRoomPortraitKey(participant);
+        if (!key || portraitAttempts.has(key) ||
+            stageNodesRef.current.get(participant.participantId)?.appearanceKey !== key) continue;
+        const assembly = m3Sources.get(key);
+        if (assembly) candidates.set(key, assembly);
+      }
+      if (pendingPortraits.length === 0 && candidates.size > 0) {
+        // Paint the real lobby first, then let a thumbnail warm up.
+        nextPortraitAtMs = performance.now() + 120;
+      }
+      pendingPortraits = [...candidates];
+    };
+
+    const renderPendingPortrait = (nowMs: number) => {
+      const publish = appearancePortraitCallbackRef.current;
+      if (!publish || portraitInFlight || nowMs < nextPortraitAtMs) return;
+      const next = pendingPortraits.shift();
+      if (!next) return;
+      // At most one offscreen readback in a tick, after the canonical renderer
+      // and the actual participant appearance are already ready.
+      const [key, assembly] = next;
+      portraitAttempts.add(key);
+      if (portraitAttempts.size > WAITING_ROOM_PORTRAIT_LIMIT) {
+        portraitAttempts.delete(portraitAttempts.values().next().value!);
+      }
+      portraitInFlight = true;
+      void renderWaitingRoomPortrait(renderer, assembly).then(src => {
+        if (!disposed && src) publish(roomId, key, src);
+      }).catch(() => {
+        // Thumbnail failure never replaces the live actor or retries on READY.
+      }).finally(() => {
+        portraitInFlight = false;
+        nextPortraitAtMs = performance.now() + 120;
+      });
+    };
+
     const startIdleLoop = () => {
       if (animationFrame) return;
       const minFrameMs = 1000 / IDLE_RENDER_FPS;
@@ -1526,6 +1584,7 @@ export default function WaitingRoomStage3D({
         if (accumulatedMs < minFrameMs) return;
         const deltaSeconds = accumulatedMs / 1000;
         accumulatedMs = 0;
+        renderPendingPortrait(nowMs);
         idleRuntimeByParticipant.forEach(runtime => {
           runtime.mixer.update(deltaSeconds);
           switchIdleIfNeeded(runtime, deltaSeconds);
@@ -2080,6 +2139,7 @@ export default function WaitingRoomStage3D({
       });
       setRenderedActorCount(stageNodesRef.current.size);
       setLoadState(needsM3Load ? "loading" : needsFallback ? "fallback" : "ready");
+      queuePortraits(activeParticipants);
       applyLayout();
       startIdleLoop();
     };
@@ -2259,6 +2319,7 @@ export default function WaitingRoomStage3D({
       data-stage-ready={stagePresentationReady ? "1" : "0"}
       data-visual-preset={visualPreset}
       data-danceup-decor={showDanceUpDecor ? (useArtworkScenery ? "ready" : "fallback") : undefined}
+      data-danceup-decor-scope={useExternalArtwork ? "room" : undefined}
       data-scenery-source={useArtworkScenery ? "danceup-v3" : "procedural"}
       data-floor-style={visualPreset === "sketch" ? "reflective-tile" : "standard"}
       data-ring-style={visualPreset === "sketch" ? "flat-luminous-decals" : "standard"}
@@ -2488,7 +2549,7 @@ export default function WaitingRoomStage3D({
         )}
         <span className={styles.lightBarLeft} />
         <span className={styles.lightBarRight} />
-        {showDanceUpDecor && (
+        {showDanceUpDecor && !useExternalArtwork && (
           /* V3 supplies the complete visible scenery; actors/pads stay in WebGL. */
           // eslint-disable-next-line @next/next/no-img-element
           <img

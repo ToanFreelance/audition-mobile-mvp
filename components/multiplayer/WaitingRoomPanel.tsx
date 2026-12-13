@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createWebAudioContext, WebAudioTransport } from "../../game/web-audio-transport";
 import { RoomMetadataTransportError, isRetryableRoomMetadataError } from "../../multiplayer/room-metadata-retry";
 import {
@@ -77,6 +77,7 @@ import WaitingRoomStage3D, {
 import WaitingRoomGoldenTraceSvg, { type WaitingRoomGoldenTraceMode } from "./WaitingRoomGoldenTraceSvg";
 import styles from "./WaitingRoomPanel.module.css";
 import GoldenWaitingDockSkin from "./GoldenWaitingDockSkin";
+import { WAITING_ROOM_PORTRAIT_LIMIT, waitingRoomPortraitKey } from "./waiting-room-portrait";
 
 type PanelKind = "song" | "stage" | "player" | null;
 type SyncClientRole = "host" | "guest";
@@ -309,25 +310,20 @@ function participantPortraitUrl(participant: RoomParticipant) {
   return getCharacterCatalogEntry(avatarCharacterAssetId(participant.avatar))?.portraitUrl ?? null;
 }
 
-// Native rendered portraits are exact look exemplars, not per-player images.
-// Do not substitute a different face or color when the current look is unknown.
-function goldenParticipantPortraitUrl(participant: RoomParticipant) {
-  const { avatar } = participant;
-  const characterId = avatarCharacterAssetId(avatar);
-  const portrait = participantPortraitUrl(participant);
-  if (portrait !== "/room-ui/demo-avatar.svg") return portrait;
-  const appearance = avatar.m3Appearance;
-  if (!appearance || appearance.hairStyle !== "short" || appearance.hairColor !== "black" ||
-      appearance.skinTone !== "originalskin" || avatar.accessoryIds.length) return null;
-  if (characterId === "m3-drophunter" &&
-      appearance.m3Outfit.top === "shirt" && appearance.m3Outfit.bottom === "casualshorts") {
-    return "/room-ui/waiting-portraits/drophunter-short-black.webp";
-  }
-  if (characterId === "m3-neurohacker" &&
-      appearance.m3Outfit.top === "logotee" && appearance.m3Outfit.bottom === "cargoshorts") {
-    return "/room-ui/waiting-portraits/neurohacker-short-black.webp";
-  }
-  return null;
+function WaitingRoomAvatarImage({
+  src, initials, testId,
+}: { src: string | null; initials: string; testId: string }) {
+  const [state, setState] = useState<"loading" | "ready" | "error">("loading");
+  return <>
+    {state !== "ready" && initials}
+    {src && state !== "error" && (
+      // The image is a local render of the exact assembled RoomState appearance.
+      // eslint-disable-next-line @next/next/no-img-element
+      <img alt="" aria-hidden="true" data-testid={testId} src={src}
+        style={state === "ready" ? undefined : { display: "none" }}
+        onLoad={() => setState("ready")} onError={() => setState("error")} />
+    )}
+  </>;
 }
 
 function statusLabel(participant: RoomParticipant) {
@@ -386,11 +382,23 @@ export default function WaitingRoomPanel({
   visualPreset = "default",
 }: WaitingRoomPanelProps) {
   const goldenEntry = Boolean(initialSync?.entryFlow);
+  const [roomArtworkReady, setRoomArtworkReady] = useState(false);
+  const showRoomArtwork = goldenEntry && visualPreset === "sketch" && !blueprintMode && !calibrationMode;
   const initialParticipantId = initialSync?.participantId
     ?? (initialSync?.role === "guest" ? "p51-guest" : "p51-host");
   const [room, setRoom] = useState(() => initialRoom ?? (initialSync
     ? createP53SyncedWaitingRoomBase(initialSync.roomId)
     : createP51WaitingRoomFixture()));
+  const [portraits, setPortraits] = useState<{ roomId: string; byLook: Map<string, string> } | null>(null);
+  const onAppearancePortrait = useCallback((scopeRoomId: string, appearanceKey: string, src: string) => {
+    setPortraits(current => {
+      const byLook = new Map(current?.roomId === scopeRoomId ? current.byLook : undefined);
+      byLook.delete(appearanceKey);
+      byLook.set(appearanceKey, src);
+      if (byLook.size > WAITING_ROOM_PORTRAIT_LIMIT) byLook.delete(byLook.keys().next().value!);
+      return { roomId: scopeRoomId, byLook };
+    });
+  }, []);
   const [viewParticipantId, setViewParticipantId] = useState(
     initialSync ? initialParticipantId : room.hostParticipantId,
   );
@@ -2380,9 +2388,11 @@ export default function WaitingRoomPanel({
                 : slot.state === "open" ? "Trống" : "Đóng"
               : participant ? statusLabel(participant) : slot.state.toUpperCase();
             const selected = participant?.participantId === selectedParticipantId;
-            const portraitUrl = !participant ? null : goldenEntry
-              ? goldenParticipantPortraitUrl(participant)
-              : participantPortraitUrl(participant);
+            const portraitKey = goldenEntry && participant ? waitingRoomPortraitKey(participant) : null;
+            const catalogPortrait = participant ? participantPortraitUrl(participant) : null;
+            const portraitUrl = goldenEntry && catalogPortrait === "/room-ui/demo-avatar.svg"
+              ? (portraitKey && portraits?.roomId === room.roomId ? portraits.byLook.get(portraitKey) ?? null : null)
+              : catalogPortrait;
             return (
               <button
                 className={`${styles.slot} ${styles[slot.state]} ${participant?.role === "host" ? styles.slotHost : ""} ${selected ? styles.slotSelected : ""}`}
@@ -2406,7 +2416,11 @@ export default function WaitingRoomPanel({
                   {!goldenEntry && visualPreset === "sketch" ? displayIndex + 1 : slot.slotIndex + 1}
                 </span>
                 <span className={styles.slotAvatar}>
-                  {participant && portraitUrl ? (
+                  {goldenEntry && participant ? (
+                    <WaitingRoomAvatarImage key={portraitUrl ?? portraitKey ?? participant.participantId}
+                      testId={`slot-avatar-image-${slot.slotIndex}`} src={portraitUrl}
+                      initials={initials(participant.displayName)} />
+                  ) : participant && portraitUrl ? (
                     <img
                       alt=""
                       aria-hidden="true"
@@ -2662,7 +2676,24 @@ export default function WaitingRoomPanel({
         className={`${styles.phone} ${goldenEntry ? styles.goldenEntry : ""}`}
         data-presentation="full-stage-glass"
         data-visual-preset={visualPreset}
+        data-room-artwork={showRoomArtwork ? (roomArtworkReady ? "ready" : "fallback") : undefined}
       >
+        {showRoomArtwork && (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            className={styles.goldenRoomBackdrop}
+            data-testid="waiting-room-backdrop"
+            src="/room-ui/danceup-waiting-backdrop-v3.webp"
+            width={941}
+            height={1672}
+            alt=""
+            aria-hidden="true"
+            draggable={false}
+            decoding="async"
+            onLoad={() => setRoomArtworkReady(true)}
+            onError={() => setRoomArtworkReady(false)}
+          />
+        )}
         <header className={styles.header}>
           {!goldenEntry && <button className={styles.iconButton} type="button" aria-label="Back"
             onClick={initialSync?.entryFlow
@@ -2814,6 +2845,7 @@ export default function WaitingRoomPanel({
           {/* START intent releases the costly Waiting Room WebGL context before
               asynchronous manifest resolution/asset preload begins on Safari. */}
           {hasVerifiedRoomOnce && !startIntentPending && !matchStartSession && <WaitingRoomStage3D
+            roomArtworkReady={showRoomArtwork ? roomArtworkReady : undefined}
             calibrationMode={calibrationMode}
             blueprintMode={blueprintMode}
             calibrationResetToken={calibrationResetToken}
@@ -2828,6 +2860,7 @@ export default function WaitingRoomPanel({
             pageSize={2}
             selectedParticipantId={selectedParticipantId}
             onSelectParticipant={selectParticipant}
+            onAppearancePortrait={goldenEntry ? onAppearancePortrait : undefined}
           />}
 
           {(goldenTrace?.enabled || fixMapMode) && (
