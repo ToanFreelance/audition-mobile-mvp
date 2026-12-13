@@ -38,8 +38,8 @@ test("malformed success is not treated as anonymous; confirmed anonymous restore
   await expect(page.getByTestId("auth-session-retry")).toBeVisible();
   ready = true;
   await page.getByRole("button", { name: "THỬ LẠI", exact: true }).click();
-  await expect(page.getByRole("button", { name: "TẠO TÀI KHOẢN", exact: true })).toBeVisible();
-  await expect(page.getByRole("link", { name: "Character Studio", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^tạo tài khoản$/i })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Character Studio", exact: true })).toHaveCount(0);
 });
 
 test("contradictory session payload does not unlock anonymous navigation", async ({ page }) => {

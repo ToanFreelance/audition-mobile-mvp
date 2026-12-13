@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import styles from "./AccountAuthScreen.module.css";
+import { EntryField, EntryFrame, EntryGlyph } from "./AccountEntryPresentation";
 
 export default function AccountRecoveryScreen() {
   const [ready, setReady] = useState(false);
@@ -68,42 +69,32 @@ export default function AccountRecoveryScreen() {
   }
 
   return (
-    <main className={styles.page}>
-      <section className={styles.card}>
-        <span className={styles.brand}>AUDITION · ACCOUNT</span>
-        <h1>{complete ? "ĐÃ ĐỔI MẬT KHẨU" : code ? "TẠO MẬT KHẨU MỚI" : "QUÊN MẬT KHẨU"}</h1>
-        <p className={styles.muted}>
-          {complete ? "Đăng nhập lại bằng mật khẩu mới để tiếp tục."
-            : code ? "Mật khẩu mới phải dài từ 8 đến 128 ký tự."
-              : "Nhập email tài khoản. Mở liên kết bằng đúng trình duyệt này để tiếp tục."}
-        </p>
-        {!ready ? <p role="status">Đang chuẩn bị…</p> : !complete && (
-          <form onSubmit={submit}>
-            {code ? <>
-              <label className={styles.field}>MẬT KHẨU MỚI
-                <input type="password" autoComplete="new-password" minLength={8} maxLength={128} required
-                  value={password} onChange={event => setPassword(event.target.value)} />
-              </label>
-              <label className={styles.field}>NHẬP LẠI MẬT KHẨU
-                <input type="password" autoComplete="new-password" minLength={8} maxLength={128} required
-                  value={confirmation} onChange={event => setConfirmation(event.target.value)} />
-              </label>
-            </> : <label className={styles.field}>EMAIL
-              <input type="email" autoComplete="email" maxLength={254} required value={email}
-                onChange={event => { setEmail(event.target.value); setSent(false); }} />
-            </label>}
-            <button className={styles.submit} type="submit" disabled={busy || (!code && coolingDown)}>
-              {busy ? "ĐANG XỬ LÝ…" : code ? "ĐỔI MẬT KHẨU" : sent ? "GỬI LẠI LIÊN KẾT" : "GỬI LIÊN KẾT"}
-            </button>
-          </form>
-        )}
-        {sent && <p role="status" className={styles.notice}>Nếu email thuộc tài khoản đủ điều kiện, liên kết sẽ được gửi. Hãy kiểm tra hộp thư đến và thư rác. Bạn có thể gửi lại sau 30 giây.</p>}
-        {error && <p role="alert" className={styles.error}>{error}</p>}
-        <div className={styles.links}>
-          <a href="/auth">{complete ? "Đăng nhập bằng mật khẩu mới" : "Quay lại đăng nhập"}</a>
-          {code && <a href="/auth/recovery">Xin liên kết mới</a>}
-        </div>
-      </section>
-    </main>
+    <EntryFrame variant="recovery" glyph={code || complete ? "lock" : "mail"}
+      title={complete ? "Đã đổi mật khẩu" : code ? "Đặt lại mật khẩu" : "Quên mật khẩu"}
+      subtitle={complete ? "Đăng nhập lại bằng mật khẩu mới để tiếp tục." : code ? undefined
+        : "Nhập email tài khoản. Mở liên kết bằng đúng trình duyệt này để tiếp tục."}>
+      {!ready ? <p role="status" className={styles.notice}>Đang chuẩn bị…</p> : !complete && (
+        <form onSubmit={submit}>
+          {code ? <>
+            <EntryField label="Mật khẩu mới" type="password" autoComplete="new-password" minLength={8} maxLength={128}
+              required value={password} onChange={event => setPassword(event.target.value)} />
+            <EntryField label="Xác nhận mật khẩu mới" type="password" autoComplete="new-password" minLength={8}
+              maxLength={128} required value={confirmation} onChange={event => setConfirmation(event.target.value)} />
+          </> : <EntryField label="Nhập email của bạn" type="email" autoComplete="email" maxLength={254}
+            required value={email} onChange={event => { setEmail(event.target.value); setSent(false); }} />}
+          <button className={styles.submit} type="submit" disabled={busy || (!code && coolingDown)}>
+            {!code && <EntryGlyph kind="send" />}
+            {busy ? "Đang xử lý…" : code ? "Cập nhật mật khẩu" : sent ? "Gửi lại liên kết" : "Gửi email đặt lại mật khẩu"}
+          </button>
+        </form>
+      )}
+      {code && <p className={styles.notice}><EntryGlyph kind="lock" />Mật khẩu mới phải dài từ 8 đến 128 ký tự.</p>}
+      {sent && <p role="status" className={styles.notice}>Nếu email thuộc tài khoản đủ điều kiện, liên kết sẽ được gửi. Hãy kiểm tra hộp thư đến và thư rác. Bạn có thể gửi lại sau 30 giây.</p>}
+      {error && <p role="alert" className={styles.error}>{error}</p>}
+      <div className={styles.links}>
+        <a href="/auth"><EntryGlyph kind="arrow" />{complete ? "Đăng nhập bằng mật khẩu mới" : "Đăng nhập"}</a>
+        {code && <a href="/auth/recovery">Xin liên kết mới</a>}
+      </div>
+    </EntryFrame>
   );
 }

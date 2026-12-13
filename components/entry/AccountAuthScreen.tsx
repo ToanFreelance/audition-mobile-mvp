@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import styles from "./AccountAuthScreen.module.css";
+import { EntryField, EntryFrame, EntryGlyph } from "./AccountEntryPresentation";
 import { resolveAccountLanding } from "./account-landing";
 
 type Account = { id: string; email: string | null };
@@ -170,66 +171,59 @@ export default function AccountAuthScreen({ recoveryEnabled = false }: { recover
     } finally { setBusy(false); }
   };
 
+  const isLogin = mode === "login";
+  const heading = account ? "Tài khoản" : isLogin ? "Đăng nhập" : "Đăng ký";
   return (
-    <main className={styles.page} data-testid="account-auth-screen">
-      <section className={styles.card}>
-        <span className={styles.brand}>AUDITION · ACCOUNT</span>
-        <h1>{account ? "TÀI KHOẢN" : "CHÀO MỪNG TRỞ LẠI"}</h1>
-        <p className={styles.muted}>Đăng nhập bằng email và mật khẩu. Mỗi tài khoản chỉ sở hữu một nhân vật M3.</p>
-        {account && <div className={styles.tabs} aria-label="Tùy chọn tài khoản">
-          <a href="/auth">ĐĂNG NHẬP</a>
-          <a href="/auth">ĐĂNG KÝ</a>
-          <a href="/admin" data-testid="auth-admin-tab">ADMIN</a>
-        </div>}
-        {initializing ? <p role="status">Đang xác minh phiên đăng nhập…</p> : sessionCheckFailed ? (
-          <div data-testid="auth-session-retry">
-            <p className={styles.error} role="alert">{SESSION_CHECK_ERROR}</p>
-            <button className={styles.submit} type="button" onClick={retrySessionCheck}>THỬ LẠI</button>
-          </div>
-        ) : account ? (
-          <>
-            <p className={styles.account} data-testid="auth-user-email">{account.email || "Tài khoản đã đăng nhập"}</p>
-            <button className={styles.submit} type="button" onClick={() => void enterGame()}
-              disabled={busy} data-testid="auth-enter-game">
-              {busy ? "ĐANG KIỂM TRA NHÂN VẬT…" : "VÀO GAME"}
+    <EntryFrame title={heading} variant={mode} testId="account-auth-screen"
+      subtitle={!account && !isLogin ? "Tạo tài khoản DanceUp ngay" : undefined}>
+      {initializing ? <p role="status" className={styles.notice}>Đang xác minh phiên đăng nhập…</p> : sessionCheckFailed ? (
+        <div data-testid="auth-session-retry">
+          <p className={styles.error} role="alert">{SESSION_CHECK_ERROR}</p>
+          <button className={styles.submit} type="button" onClick={retrySessionCheck}>THỬ LẠI</button>
+        </div>
+      ) : account ? (
+        <>
+          <p className={styles.account} data-testid="auth-user-email">{account.email || "Tài khoản đã đăng nhập"}</p>
+          <button className={styles.submit} type="button" onClick={() => void enterGame()}
+            disabled={busy} data-testid="auth-enter-game">
+            {busy ? "Đang kiểm tra nhân vật…" : "VÀO GAME"}
+          </button>
+          <button className={styles.textButton} type="button" onClick={logout}
+            disabled={busy} data-testid="auth-logout">ĐĂNG XUẤT</button>
+        </>
+      ) : (
+        <>
+          <form onSubmit={submit}>
+            <EntryField label="Email" required type="email" autoComplete="email" value={email}
+              onChange={e => setEmail(e.target.value)} maxLength={254} data-testid="auth-email" />
+            <EntryField key={mode} label="Mật khẩu" required type="password"
+              autoComplete={isLogin ? "current-password" : "new-password"} minLength={8} maxLength={128}
+              value={password} onChange={e => setPassword(e.target.value)} data-testid="auth-password" />
+            <button className={styles.submit} disabled={busy} type="submit" data-testid="auth-submit">
+              <EntryGlyph kind={isLogin ? "play" : "person"} />
+              {busy ? "Đang kiểm tra tài khoản…" : isLogin ? "Đăng nhập" : "Tạo tài khoản"}
             </button>
-            <button className={styles.submit} type="button" onClick={logout} disabled={busy} data-testid="auth-logout">ĐĂNG XUẤT</button>
-          </>
-        ) : (
-          <>
-            <div className={styles.tabs} aria-label="Tùy chọn tài khoản">
-              <button className={mode === "login" ? styles.on : ""} onClick={() => { setMode("login"); setError(""); }} type="button">ĐĂNG NHẬP</button>
-              <button className={mode === "register" ? styles.on : ""} onClick={() => { setMode("register"); setError(""); }} type="button">ĐĂNG KÝ</button>
-              <a href="/admin" data-testid="auth-admin-tab">ADMIN</a>
-            </div>
-            <form onSubmit={submit}>
-              <label className={styles.field}>EMAIL
-                <input required type="email" autoComplete="email" value={email} onChange={e => setEmail(e.target.value)} maxLength={254} data-testid="auth-email"/>
-              </label>
-              <label className={styles.field}>MẬT KHẨU
-                <input required type="password" autoComplete={mode === "login" ? "current-password" : "new-password"} minLength={8} maxLength={128} value={password} onChange={e => setPassword(e.target.value)} data-testid="auth-password"/>
-              </label>
-              <button className={styles.submit} disabled={busy} type="submit" data-testid="auth-submit">
-                {busy ? "ĐANG KIỂM TRA TÀI KHOẢN…" : mode === "login" ? "ĐĂNG NHẬP" : "TẠO TÀI KHOẢN"}
-              </button>
-            </form>
-            {mode === "login" && recoveryEnabled && (
-              <div className={styles.links}><a href="/auth/recovery">Quên mật khẩu?</a></div>
-            )}
-            {mode === "login" && (
-              <button className={styles.resend} type="button" disabled={busy || !email.trim()}
-                onClick={() => void resendVerification()} data-testid="auth-resend-confirmation">
-                Gửi lại email xác minh
-              </button>
-            )}
-          </>
-        )}
-        {message && <p role="status" className={styles.notice}>{message}</p>}
-        {error && <p role="alert" className={styles.error}>{error}</p>}
-        {!initializing && !sessionCheckFailed && (
-          <div className={styles.links}><a href="/character/create">Character Studio</a><a href="/rooms">Room Browser</a></div>
-        )}
-      </section>
-    </main>
+          </form>
+          {isLogin && recoveryEnabled && <div className={styles.links}><a href="/auth/recovery">Quên mật khẩu?</a></div>}
+          {!isLogin && <div className={styles.notice}>
+            <EntryGlyph kind="mail" />
+            <span><strong>Cần xác nhận email</strong><br />Vui lòng kiểm tra hộp thư và xác nhận tài khoản sau khi đăng ký.</span>
+          </div>}
+          <div className={styles.switchRow}>
+            {isLogin ? "Chưa có tài khoản?" : "Đã có tài khoản?"}{" "}
+            <button className={styles.textButton} disabled={busy}
+              onClick={() => { setMode(isLogin ? "register" : "login"); setError(""); }} type="button">
+              {isLogin ? "Đăng ký" : "Đăng nhập"}
+            </button>
+          </div>
+          {isLogin && <button className={styles.textButton} type="button" disabled={busy || !email.trim()}
+            onClick={() => void resendVerification()} data-testid="auth-resend-confirmation">
+            Gửi lại email xác minh
+          </button>}
+        </>
+      )}
+      {message && <p role="status" className={styles.notice}>{message}</p>}
+      {error && <p role="alert" className={styles.error}>{error}</p>}
+    </EntryFrame>
   );
 }
