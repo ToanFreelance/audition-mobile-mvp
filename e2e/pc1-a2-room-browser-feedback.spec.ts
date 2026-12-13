@@ -30,7 +30,7 @@ test("malformed Auth result never opens the signed Guest path, even with a saved
   await page.goto("/rooms");
   await expect(page.getByRole("heading", { name: "Không thể tải tài khoản" })).toBeVisible();
   await expect(page.getByRole("link", { name: "Tài khoản" })).toHaveAttribute("href", "/auth");
-  await expect(page.getByTestId("entry-create-room")).toHaveCount(0);
+  await expect(page.getByTestId("entry-open-create-room")).toHaveCount(0);
   expect(guestCalls).toBe(0);
 });
 
@@ -64,7 +64,7 @@ test("explicit anonymous continues via signed Guest", async ({ page, baseURL }) 
   });
   await page.route("**/api/multiplayer/room?browse=1", route => route.fulfill({ json: { ok: true, rooms: [] } }));
   await page.goto("/rooms");
-  await expect(page.getByTestId("entry-create-room")).toBeVisible();
+  await expect(page.getByTestId("entry-open-create-room")).toBeVisible();
   await expect.poll(() => guestCalls).toBeGreaterThan(0);
 });
 

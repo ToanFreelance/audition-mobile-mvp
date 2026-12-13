@@ -1,23 +1,28 @@
 import { expect, test, type Page } from "@playwright/test";
 const profile = { version:1, gender:"female", characterAssetId:"c1-casual-grace", hairStyle:"female-bob-01", hairColor:"brown", skinTone:"warm", face:"basic-01", name:"Lucas" };
 async function setup(page:Page) {
-  await page.route("**/api/multiplayer/guest-session", route => route.fulfill({
-    status: 200, contentType: "application/json",
-    body: JSON.stringify({ ok: true, participantId: "guest-00000000-0000-4000-8000-000000000001" }),
-  }));
-  await page.addInitScript(x => localStorage.setItem("audition.characterCreationDraft.v1", JSON.stringify(x)), profile);
-  await page.route("**/api/multiplayer/room?browse=1", r=>r.fulfill({status:200,contentType:"application/json",body:JSON.stringify({ok:true,rooms:[]})}));
+  await page.route("**/api/auth", route => route.fulfill({json:{authenticated:true,user:{id:"c2-fixture"}}}));
+  await page.route("**/api/account/character", route => route.fulfill({json:{ok:true,profile}}));
+  await page.route("**/api/multiplayer/room?browse=1", route => route.fulfill({json:{ok:true,rooms:Array.from({length:12},(_,i)=>({
+    roomId:`mvp-c2-${i}`,roomName:`Fixture room ${i}`,modeId:"solo-easy-battle",playerCount:2,maxPlayers:5,openSlots:3,
+  }))}}));
+
 }
 test("C2 create-room mode and name go through canonical Solo Easy only",async({page})=>{
   await setup(page); await page.goto("/rooms");
+  const open=page.getByTestId("entry-open-create-room");
+  const dialog=page.getByRole("dialog");
+  await expect(dialog).not.toBeVisible();
+  await open.click();
+  await expect(dialog).toBeVisible();
   const name=page.getByRole("textbox",{name:"Tên phòng"});
-  const modes=page.getByRole("group",{name:"Chọn mode chơi"});
+  const modes=page.getByRole("group",{name:"Chọn chế độ chơi"});
   const create=page.getByTestId("entry-create-room");
   await expect(name).toBeVisible();
   await expect(modes.getByRole("button")).toHaveCount(3);
   await modes.getByRole("button",{name:/Khiêu vũ/}).click();
   await expect(create).toBeDisabled();
-  await expect(page.getByRole("status")).toContainText("chưa thể tạo phòng");
+  await expect(dialog.getByRole("status")).toContainText("sắp ra mắt");
   await modes.getByRole("button",{name:/Boss hiện đại/}).click();
   await expect(create).toBeDisabled();
   await modes.getByRole("button",{name:/Pop tự do/}).click();
@@ -51,20 +56,16 @@ test("C2 portrait tablet and desktop layout does not overlap or scroll document"
   ]){
     await page.setViewportSize({width:size.width,height:size.height});
     await page.goto("/rooms");
-    await expect(page.getByTestId("entry-create-room")).toBeVisible();
-    await expect(page.getByRole("textbox",{name:"Tên phòng"})).toBeVisible();
-    await expect(page.getByRole("group",{name:"Chọn mode chơi"})).toBeVisible();
+    await expect(page.getByTestId("entry-open-create-room")).toBeVisible();
     await expect(page.getByTestId("entry-room-scroll")).toBeVisible();
     const data=await page.evaluate(()=>{
       const box=(selector:string)=>{const rect=document.querySelector(selector)!.getBoundingClientRect();
         return {x:rect.x,right:rect.right,top:rect.top,bottom:rect.bottom,width:rect.width,height:rect.height};};
       const scroller=document.querySelector('[data-testid="entry-room-scroll"]') as HTMLElement;
       return {dw:document.documentElement.scrollWidth,dh:document.documentElement.scrollHeight,iw:innerWidth,ih:innerHeight,
-        left:box('section[aria-label="Thiết lập phòng mới"]'),
-        right:box('section[aria-label="Danh sách phòng"]'),
         footer:box('footer[aria-label="Điều hướng chính"]'),
         list:box('[data-testid="entry-room-scroll"]'),
-        button:box('[data-testid="entry-create-room"]'),
+        button:box('[data-testid="entry-open-create-room"]'),
         scrollHeight:scroller.scrollHeight,listHeight:scroller.clientHeight};
     });
     console.log("C2_RESPONSIVE "+size.label+" "+JSON.stringify(data));
@@ -74,13 +75,17 @@ test("C2 portrait tablet and desktop layout does not overlap or scroll document"
     expect(data.list.bottom).toBeLessThanOrEqual(data.footer.top+1);
     expect(data.listHeight).toBeGreaterThan(60);
     expect(data.scrollHeight).toBeGreaterThanOrEqual(data.listHeight);
-    // Large tablet screens can display every sample room without scrolling.
-    // Only require scroll movement when content actually overflows the list.
-
-    if(size.width>=768) {
-      expect(data.left.right).toBeLessThanOrEqual(data.right.x+1);
-      expect(data.right.width).toBeGreaterThan(200);
-    }
+    await page.getByTestId("entry-open-create-room").click();
+    const dialog=page.getByRole("dialog");
+    await expect(dialog.getByRole("textbox",{name:"Tên phòng"})).toBeVisible();
+    await expect(dialog.getByRole("group",{name:"Chọn chế độ chơi"})).toBeVisible();
+    const bounds=await dialog.boundingBox();
+    expect(bounds?.x).toBeGreaterThanOrEqual(0);
+    expect((bounds?.x??0)+(bounds?.width??0)).toBeLessThanOrEqual(size.width+1);
+    expect((bounds?.y??0)+(bounds?.height??0)).toBeLessThanOrEqual(size.height+1);
+    await page.keyboard.press("Escape");
+    await expect(dialog).not.toBeVisible();
+    await expect(page.getByTestId("entry-open-create-room")).toBeFocused();
     await page.screenshot({path:`test-results/c2-responsive/${size.label}-${size.width}x${size.height}.png`,animations:"disabled"});
     const list=page.getByTestId("entry-room-scroll");
     await list.evaluate(el=>el.scrollTop=el.scrollHeight);

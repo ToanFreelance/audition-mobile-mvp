@@ -39,6 +39,7 @@ for (const count of counts) {
         await expect(page.getByTestId("entry-room-browser")).toBeVisible({ timeout: 30_000 });
       }
       const host = clients[0].page;
+      await host.getByTestId("entry-open-create-room").click();
       await host.getByTestId("entry-room-name").fill("P57 QA " + count + " " + Date.now().toString(36));
       await host.getByTestId("entry-create-room").click();
       await expect(host).toHaveURL(/\/rooms\/mvp-[a-zA-Z0-9_-]+$/, { timeout: 30_000 });

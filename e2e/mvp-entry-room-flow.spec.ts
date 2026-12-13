@@ -27,7 +27,7 @@ test("character draft continues to room browser without changing solo gameplay",
   await next.click();
   await expect(page).toHaveURL(/\/rooms$/);
   await expect(page.getByTestId("entry-room-browser")).toBeVisible();
-  await expect(page.getByTestId("entry-create-room")).toBeEnabled();
+  await expect(page.getByTestId("entry-open-create-room")).toBeEnabled();
 });
 
 test("room browser rejects QA room ids and exposes no direct QA bootstrap", async ({ page }) => {

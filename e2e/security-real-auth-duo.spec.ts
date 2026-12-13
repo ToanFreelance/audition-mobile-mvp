@@ -157,6 +157,7 @@ test("@real security: two disposable Auth accounts, guest session, profile CAS a
         await expect(c.page.getByTestId("entry-room-browser")).toBeVisible({ timeout: 30_000 });
       }));
       const entryStart = Date.now();
+      await host.page.getByTestId("entry-open-create-room").click();
       await host.page.getByTestId("entry-room-name").fill("Security QA " + Date.now().toString(36));
       await host.page.getByTestId("entry-create-room").click();
       await expect(host.page).toHaveURL(/\/rooms\/mvp-[a-zA-Z0-9_-]+$/, { timeout: 35_000 });

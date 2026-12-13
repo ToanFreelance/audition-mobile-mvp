@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { RoomState } from "../../multiplayer/types";
 import { getCharacterCatalogEntry } from "../character/character-catalog";
 import { resolveGuestEntryIdentity, isEntryRoomId, type EntryIdentity } from "./entry-session";
@@ -10,20 +10,10 @@ import EntryLoadingScreen from "./EntryLoadingScreen";
 
 type RoomSummary = { roomId: string; roomName: string; modeId: string; playerCount: number; maxPlayers: number; openSlots: number };
 type RoomResponse = { ok: boolean; error?: string; conflict?: boolean; snapshot?: RoomState };
-type Section = "rooms" | "entertainment" | "friends" | "shop" | "bag";
+type Section = "rooms" | "friends" | "shop" | "bag";
 type Filter = "all" | "solo" | "team" | "playing";
 type IconName = "home" | "shop" | "bag" | "friends" | "plus" | "person" | "refresh" | "enter" | "sparkle" | "music" | "settings";
-type ShowcaseRoom = { title: string; bpm: number; beat: string; difficulty: "Dễ" | "Thường" | "Khó"; players: number; capacity: number; playing?: boolean; art: number; };
-type DisplayRoom = { id: string; roomId: string | null; title: string; subtitle: string; difficulty: ShowcaseRoom["difficulty"] | null; players: number; capacity: number; full: boolean; playing: boolean; sample: boolean; mode: "solo" | "team"; art: number; };
-/** Visual-only room cards from the owner-approved sketch. Never JOIN fake room IDs. */
-const SHOWCASE_ROOMS: readonly ShowcaseRoom[] = [
-  { title: "Hey Beautiful", bpm: 128, beat: "4/4", difficulty: "Dễ", players: 6, capacity: 8, playing: true, art: 1 },
-  { title: "Love Scenario", bpm: 110, beat: "2/4", difficulty: "Thường", players: 2, capacity: 8, art: 2 },
-  { title: "Dynamite", bpm: 124, beat: "4/8", difficulty: "Khó", players: 5, capacity: 8, art: 3 },
-  { title: "Perfect Night", bpm: 120, beat: "4/4", difficulty: "Thường", players: 1, capacity: 8, art: 4 },
-  { title: "Smoke", bpm: 132, beat: "4/6", difficulty: "Khó", players: 7, capacity: 8, art: 5 },
-  { title: "Super Shy", bpm: 125, beat: "4/4", difficulty: "Dễ", players: 3, capacity: 8, art: 6 },
-];
+type DisplayRoom = { id: string; title: string; players: number; capacity: number; full: boolean; mode: "solo" | "team"; art: number };
 const API = "/api/multiplayer/room";
 const CREATE_MODES = [
   { id: "solo-easy-battle", label: "Pop tự do", note: "Solo Easy · Chơi được", available: true },
@@ -54,6 +44,40 @@ function Icon({ name, size = 20 }: { name: IconName; size?: number }) {
   };
   return <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">{art[name]}</svg>;
 }
+const COVER_PALETTES = [
+  ["#0e1249","#6466ff","#d356fc"], ["#171140","#c057fc","#2ee1fd"],
+  ["#160a34","#ff6ab3","#ffb34a"], ["#0b123b","#8e72fb","#49a8f5"],
+  ["#160d45","#9251fa","#ff72b3"], ["#061738","#21a4e9","#5af3d0"],
+] as const;
+const COVER_SCENES = [
+  "M9 38V9h9v29m3-3V19h8v19m52 0V19h8v16m3 3V9h9v29M35 32V18l20-8 20 8v14",
+  "M7 34l20-24 17 27M17 35l12-14 10 16M103 34 83 10 66 37m27-2L81 21 71 37M43 14l12 12 12-12",
+  "M9 39V16h15v23m62 0V16h15v23M26 21h58M42 19V8h26v11M49 13h12m-7 6v9",
+  "M8 38V16l19-10 19 10v20m-29 0V20h9v16m6 0V20h9v16m7-2V15h51v21m-43-3V20h10v13m6 0V20h12v13m5 0V20h10v13",
+  "M10 36V12h13v24m64 0V12h13v24M29 29h12V9h28v20h12M45 18h20m-20 5h20m-20 5h20",
+  "M5 30h100M12 30V18l17-10 17 10v12m18 0V18l17-10 17 10v12M20 24h17m36 0h17m-43 3V13h16v14",
+];
+function roomCoverVariant(roomId: string) {
+  // Pure decoration, stable for the room even if list ordering changes.
+  let seed = 0;
+  for (const symbol of roomId) seed = (Math.imul(seed, 31) + symbol.charCodeAt(0)) >>> 0;
+  return seed % COVER_PALETTES.length;
+}
+function RoomCover({ variant }: { variant: number }) {
+  const [base, light, accent] = COVER_PALETTES[variant];
+  return (
+    <svg aria-hidden="true" focusable="false" viewBox="0 0 110 54" preserveAspectRatio="xMidYMid slice" className={styles.coverScene}>
+      <path fill={base} d="M0 0h110v54H0z" />
+      <path fill={light} opacity=".17" d="M0 0h13l38 39H28ZM110 0H97L59 39h23ZM55 3l13 36H42Z" />
+      <path fill={accent} opacity=".19" d="M0 41l55-7 55 7v13H0Z" />
+      <path d={COVER_SCENES[variant]} fill="none" className={styles.coverLights} style={{color:light}}
+        stroke="currentColor" strokeWidth="2" strokeLinejoin="round" />
+      <path d="M0 51h110M0 44l55-8 55 8M22 53l33-17 33 17M0 50l55-14 55 14" fill="none" stroke={accent} strokeWidth=".8" opacity=".8" />
+      <path fill={accent} d="M32 39h46l8 3H24Z" opacity=".85" />
+      <path fill={light} d="M42 37h26l5 2H37Z" />
+    </svg>
+  );
+}
 async function readResponse(response: Response): Promise<RoomResponse> {
   const data = await response.json() as RoomResponse;
   if (!response.ok || !data.ok || !data.snapshot) throw new Error(data.error ?? `Room request failed (${response.status})`);
@@ -73,33 +97,33 @@ export default function RoomBrowser() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
   const [browseError, setBrowseError] = useState("");
-  const [walletInfoOpen, setWalletInfoOpen] = useState(false);
   const [dashboardHint, setDashboardHint] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const [section, setSection] = useState<Section>("rooms");
   const [filter, setFilter] = useState<Filter>("all");
+  const [createOpen, setCreateOpen] = useState(false);
+  const createDialog = useRef<HTMLDialogElement>(null);
+  const createTrigger = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    const dialog = createDialog.current;
+    if (createOpen && dialog && !dialog.open) dialog.showModal();
+    if (!createOpen && dialog?.open) dialog.close();
+  }, [createOpen]);
+
+  const closeCreate = () => {
+    if (loading) return;
+    setError("");
+    setCreateOpen(false);
+  };
 
   const displayRooms = useMemo(() => {
-    const live: DisplayRoom[] = rooms.map((room, index) => ({
-      id: room.roomId, roomId: room.roomId, title: room.roomName,
-      subtitle: `Mã ${room.roomId}`, difficulty: null,
+    return rooms.map((room): DisplayRoom => ({
+      id: room.roomId, title: room.roomName,
       players: room.playerCount, capacity: room.maxPlayers,
-      full: room.openSlots < 1, playing: false, sample: false,
-      mode: isTeamMode(room.modeId) ? "team" : "solo", art: index % 6 + 1,
-    }));
-    const samples: DisplayRoom[] = SHOWCASE_ROOMS.slice(0, Math.max(0, 6 - live.length))
-      .map((room, index) => ({
-        id: `sample-${index}`, roomId: null, title: room.title,
-        subtitle: `BPM ${room.bpm}  |  ${room.beat}`, difficulty: room.difficulty,
-        players: room.players, capacity: room.capacity, full: false,
-        playing: Boolean(room.playing), sample: true, mode: (index === 1 || index === 5) ? "team" : "solo", art: room.art,
-      }));
-    return [...live, ...samples].filter(room => {
-      if (filter === "playing") return room.playing;
-      if (filter === "solo") return room.mode === "solo";
-      if (filter === "team") return room.mode === "team";
-      return true;
-    });
+      full: room.openSlots < 1,
+      mode: isTeamMode(room.modeId) ? "team" : "solo", art: roomCoverVariant(room.roomId),
+    })).filter(room => filter === "all" || filter === room.mode);
   }, [rooms, filter]);
   const refresh = useCallback(async () => {
     setRefreshing(true);
@@ -294,171 +318,149 @@ export default function RoomBrowser() {
   );
 
   const isRoomSection = section === "rooms";
-  const sectionLabel = section === "entertainment" ? "Giải trí"
-    : section === "friends" ? "Bạn bè" : section === "shop" ? "Shop" : "Túi đồ";
+  const sectionLabel = section === "friends" ? "Bạn bè" : section === "shop" ? "Shop" : "Túi đồ";
 
   return (
     <main className={styles.shell} data-testid="entry-room-browser">
       <div className={styles.app}>
         <div className={styles.content}>
           <header className={styles.playerBar}>
-            <button type="button" className={styles.avatar} data-testid="profile-dashboard-trigger"
-              aria-label="Dashboard cá nhân (sắp có)" onClick={() => setDashboardHint(value => !value)}>
-              <RoomProfileAvatar profile={identity.profile} active={!loading && !loggingOut} />
-            </button>
-            <div className={styles.playerText}>
-              <strong>{identity.profile.name}</strong>
-              <span>Lv. 25</span>
-              {accountState === "account" ? (
-                <span className={styles.accountLinks}>
-                  <a href="/auth" className={styles.accountShortcut}>Tài khoản</a>
-                  <button type="button" className={styles.logoutShortcut}
-                    data-testid="room-browser-logout" disabled={loggingOut}
-                    onClick={() => void logout()}>
-                    {loggingOut ? "Đang thoát…" : "Đăng xuất"}
-                  </button>
-                </span>
-              ) : (
-                <a href="/auth" className={styles.accountShortcut}>Đăng nhập</a>
-              )}
+            <div className={styles.player}>
+              <button type="button" className={styles.avatar} data-testid="profile-dashboard-trigger"
+                aria-expanded={dashboardHint} aria-label="Thông tin nhân vật" onClick={() => setDashboardHint(value => !value)}>
+                <RoomProfileAvatar profile={identity.profile} active={!loading && !loggingOut} />
+              </button>
+              <strong title={identity.profile.name}>{identity.profile.name}</strong>
             </div>
-            <div className={styles.playerTokens} aria-label="Số dư mẫu chưa triển khai">
-              <span className={styles.tokenGold} aria-label="0 coin"><span className={styles.coinSymbol}>◎</span><b>0</b></span>
-              <span className={styles.tokenGem} aria-label="0 gem"><span className={styles.gemSymbol} aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" focusable="false"><path d="M7 3.75h10l5 6.3L12 21 2 10.05Z" fill="#CB72FF" stroke="#F6C9FF" strokeWidth="1.1" /><path d="M7 3.75 9.2 10h5.6L17 3.75M9.2 10 12 21l2.8-11H2m12.8 0H22" stroke="#FFF0FF" strokeOpacity=".55" strokeWidth=".7" fill="none" /></svg></span><b>0</b></span>
+            <span className={styles.brandMark}>
+              {/* eslint-disable-next-line @next/next/no-img-element -- small transparent, immutable runtime logo */}
+              <img src="/danceup-entry/danceup-logo-v1.png" alt="DanceUp" width={404} height={248} />
+            </span>
+            <div className={styles.wallet} aria-label="Tiền tệ chưa khả dụng">
+              <span><b aria-hidden="true">◎</b> —<span className={styles.srOnly}> Coin chưa khả dụng</span></span>
+              <span><b aria-hidden="true">◆</b> —<span className={styles.srOnly}> Gem chưa khả dụng</span></span>
+              <button type="button" disabled aria-label="Nạp tiền chưa khả dụng"><Icon name="plus" size={15} /></button>
             </div>
-            <button type="button" className={styles.profileSettings} aria-label="Thông tin coin và gem"
-              aria-expanded={walletInfoOpen} onClick={() => setWalletInfoOpen(current => !current)}><svg aria-hidden="true" viewBox="0 0 24 24" width="19" height="19" fill="none"><path d="M12 4.5v15M4.5 12h15" stroke="currentColor" strokeWidth="3.6" strokeLinecap="round" /></svg></button>
           </header>
-          {dashboardHint && <p className={styles.dashboardNotice} data-testid="dashboard-coming-soon" role="status">
-            Dashboard cá nhân sẽ được bổ sung sau. Avatar hiện không mở Character Creation.
-          </p>}
-          {walletInfoOpen && <p className={styles.walletNotice} role="status">Coin và Gem: 0 (dữ liệu mẫu). Shop sẽ được mở sau.</p>}
-          <nav className={styles.primaryTabs} aria-label="Mục trong sảnh">
-            <button type="button" className={isRoomSection ? styles.tabActive : ""}
-              aria-current={isRoomSection ? "page" : undefined} onClick={() => setSection("rooms")}>Phòng</button>
-            <button type="button" className={section === "entertainment" ? styles.tabActive : ""}
-              onClick={() => setSection("entertainment")}>Giải trí</button>
-            <button type="button" className={section === "friends" ? styles.tabActive : ""}
-              onClick={() => setSection("friends")}>Bạn bè</button>
-          </nav>
+          {dashboardHint && <div className={styles.notice}>
+            <p data-testid="dashboard-coming-soon" role="status">Hồ sơ, cấp độ và số dư sẽ được bổ sung sau.</p>
+            {accountState === "account" && <button type="button" data-testid="room-browser-logout"
+              disabled={loggingOut} onClick={() => void logout()}>{loggingOut ? "Đang thoát…" : "Đăng xuất"}</button>}
+          </div>}
           {isRoomSection ? <>
-          <div className={styles.workspace}>
-            <section className={styles.creationColumn} aria-label="Thiết lập phòng mới">
-            <nav className={styles.filters} aria-label="Bộ lọc phòng">
-              {([["all", "Tất cả"], ["solo", "Solo"], ["team", "Team"], ["playing", "Đang chơi"]] as const).map(([value, label]) => (
-                <button type="button" key={value} aria-pressed={filter === value}
-                  className={filter === value ? styles.filterActive : ""}
-                  onClick={() => setFilter(value)}>{label}</button>
-              ))}
-            </nav>
-            <div className={styles.createSetup}>
-              <label className={styles.createNameLabel} htmlFor="roomName">Tên phòng</label>
-              <input id="roomName" className={styles.createNameInput} data-testid="entry-room-name"
-                aria-label="Tên phòng" maxLength={32}
-                placeholder={`Phòng của ${identity.profile.name}`} value={roomName}
-                onChange={event => setRoomName(event.target.value)}
-                onKeyDown={event => { if (event.key === "Enter" && createMode === "solo-easy-battle") void create(); }} />
-              <div className={styles.modeHeader}><span>Mode chơi</span><small>Chọn trước khi tạo phòng</small></div>
-              <div className={styles.modeChoices} role="group" aria-label="Chọn mode chơi">
-                {CREATE_MODES.map(mode => (
-                  <button key={mode.id} type="button" aria-pressed={createMode === mode.id}
-                    className={createMode === mode.id ? styles.modeActive : ""}
-                    onClick={() => setCreateMode(mode.id)} data-testid={`entry-mode-${mode.id}`}>
-                    <strong>{mode.label}</strong>
-                    <small>{mode.available ? "Chơi được" : "Mẫu"}</small>
-                  </button>
-                ))}
+            <section className={styles.roomSection} aria-labelledby="room-browser-heading">
+              <div className={styles.hero}>
+                <span className={styles.crown} aria-hidden="true"><svg viewBox="0 0 30 24" width="28" height="22"><path d="M2 6l7 6L15 2l6 10 7-6-4 14H6Z" fill="currentColor" /></svg></span>
+                <h1 id="room-browser-heading">Danh sách phòng chờ</h1>
+                <span aria-hidden="true" className={styles.eyebrow}>WAITING LIST</span>
               </div>
-              {createMode !== "solo-easy-battle" && (
-                <p className={styles.modeNotice} role="status">
-                  {CREATE_MODES.find(mode => mode.id === createMode)?.note}. Hiện chưa thể tạo phòng với mode này.
-                </p>
-              )}
-            </div>
-            <button className={styles.createCard} data-testid="entry-create-room" type="button"
-              disabled={loading || createMode !== "solo-easy-battle"} onClick={() => void create()}>
-              <span className={styles.createIcon}><Icon name="plus" size={31} /></span>
-              <span className={styles.createText}>
-                <strong>{loading ? "Đang tạo phòng…" : createMode === "solo-easy-battle" ? "Tạo phòng" : "Sắp ra mắt"}</strong>
-                <small>{createMode === "solo-easy-battle" ? "Pop tự do · Chơi cùng bạn bè" : "Chọn Pop tự do để tạo phòng thật"}</small>
-              </span>
-              <span className={styles.createSparkle}><Icon name="sparkle" size={20} /></span>
-            </button>
-            <section className={styles.joinQuick} aria-label="Vào phòng bằng mã">
-              <span className={styles.quickIcon}><Icon name="enter" size={19} /></span>
-              <input aria-label="Mã phòng" data-testid="entry-room-code" maxLength={64}
-                placeholder="Nhập mã phòng mvp-…" value={joinId}
-                onChange={event => setJoinId(event.target.value)}
-                onKeyDown={event => { if (event.key === "Enter") void join(joinId); }} />
-              <button type="button" disabled={loading} onClick={() => void join(joinId)}>Tham gia</button>
-            </section>
-            </section>
-            <section className={styles.roomSection} aria-label="Danh sách phòng">
-              <div className={styles.sectionHeader}>
-                <h1>Danh sách phòng</h1>
+              <nav className={styles.filters} aria-label="Bộ lọc phòng">
+                {([["all", "Tất cả"], ["solo", "Solo"], ["team", "Team"], ["playing", "Đang chơi"]] as const).map(([value, label]) => (
+                  <button type="button" key={value} aria-pressed={filter === value} className={filter === value ? styles.filterActive : ""}
+                    onClick={() => setFilter(value)}>{label}</button>
+                ))}
+              </nav>
+              <form className={styles.joinQuick} aria-label="Vào phòng bằng mã"
+                onSubmit={event => { event.preventDefault(); void join(joinId); }}>
+                <Icon name="enter" size={17} />
+                <input aria-label="Mã phòng" data-testid="entry-room-code" maxLength={64}
+                  placeholder="Nhập mã phòng" value={joinId} onChange={event => setJoinId(event.target.value)} />
+                <button type="submit" disabled={loading || !joinId.trim()}>Tham gia</button>
+              </form>
+              <div className={styles.listTools}>
                 <button className={styles.refresh} type="button" disabled={refreshing}
                   onClick={() => void refresh()} aria-label="Làm mới danh sách phòng">
-                  <Icon name="refresh" size={17} /><span>{refreshing ? "Đang tải" : "Làm mới"}</span>
+                  <Icon name="refresh" size={16} /><span>{refreshing ? "Đang tải…" : "Làm mới"}</span>
                 </button>
               </div>
+              {browseError && <p className={styles.error} role="alert">{browseError}</p>}
+              {!createOpen && error && <p className={styles.error} role="alert">{error}</p>}
               <div className={styles.roomScroll} role="region" aria-label="Danh sách phòng cuộn" data-testid="entry-room-scroll" tabIndex={0}>
                 <div className={styles.roomList}>
-                {displayRooms.map(room => (
-                  <article key={room.id} className={room.sample ? `${styles.room} ${styles.sampleRoom}` : styles.room}>
-                    <button type="button" className={styles.roomAction}
-                      data-testid={room.sample ? undefined : "entry-join-room"}
-                      disabled={loading || room.full || room.sample}
-                      onClick={() => { if (room.roomId) void join(room.roomId); }}
-                      aria-label={`${room.title} · ${room.sample ? "Phòng mẫu, không thể tham gia" : room.full ? "Đã đầy" : "Vào phòng"}`}>
-                      <span className={styles.cover}>
-                        <img src={`/room-ui/cover-${room.art}.svg`} alt="" loading="lazy" width="76" height="76" />
-                        {room.sample && <span className={styles.sampleMark}>MẪU</span>}
-                      </span>
-                      <span className={styles.roomDetails}>
-                        <strong>{room.title}</strong>
-                        <span className={styles.roomCode}>{room.subtitle}</span>
-                        <span className={styles.roomTags}>
-                          {room.difficulty ? <span className={
-                            room.difficulty === "Dễ" ? styles.easyTag
-                              : room.difficulty === "Khó" ? styles.hardTag : styles.normalTag
-                          }>{room.difficulty}</span>
-                            : <span className={room.mode === "team" ? styles.teamTag : styles.soloTag}>{room.mode === "team" ? "Team" : "Solo"}</span>}
-                          {room.playing && <span className={styles.playTag}>Đang chơi</span>}
-                          {!room.sample && <span className={room.full ? styles.fullTag : styles.waitTag}>
-                            {room.full ? "Đã đầy" : "Đang chờ"}
-                          </span>}
+                  {displayRooms.map(room => (
+                    <article key={room.id} className={styles.room}>
+                      <button type="button" className={styles.roomAction} data-testid="entry-join-room"
+                        disabled={loading || room.full} onClick={() => void join(room.id)}
+                        aria-label={`${room.title} · ${room.full ? "Đầy phòng" : "Vào phòng"}`}>
+                        <span className={styles.cover}>
+                          <RoomCover variant={room.art} />
                         </span>
-                      </span>
-                      <span className={styles.roomRight}>
-                        <span className={styles.signal} aria-hidden="true"><i /><i /><i /><i /></span>
-                        <span className={styles.capacity}><Icon name="person" size={17} /> {room.players}/{room.capacity}</span>
-                      </span>
-                    </button>
-                  </article>
-                ))}
+                        <span className={styles.roomDetails}>
+                          <strong>{room.title}</strong>
+                          <span>{room.mode === "team" ? "Team" : "Solo"} · {room.id}</span>
+                          <span className={styles.capacity}><Icon name="person" size={13} /> {room.players}/{room.capacity}</span>
+                        </span>
+                        <span className={room.full ? styles.fullTag : styles.waitTag}>{room.full ? "Đầy phòng" : "Còn chỗ"}</span>
+                        <span className={styles.chevron} aria-hidden="true">›</span>
+                      </button>
+                    </article>
+                  ))}
                 </div>
-                {rooms.length === 0 && <p className={styles.sampleNotice}>Các phòng có nhãn MẪU chỉ minh họa giao diện. Tạo phòng để chơi thật.</p>}
+                {!browseError && displayRooms.length === 0 && <p className={styles.empty} role="status">
+                  {refreshing ? "Đang tải danh sách phòng…" : filter === "playing" ? "Danh sách hiện chưa cung cấp phòng đang chơi."
+                    : filter === "all" ? "Chưa có phòng. Hãy tạo phòng để bắt đầu." : "Không có phòng phù hợp với bộ lọc."}
+                </p>}
               </div>
             </section>
-          </div>
+            <button className={styles.createCard} ref={createTrigger} data-testid="entry-open-create-room" type="button"
+              aria-haspopup="dialog" disabled={loading} onClick={() => {
+                setRoomName(""); setCreateMode("solo-easy-battle"); setError(""); setCreateOpen(true);
+              }}><Icon name="plus" size={23} /> Tạo phòng</button>
           </> : <section className={styles.comingSoon}>
-            <span className={styles.comingSoonIcon}>
-              <Icon name={section === "shop" ? "shop" : section === "bag" ? "bag" : "sparkle"} size={42} />
-            </span>
+            <Icon name={section === "shop" ? "shop" : section === "bag" ? "bag" : "friends"} size={42} />
             <h1>{sectionLabel}</h1>
-            <p>Khu vực này sẽ mở trong các giai đoạn tiếp theo. Hiện tại bạn có thể tạo phòng và chơi cùng bạn bè.</p>
+            <p>Sắp ra mắt.</p>
             <button type="button" className={styles.backToRooms} onClick={() => setSection("rooms")}>Trở về danh sách phòng</button>
           </section>}
-          {(error || browseError) && <p className={styles.error} role="alert">{error || browseError}</p>}
         </div>
         <footer className={styles.bottomNav} aria-label="Điều hướng chính">
           {NAV.map(item => <button key={item.id} type="button"
             aria-current={section === item.id ? "page" : undefined}
-            className={section === item.id ? styles.navActive : ""}
-            onClick={() => setSection(item.id)}>
-            <Icon name={item.icon} size={19} /><span>{item.label}</span>
+            className={section === item.id ? styles.navActive : ""} onClick={() => setSection(item.id)}>
+            <Icon name={item.icon} size={22} /><span>{item.label}</span>
           </button>)}
         </footer>
+        <dialog className={styles.createDialog} ref={createDialog} aria-labelledby="create-room-title"
+          onCancel={event => { event.preventDefault(); closeCreate(); }}
+          onClose={() => { setCreateOpen(false); createTrigger.current?.focus(); }}>
+          <form onSubmit={event => { event.preventDefault(); if (createOpen) void create(); }} aria-busy={loading}>
+            <div className={styles.dialogHeader}>
+              <span className={styles.dialogBadge}><Icon name="sparkle" size={26} /></span>
+              <div><h2 id="create-room-title">Tạo phòng</h2><p>Thiết lập phòng nhảy của bạn</p></div>
+              <button type="button" className={styles.close} aria-label="Hủy tạo phòng" disabled={loading} onClick={closeCreate}>×</button>
+            </div>
+            <fieldset className={styles.modeGroup} disabled={loading}>
+              <legend>Chọn chế độ chơi</legend>
+              <div className={styles.modeChoices}>
+                {CREATE_MODES.map((mode, index) => (
+                  <button key={mode.id} type="button" aria-pressed={createMode === mode.id}
+                    className={createMode === mode.id ? styles.modeActive : ""}
+                    onClick={() => setCreateMode(mode.id)} data-testid={`entry-mode-${mode.id}`}>
+                    <Icon name={index === 0 ? "music" : index === 1 ? "sparkle" : "settings"} size={24} />
+                    <strong>{mode.label}</strong>
+                    <small>{mode.available ? "Chơi được" : "Sắp ra mắt"}</small>
+                  </button>
+                ))}
+              </div>
+              {createMode !== "solo-easy-battle" &&
+                <p className={styles.modeNotice} role="status">Chế độ này sắp ra mắt. Chọn Pop tự do để tạo phòng.</p>}
+            </fieldset>
+            <div className={styles.nameField}>
+              <label htmlFor="roomName">Tên phòng</label>
+              <div>
+                <input id="roomName" data-testid="entry-room-name" maxLength={32} disabled={loading}
+                  placeholder={`Phòng của ${identity.profile.name}`} value={roomName}
+                  onChange={event => setRoomName(event.target.value)} />
+                <span aria-hidden="true">{roomName.length}/32</span>
+              </div>
+            </div>
+            {createOpen && error && <p className={styles.error} role="alert">{error}</p>}
+            <button className={styles.createCard} data-testid="entry-create-room" type="submit"
+              disabled={loading || createMode !== "solo-easy-battle"}>
+              <Icon name="plus" size={22} /> {loading ? "Đang tạo phòng…" : "Tạo phòng"}
+            </button>
+          </form>
+        </dialog>
       </div>
     </main>
   );

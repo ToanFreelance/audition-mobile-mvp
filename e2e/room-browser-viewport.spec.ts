@@ -14,26 +14,18 @@ const mockedProfile = {
 for (const height of [620, 740] as const) {
   test(`portrait room browser scrolls only room list at 390×${height}`, async ({ page }) => {
     await page.setViewportSize({ width: 390, height });
-  await page.route("**/api/multiplayer/guest-session", route => route.fulfill({
-    status: 200, contentType: "application/json",
-    body: JSON.stringify({ ok: true, participantId: "guest-00000000-0000-4000-8000-000000000001" }),
-  }));
-    await page.addInitScript(profile => {
-      localStorage.setItem("audition.characterCreationDraft.v1", JSON.stringify(profile));
-    }, mockedProfile);
-    await page.route("**/api/multiplayer/room?browse=1", route => route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({ ok: true, rooms: [] }),
-    }));
+    await page.route("**/api/auth", route => route.fulfill({json:{authenticated:true,user:{id:"viewport-fixture"}}}));
+    await page.route("**/api/account/character", route => route.fulfill({json:{ok:true,profile:mockedProfile}}));
+    await page.route("**/api/multiplayer/room?browse=1", route => route.fulfill({json:{ok:true,rooms:Array.from({length:12},(_,i)=>({
+      roomId:`mvp-viewport-${i}`,roomName:`Fixture room ${i}`,modeId:"solo-easy-battle",playerCount:2,maxPlayers:5,openSlots:3,
+    }))}}));
     await page.goto("/rooms");
     const browser = page.getByTestId("entry-room-browser");
     const list = page.getByTestId("entry-room-scroll");
     const profile = browser.locator("header");
-    const tabs = page.getByRole("navigation", { name: "Mục trong sảnh" });
     const filters = page.getByRole("navigation", { name: "Bộ lọc phòng" });
-    const create = page.getByTestId("entry-create-room");
-    const join = page.getByRole("region", { name: "Vào phòng bằng mã" });
+    const create = page.getByTestId("entry-open-create-room");
+    const join = page.getByRole("form", { name: "Vào phòng bằng mã" });
     // The footer is nested inside <main>; HTML-AAM suppresses its implicit
     // contentinfo landmark role. Select the labeled element directly.
     const footer = page.locator('footer[aria-label="Điều hướng chính"]');
@@ -41,7 +33,7 @@ for (const height of [620, 740] as const) {
     await expect(browser).toBeVisible();
     await expect(list).toBeVisible();
     await expect(profile).toBeVisible();
-    await expect(tabs).toBeVisible();
+    await expect(page.getByRole("navigation", { name: "Mục trong sảnh" })).toHaveCount(0);
     await expect(filters).toBeVisible();
     await expect(create).toBeEnabled();
     await expect(join).toBeVisible();
@@ -49,10 +41,9 @@ for (const height of [620, 740] as const) {
 
     const selectors = [
       "header",
-      "nav[aria-label='Mục trong sảnh']",
       "nav[aria-label='Bộ lọc phòng']",
-      "[data-testid='entry-create-room']",
-      "section[aria-label='Vào phòng bằng mã']",
+      "[data-testid='entry-open-create-room']",
+      "form[aria-label='Vào phòng bằng mã']",
       "footer[aria-label='Điều hướng chính']",
     ];
     const measure = () => page.evaluate(selectors => {
@@ -80,8 +71,8 @@ for (const height of [620, 740] as const) {
     expect(before.pageHeight).toBeLessThanOrEqual(before.viewportHeight + 2);
     expect(before.listHeight).toBeGreaterThan(70);
     expect(before.scrollHeight).toBeGreaterThan(before.listHeight);
-    expect(before.rects[5].bottom).toBeLessThanOrEqual(before.viewportHeight + 2);
-    expect(before.listBottom).toBeLessThanOrEqual(before.rects[5].top + 1);
+    expect(before.rects.at(-1)!.bottom).toBeLessThanOrEqual(before.viewportHeight + 2);
+    expect(before.listBottom).toBeLessThanOrEqual(before.rects.at(-1)!.top + 1);
 
     await list.evaluate(el => { el.scrollTop = el.scrollHeight; });
     const after = await measure();
