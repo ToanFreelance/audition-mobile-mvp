@@ -1,9 +1,9 @@
 {
-  "baseline": "DanceUp PC1 — Golden Handoff R3, 2026-12-13",
+  "baseline": "DanceUp PC1 — Golden Handoff R3 Yuna V2 amendment, 2026-12-13",
   "decision_log_version": 60,
   "golden_index_version": 25,
   "development_sha": "021466fa5b0772508b713cdbdd4ecfbc13f67038",
-  "status": "14 approved originals + Owner-selected Group + Yuna clean candidate (visual confirmation pending); exact binary Git objects verified; Confluence attachment and independent specialist retrieval pending.",
+  "status": "16/16 Owner-approved visual references; inline Confluence rendering and independent specialist verification separate.",
   "library": "https://chatgpt.com/library/d/6b1cdef22a448191974b18b622eab8b9",
   "images": [
     {
@@ -187,16 +187,16 @@
       "git_blob_sha": "bbd0cddbca27a33c99e5b57a1edd5e09d779f12b"
     },
     {
-      "filename": "16-Loading-Yuna-Clean.png",
-      "sha256": "a45818386f56ada0b165f4495a7db286eb492904e6dc889a429c9391c2d5e1d9",
-      "bytes": 2375015,
+      "filename": "16-Loading-Yuna-Golden-V2.png",
+      "sha256": "0b67f0c9e929adacd0fa3a8d3e6f9de8bdb09a5d1b8ee11056a1bb91cddb4ee9",
+      "bytes": 2520632,
       "width": 941,
       "height": 1672,
       "source_page": "https://toannguyenfreelance.atlassian.net/wiki/spaces/DANCEUP/pages/262529",
       "tickets": "DM-17 / DM-18 / DM-25",
-      "status": "Owner-directed clean artwork edit; exact rendered revision pending visual confirmation",
-      "repo_path": "docs/design/golden/references/16-Loading-Yuna-Clean.png",
-      "git_blob_sha": "d1a976827e97fd5e0c5487036e2e00c5dfac8b74"
+      "status": "Owner-approved exact V2 on 2026-12-13; supersedes Clean V1",
+      "repo_path": "docs/design/golden/references/16-Loading-Yuna-Golden-V2.png",
+      "git_blob_sha": "7dc7ef56cedea2f4b52ad5ae1d61540e4ef0453f"
     }
   ],
   "original_pack_sha256": "cb671cfe50b8f6e81bf00f31c3229507d42d15f7d35d9d9004f894b5d0f46a28",
@@ -207,5 +207,26 @@
     "gameplay_results": 12,
     "character": 5,
     "supporting": 4
+  },
+  "superseded_yuna": {
+    "filename": "16-Loading-Yuna-Clean.png",
+    "sha256": "a45818386f56ada0b165f4495a7db286eb492904e6dc889a429c9391c2d5e1d9",
+    "bytes": 2375015,
+    "width": 941,
+    "height": 1672,
+    "source_page": "https://toannguyenfreelance.atlassian.net/wiki/spaces/DANCEUP/pages/262529",
+    "tickets": "DM-17 / DM-18 / DM-25",
+    "status": "Owner-directed clean artwork edit; exact rendered revision pending visual confirmation",
+    "repo_path": "docs/design/golden/references/16-Loading-Yuna-Clean.png",
+    "git_blob_sha": "d1a976827e97fd5e0c5487036e2e00c5dfac8b74",
+    "at_commit": "41bbc76c979538d9afec1ec51bbf8c698320dbe7"
+  },
+  "current_pack_sha256": "9f23e88895d8aa404f93c33a69fdfb54a9fc6695e543f08db2e1aeb75ebe14e6",
+  "current_pack_library_id": "libfile_350383e7e9ec8191a97421904e0554b3",
+  "owner_amendment": {
+    "id": "PC1-GOLDEN-R3-YUNA-V2-20261213",
+    "approved_at": "2026-12-13T08:09:35+07:00",
+    "decision_page": "https://toannguyenfreelance.atlassian.net/wiki/spaces/DANCEUP/pages/98592",
+    "note": "Visual-only amendment; prior behavior revision pins remain unchanged; no runtime license or execution release."
   }
 }
