@@ -1702,7 +1702,7 @@ button.goldenCard:disabled{opacity:.65}
 /* The shell and all three rows share an interior. The insets reserve room
    for the alpha frame’s raised top, side rails, lower bevel and focus rings. */
 .phone.goldenEntry[data-visual-preset="sketch"] .goldenDock {
-  --wr-hud-top:20px;
+  --wr-hud-top:31px;
   --wr-hud-sides:clamp(14px,4.1vw,20px);
   --wr-hud-bottom:16px;
   isolation:isolate;
@@ -1732,7 +1732,7 @@ button.goldenCard:disabled{opacity:.65}
 }
 @media(max-height:640px) {
   .phone.goldenEntry[data-visual-preset="sketch"] .goldenDock {
-    --wr-hud-top:16px;
+    --wr-hud-top:24px;
     --wr-hud-bottom:14px;
     gap:6px;
   }
@@ -1741,23 +1741,34 @@ button.goldenCard:disabled{opacity:.65}
   position:absolute;inset:-1px;width:calc(100% + 2px);height:calc(100% + 2px);
   display:block;pointer-events:none;z-index:-1;
 }
-.vectorDockRail{stroke-width:3.1}
-.vectorDockLiner{stroke-width:1.35;opacity:.66}
-.vectorDockSpark{stroke-width:5.15}
-.vectorDockPlinth{stroke-width:2.05}
-.vectorDockPlinthInset{stroke-width:1.06;opacity:.82}
+.vectorDockHalo{stroke-width:6;opacity:.21;filter:blur(2px)}
+.vectorDockRail{stroke-width:2.2}
+.vectorDockLiner{stroke-width:1;opacity:.25}
 .goldenDockCrest{
-  position:absolute;z-index:-1;pointer-events:none;top:2px;left:50%;transform:translateX(-50%);
-  display:flex;align-items:center;gap:5px;font-size:15px;font-weight:950;font-style:italic;
-  line-height:15px;color:var(--wr-text);text-shadow:-1px 1px #63c7ff,1px -1px #ff82ff,0 0 7px #807dff;
+  position:absolute;z-index:-1;pointer-events:none;top:7px;left:50%;transform:translateX(-50%);
+  display:flex;align-items:center;gap:7px;font-size:19px;font-weight:950;font-style:italic;
+  line-height:18px;color:var(--wr-text);text-shadow:-1px 1px #63c7ff,1px -1px #ff82ff,0 0 7px #807dff;
 }
 .goldenDockCrest i{
-  width:24px;height:8px;background:repeating-linear-gradient(90deg,#d89bff 0 1px,transparent 1px 3px);
+  width:27px;height:11px;background:repeating-linear-gradient(90deg,#d89bff 0 1px,transparent 1px 3px);
   opacity:.85;clip-path:polygon(0 85%,18% 45%,41% 55%,55% 0,72% 40%,88% 25%,100% 70%,100% 100%,0 100%);
 }
 /* Adapt the live slots instead of copying the gallery avatars or status. */
+.phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .slot{
+  --dock-portrait-size:clamp(34px,12vw,48px);
+  --dock-host-size:clamp(52px,17.4vw,68px);
+  display:grid;grid-template-rows:13px minmax(var(--dock-portrait-size),1fr) 15px;
+  align-items:center;justify-items:center;gap:3px;min-height:76px;
+}
+.phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .slot.slotHost{
+  grid-template-rows:13px var(--dock-host-size) 15px;
+}
 .phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .slotNumber{
-  padding:0 4px;border-radius:8px;line-height:12px;background:#241b60;
+  align-self:start;padding:0 4px;border-radius:8px;line-height:12px;background:#241b60;
+}
+.phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .slot .slotAvatar,
+.phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .slot.slotSelected .slotAvatar{
+  grid-row:2;align-self:end;width:var(--dock-portrait-size);height:var(--dock-portrait-size);
 }
 .phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .slot.occupied .slotAvatar{
   background:radial-gradient(ellipse at 50% 90%,#5a40d9,var(--wr-card-bg) 76%);
@@ -1766,20 +1777,17 @@ button.goldenCard:disabled{opacity:.65}
 .phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .slot.occupied[data-ready="ready"] .slotAvatar{
   border-color:var(--wr-ready-fg);
 }
-.phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .slot.slotSelected .slotAvatar{
-  width:42px;height:42px;
-}
 .phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .slot.slotHost .slotAvatar::before{
   content:none;
 }
 .phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .slot.slotHost .slotAvatar{
-  width:42px;height:42px;
-  box-shadow:0 0 0 2px #70410e,0 0 10px #ffca5caa!important;
+  width:var(--dock-host-size);height:var(--dock-host-size);
+  box-shadow:0 0 0 2px #70410e,0 0 13px #ffca5caa!important;
 }
 .goldenHostCrown{
-  position:absolute;pointer-events:none;z-index:1;top:17px;left:calc(50% + 7px);
-  width:22px;height:19px;transform:rotate(17deg);
-  filter:drop-shadow(0 1px 1px #713400) drop-shadow(0 0 3px #ffc85b90);
+  position:absolute;pointer-events:none;z-index:1;top:17px;left:calc(50% + 13px);
+  width:23px;height:21px;transform:rotate(22deg);
+  filter:drop-shadow(0 1px 1px #713400) drop-shadow(0 0 4px #ffc85bb0);
 }
 .phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .goldenCard{
   background:radial-gradient(ellipse at 8% 95%,#2e78ff54,transparent 51%),
@@ -1792,8 +1800,15 @@ button.goldenCard:disabled{opacity:.65}
   background:linear-gradient(143deg,var(--wr-selected-fill),var(--wr-card-bg) 68%);
 }
 @media(max-height:640px){
-  .phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .slot:is(.slotSelected,.slotHost) .slotAvatar{width:36px;height:36px}
-  .goldenHostCrown{width:19px;height:17px;top:16px;left:calc(50% + 6px)}
+  .phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .slot{
+    --dock-portrait-size:32px;--dock-host-size:44px;min-height:56px;gap:2px;
+    grid-template-rows:12px minmax(var(--dock-portrait-size),1fr) 12px;
+  }
+  .phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .slot.slotHost{
+    grid-template-rows:12px var(--dock-host-size) 12px;
+  }
+  .goldenDockCrest{top:4px;font-size:15px;line-height:16px}
+  .goldenHostCrown{width:19px;height:17px;top:16px;left:calc(50% + 8px)}
 }
 .phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .startButton:enabled {
   position:relative;

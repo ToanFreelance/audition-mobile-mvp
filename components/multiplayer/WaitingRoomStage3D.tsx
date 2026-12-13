@@ -2475,14 +2475,14 @@ export default function WaitingRoomStage3D({
         <span className={styles.lightBarLeft} />
         <span className={styles.lightBarRight} />
         {showDanceUpDecor && (
-          /* Decorative only: this exported crop ends before any baked floor rings. */
+          /* Decorative only: the ringless V3 art blends above the live stage floor. */
           // eslint-disable-next-line @next/next/no-img-element
           <img
             className={styles.danceUpDecor}
-            src="/room-ui/danceup-waiting-backdrop-w8.webp"
+            src="/room-ui/danceup-waiting-backdrop-v3.webp"
             alt=""
             width={941}
-            height={823}
+            height={1672}
             decoding="async"
             draggable={false}
             onLoad={() => setDanceUpDecorReady(true)}
