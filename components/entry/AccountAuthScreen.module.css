@@ -14,69 +14,20 @@
   position: absolute;
   z-index: -1;
   inset: 0;
-  overflow: clip;
   pointer-events: none;
-  background:
-    radial-gradient(ellipse at 50% 86%, #3614a9 0%, transparent 42%),
-    radial-gradient(ellipse at 50% 30%, #181052 0%, transparent 63%),
-    linear-gradient(180deg, #05071d 0%, #0d103d 69%, #080a28 100%);
+  background: #080938 url("/danceup-entry/entry-stage-background-v1.webp") center / cover no-repeat;
 }
-.truss {
-  position: absolute;
-  top: -62px;
-  left: -15%;
-  width: 130%;
-  height: 110px;
-  border: 2px solid #1557ea;
-  border-radius: 50%;
-  box-shadow: 0 0 16px #235aff70, inset 0 -7px 0 #100c62, inset 0 -9px 0 #1c3fa8;
+.shell {
+  width: min(100%, 410px);
+  position: relative;
+  margin-block: clamp(0px, 1.5svh, 14px) clamp(76px, 11svh, 112px);
 }
-.spotlights {
-  position: absolute;
-  inset: 34px 0 auto;
-  height: min(40svh, 350px);
-  background:
-    radial-gradient(ellipse at 18% 3%, #aafaff 0 1%, transparent 2%),
-    radial-gradient(ellipse at 38% 4%, #f8b5ff 0 1%, transparent 2%),
-    radial-gradient(ellipse at 62% 4%, #abf2ff 0 1%, transparent 2%),
-    radial-gradient(ellipse at 82% 3%, #e68fff 0 1%, transparent 2%),
-    conic-gradient(from 155deg at 18% 2%, transparent 0deg, #3777fb85 20deg, transparent 34deg),
-    conic-gradient(from 153deg at 38% 4%, transparent 0deg, #9628ec80 23deg, transparent 40deg),
-    conic-gradient(from 148deg at 62% 4%, transparent 0deg, #3566ee75 27deg, transparent 43deg),
-    conic-gradient(from 146deg at 82% 2%, transparent 0deg, #bd21ee78 36deg, transparent 51deg);
-  mask-image: linear-gradient(#000 0 24%, transparent 100%);
-}
-.rails {
-  position: absolute;
-  inset: 12% 3% 19%;
-  border-inline: 2px solid;
-  border-image: linear-gradient(180deg, #52daff, #7559d7 25%, #191752 76%, transparent) 1;
-  background: repeating-linear-gradient(180deg, transparent 0 28px, #416bff35 29px 30px, transparent 32px 43px);
-  mask-image: linear-gradient(90deg, #000, transparent 18% 82%, #000);
-}
-.floor {
-  position: absolute;
-  left: 14%;
-  right: 14%;
-  bottom: 5%;
-  height: clamp(30px, 8svh, 80px);
-  border: 2px solid #ef5bff;
-  border-radius: 50%;
-  background: radial-gradient(ellipse, #061955 32%, #29abff 34%, #121c90 37% 51%, #c838ff 53%, #4c1372 57%, transparent 68%);
-  box-shadow: 0 0 12px #db50ff, 0 0 45px #5a36ff9e, inset 0 0 11px #ef56ffda;
-}
-.shell { width: min(100%, 410px); position: relative; margin-block: clamp(2px, 2svh, 18px) clamp(52px, 9svh, 98px); }
-.masthead { display: grid; justify-items: center; margin-block-end: clamp(19px, 4svh, 36px); }
-.masthead strong {
-  font-size: clamp(41px, 10vw, 56px); font-weight: 950; font-style: italic; letter-spacing: -.068em;
-  line-height: 1.06; text-shadow: 0 2px 8px #7195ff, 0 0 30px #422cf6;
-}
-.masthead strong span { color: #ffa3ff; text-shadow: 0 0 12px #ed33ff, 0 0 24px #e218f4; }
-.masthead small { margin-top: 7px; color: #b4e8ff; font-size: 9px; font-weight: 800; letter-spacing: .34em; }
-.mark {
-  display: block; width: 51px; height: 32px; margin-bottom: 3px;
-  border: 3px solid #a7ebff; border-left-color: transparent; border-radius: 40% 51% 52% 38%;
-  box-shadow: 3px 2px 12px #7563ff, inset 0 0 7px #e615fd; transform: skewX(-25deg) rotate(-11deg);
+.masthead { display: grid; justify-items: center; margin-block-end: clamp(18px, 3svh, 31px); }
+.logo {
+  display: block;
+  width: min(68vw, 274px);
+  height: auto;
+  filter: drop-shadow(0 4px 13px #090548b3);
 }
 .card {
   --panel-top: #150861;
@@ -86,25 +37,46 @@
   --cta-end: #6c02f8;
   position: relative;
   text-align: center;
-  padding: 25px clamp(15px, 4vw, 24px) 19px;
-  border: 1.5px solid #9fccff;
-  border-radius: 29px;
-  background: linear-gradient(155deg, var(--panel-top), #111042 65%, #251055);
-  box-shadow: -4px -3px 18px #2584ff80, 4px 4px 20px #f43ad986, inset 0 0 18px #6454fd5f;
+  padding: 28px clamp(16px, 4.3vw, 25px) 20px;
+  border: 1.5px solid transparent;
+  border-radius: 32px;
+  background:
+    linear-gradient(155deg, var(--panel-top), #111042 65%, #251055) padding-box,
+    linear-gradient(145deg, #bff8ff 2%, #57beff 22%, #b36dff 47%, #ffb6f7 63%, #a55dff 79%, #75daff 100%) border-box;
+  box-shadow: -4px -3px 19px #2584ff9e, 4px 4px 21px #f43ad980, inset 0 0 16px #6454fd62;
 }
 .card[data-variant="register"] { --panel-top: #230576; --field: #21126b; --cta-top: #ce09fa; --cta-mid: #5e01c4; --cta-end: #9900fd; }
 .card::before {
   content: ""; position: absolute; top: 5px; left: calc(50% - 20px); width: 40px; height: 3px;
   border-radius: 100px; background: #ffd0ff; box-shadow: 0 0 8px 2px #ff4df3; pointer-events: none;
 }
+.card[data-variant="login"] h1,
+.card[data-variant="register"] h1 {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(7px, 2vw, 14px);
+}
+.card[data-variant="login"] h1::before, .card[data-variant="login"] h1::after,
+.card[data-variant="register"] h1::before, .card[data-variant="register"] h1::after {
+  content: "";
+  width: clamp(30px, 12vw, 50px);
+  height: 22px;
+  flex: 0 1 auto;
+  background: url("/danceup-entry/neon-equalizer-v1.svg") center / contain no-repeat;
+  pointer-events: none;
+}
+.card[data-variant="login"] h1::after, .card[data-variant="register"] h1::after { transform: scaleX(-1); }
 .card h1 { margin: 3px 0 13px; font-size: clamp(25px, 7vw, 32px); line-height: 1.17; font-weight: 880; letter-spacing: -.025em; overflow-wrap: anywhere; }
 .muted { margin: -5px auto 14px; color: #d7d1f2; font-size: 14px; line-height: 1.45; max-width: 29ch; }
 .emblem {
-  display: grid; width: 62px; height: 57px; margin: 0 auto 11px; place-items: center; color: #fff2ff;
+  display: grid; width: 65px; height: 62px; margin: 0 auto 11px; place-items: center; color: #fff2ff;
   border: 1px solid #eeb1ff; border-radius: 14px; background: linear-gradient(160deg,#4a13ad,#21116b);
   box-shadow: 0 0 14px #b938efbb, inset 0 0 14px #6e26bcb0;
 }
-.emblem svg { width: 32px; height: 32px; }
+.emblem svg { width: 39px; height: 39px; filter: drop-shadow(0 0 5px #ff85f8); }
+.emblem[data-glyph="mail"] { width: 79px; }
+.emblem[data-glyph="mail"] svg { width: 47px; height: 47px; }
 .field {
   display: flex; min-height: 46px; align-items: center; gap: 8px; padding-inline: 12px 2px; margin: 10px 0;
   color: #ecebff; text-align: start; border: 1px solid #759bff; border-radius: 16px;
@@ -126,7 +98,7 @@
   margin-top: 15px; padding: 9px 10px; color: #fff; font-size: clamp(14px, 4.05vw, 18px);
   font-weight: 850; text-shadow: 0 1px 3px #23043c; line-height: 1.2; border: 1.5px solid #ffaefb; border-radius: 20px;
   background: linear-gradient(180deg, var(--cta-top), var(--cta-mid) 52%, var(--cta-end));
-  box-shadow: 0 0 13px #f02aff9c, inset 0 0 10px #ee8affb0;
+  box-shadow: 0 0 6px #ffb7ff, 0 0 19px #f02affb0, inset 0 0 10px #ffadffb0, inset 0 1px 3px #ffe8ff;
 }
 .submit svg { width: 21px; height: 21px; flex-shrink: 0; }
 .submit:disabled,.textButton:disabled { opacity: .58; cursor: not-allowed; }
@@ -141,7 +113,9 @@
 .links svg { width: 17px; height: 17px; }
 .switchRow {
   margin-top: 5px; padding-top: 1px; font-size: 14px; color: #eee6fb;
-  border-top: 1px solid transparent; border-image: linear-gradient(90deg, transparent, #e995f9, transparent) 1;
+  border-top: 1px solid transparent;
+  border-image: linear-gradient(90deg, transparent, #e995f9, transparent) 1;
+  background: url("/danceup-entry/neon-divider-v1.svg") center top / min(100%, 300px) 8px no-repeat;
 }
 .notice,.error,.account {
   display: flex; align-items: center; gap: 9px; text-align: start; overflow-wrap: anywhere; margin: 12px 0 0;
@@ -155,5 +129,7 @@
 @media (max-height: 670px) {
   .page { place-items: start center; }
   .shell { margin-bottom: 35px; }
-  .masthead { margin-bottom: 18px; }
+  .masthead { margin-bottom: 16px; }
+  .logo { width: min(48vw, 170px); }
+  .stage { background-position: center top; }
 }
