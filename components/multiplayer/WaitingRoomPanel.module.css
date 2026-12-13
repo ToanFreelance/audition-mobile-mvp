@@ -1699,15 +1699,44 @@ button.goldenCard:disabled{opacity:.65}
   .goldenEntry .goldenCard{min-height:47px}
 }
 
-/* W5E: approved decorative alpha skins only, scoped to the Golden entry dock.
-   Keep the base border's width, layout, hit areas and button states intact. */
+/* The shell and all three rows share an interior. The insets reserve room
+   for the alpha frame’s raised top, side rails, lower bevel and focus rings. */
 .phone.goldenEntry[data-visual-preset="sketch"] .goldenDock {
+  --wr-hud-top:20px;
+  --wr-hud-sides:clamp(14px,4.1vw,20px);
+  --wr-hud-bottom:16px;
   isolation:isolate;
+  display:grid;
+  grid-template-columns:minmax(0,1fr);
+  gap:7px;
+  padding:var(--wr-hud-top) var(--wr-hud-sides)
+    max(var(--wr-hud-bottom),env(safe-area-inset-bottom));
   border-color:transparent;
   box-shadow:none;
   background:transparent;
 }
 .phone.goldenEntry[data-visual-preset="sketch"] .goldenDock::before { content:none; }
+.phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .slotDock {
+  margin:0!important;
+  padding:0!important;
+  -webkit-backdrop-filter:none;
+  backdrop-filter:none;
+}
+.phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .goldenCards {
+  margin:0;
+}
+/* The dock owns the bottom inset, so the footer never becomes a second panel
+   or adds a second copy of the device's safe-area padding. */
+.phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .actions {
+  padding:0!important;
+}
+@media(max-height:640px) {
+  .phone.goldenEntry[data-visual-preset="sketch"] .goldenDock {
+    --wr-hud-top:16px;
+    --wr-hud-bottom:14px;
+    gap:6px;
+  }
+}
 .goldenDockMaterial,.goldenDockFrame {
   position:absolute;
   inset:-1px;
