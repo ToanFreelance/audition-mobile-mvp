@@ -2443,21 +2443,25 @@
   opacity:.42;
 }
 
-/* Ringless V3 uses the original, single image at natural proportions. Blend
-   its lower reflections into the genuine procedural floor, not over it. */
+/* Exact V3 is the complete scenery. Cover preserves the source proportions;
+   the transparent canvas still draws the live actors and their floor markers. */
 .danceUpDecor{
-  position:absolute;
-  top:0;left:0;width:100%;height:auto;
+  --danceup-scene-lift:0px;
+  position:absolute;left:0;
+  top:calc(-1 * var(--danceup-scene-lift));
+  width:100%;height:calc(100% + var(--danceup-scene-lift));
+  object-fit:cover;object-position:center top;
   display:block;pointer-events:none;opacity:0;
-  -webkit-mask-image:linear-gradient(#000 0 38%,transparent 49%);
-  mask-image:linear-gradient(#000 0 38%,transparent 49%);
 }
+.stage[data-danceup-decor="ready"]{background:#09091c}
 .stage[data-danceup-decor="ready"] .danceUpDecor{opacity:1}
-.stage[data-danceup-decor="ready"] :is(.brand,.lightBarLeft,.lightBarRight){visibility:hidden}
-/* Keep the art wordmark above the live Host label on portrait-height layouts.
-   Short viewports keep the unshifted art, below their higher identity label. */
+.stage[data-danceup-decor="ready"] :is(.stageTrace,.brand,.lightBarLeft,.lightBarRight){display:none}
+.stage[data-danceup-decor="ready"]::before,
+.stage[data-danceup-decor="ready"]::after,
+.stage[data-danceup-decor="ready"] .architecture::before,
+.stage[data-danceup-decor="ready"] .architecture::after{content:none}
 @media(min-height:700px){
-  .danceUpDecor{top:-76px}
+  .danceUpDecor{--danceup-scene-lift:76px}
 }
 
 /* A failed artwork response keeps readable branding without painting over

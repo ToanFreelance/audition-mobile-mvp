@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { Reflector } from "three/examples/jsm/objects/Reflector.js";
@@ -782,6 +782,10 @@ export default function WaitingRoomStage3D({
   onSelectParticipant,
 }: Props) {
   const mountRef = useRef<HTMLDivElement | null>(null);
+  const [danceUpDecorReady, setDanceUpDecorReady] = useState(false);
+  const showDanceUpDecor = visualPreset === "sketch" && !blueprintMode && !calibrationMode;
+  const useArtworkScenery = showDanceUpDecor && danceUpDecorReady;
+  const useArtworkSceneryRef = useRef(false);
   const identityRefs = useRef(new Map<string, HTMLButtonElement>());
   const stageNodesRef = useRef(new Map<string, StageNode>());
   const calibrationOverridesRef = useRef(new Map<string, WaitingRoomCalibrationPlacement>());
@@ -856,6 +860,13 @@ export default function WaitingRoomStage3D({
   useEffect(() => {
     reconcileParticipantsRef.current?.();
   }, [participantRenderKey]);
+
+  // Present decoded artwork and the corresponding transparent WebGL frame
+  // together. Image state never reinitializes the stage or its actors.
+  useLayoutEffect(() => {
+    useArtworkSceneryRef.current = useArtworkScenery;
+    renderRef.current?.();
+  }, [useArtworkScenery]);
 
   useEffect(() => {
     const mount = mountRef.current;
@@ -983,6 +994,11 @@ export default function WaitingRoomStage3D({
     overhead.target.position.set(0, 1.52, -0.88);
     scene.add(overhead, overhead.target);
 
+    // Keep the full procedural fallback constructed, but stop submitting its
+    // meshes (including the offscreen Reflector pass) while V3 is authoritative.
+    // Actor lights, occupied rings and slot markers remain outside this group.
+    const legacyScenery = new THREE.Group();
+    scene.add(legacyScenery);
     const sketchFloorTexture = sketchVisual
       ? createSketchFloorTexture(renderer.capabilities.getMaxAnisotropy())
       : null;
@@ -1000,7 +1016,7 @@ export default function WaitingRoomStage3D({
       });
       sketchReflector.rotation.x = -Math.PI / 2;
       sketchReflector.position.set(0, -0.056, 0.18);
-      scene.add(sketchReflector);
+      legacyScenery.add(sketchReflector);
     }
 
     const floor = new THREE.Mesh(
@@ -1032,7 +1048,7 @@ export default function WaitingRoomStage3D({
     );
     floor.rotation.x = -Math.PI / 2;
     floor.position.set(0, sketchVisual ? -0.043 : -0.045, 0.18);
-    scene.add(floor);
+    legacyScenery.add(floor);
     if (sketchVisual) {
       const lightMap = createSketchFloorLightTexture();
       if (lightMap) {
@@ -1047,7 +1063,7 @@ export default function WaitingRoomStage3D({
         lightDecal.rotation.x = -Math.PI / 2;
         lightDecal.position.set(0, -0.032, 0.18);
         lightDecal.renderOrder = 1;
-        scene.add(lightDecal);
+        legacyScenery.add(lightDecal);
       }
     }
 
@@ -1069,7 +1085,7 @@ export default function WaitingRoomStage3D({
     );
     floorHalo.rotation.x = -Math.PI / 2;
     floorHalo.position.set(0, -0.027, 0.18);
-    scene.add(floorHalo);
+    legacyScenery.add(floorHalo);
 
     const runway = new THREE.Mesh(
       new THREE.PlaneGeometry(
@@ -1087,18 +1103,18 @@ export default function WaitingRoomStage3D({
     );
     runway.rotation.x = -Math.PI / 2;
     runway.position.set(0, -0.02, 0.42);
-    scene.add(runway);
+    legacyScenery.add(runway);
 
     const sketchFixtures: { beam: ReturnType<typeof createSketchSpotBeam>; spot: THREE.SpotLight; source: THREE.Vector3; target: THREE.Vector3; t: number }[] = [];
     if (sketchVisual) {
-      scene.add(createSketchStageSet());
+      legacyScenery.add(createSketchStageSet());
 
       const beamSpecs = WAITING_ROOM_SKETCH_BLUEPRINT.scene.beams;
       beamSpecs.forEach((spec, index) => {
         const source = new THREE.Vector3(spec.x, spec.y, spec.z);
         const target = new THREE.Vector3(spec.targetX, 0.48, -1.25);
         const beam = createSketchSpotBeam(source, target, spec.color, 0.96, spec.opacity);
-        scene.add(beam);
+        legacyScenery.add(beam);
 
         const spot = new THREE.SpotLight(
           spec.color,
@@ -1125,7 +1141,7 @@ export default function WaitingRoomStage3D({
         const target = new THREE.Vector3(spec.targetX, spec.targetY, spec.targetZ);
         const beam = createSketchSpotBeam(source, target, spec.color, spec.radius, spec.opacity, "uplight");
         beam.name = `SketchUplightBeam:${index}`;
-        scene.add(beam);
+        legacyScenery.add(beam);
 
         const spot = new THREE.SpotLight(
           spec.color,
@@ -1277,6 +1293,7 @@ export default function WaitingRoomStage3D({
         }
         fixtureLayout = nextFixtureLayout;
       }
+      legacyScenery.visible = !useArtworkSceneryRef.current;
       renderer.render(scene, camera);
       updateIdentityLabels();
     };
@@ -2219,10 +2236,6 @@ export default function WaitingRoomStage3D({
     - WAITING_ROOM_SKETCH_BLUEPRINT.screen.centerOpening.leftX;
   const traceArchitecture = WAITING_ROOM_SKETCH_BLUEPRINT.traceArchitecture;
   const traceViewBox = `0 0 ${traceArchitecture.viewBox.width} ${traceArchitecture.viewBox.height}`;
-  const [danceUpDecorReady, setDanceUpDecorReady] = useState(false);
-  const showDanceUpDecor = visualPreset === "sketch" && !blueprintMode && !calibrationMode;
-
-
   return (
     <div
       className={styles.stage}
@@ -2245,7 +2258,8 @@ export default function WaitingRoomStage3D({
       data-calibration={calibrationMode ? "1" : "0"}
       data-stage-ready={stagePresentationReady ? "1" : "0"}
       data-visual-preset={visualPreset}
-      data-danceup-decor={showDanceUpDecor ? (danceUpDecorReady ? "ready" : "fallback") : undefined}
+      data-danceup-decor={showDanceUpDecor ? (useArtworkScenery ? "ready" : "fallback") : undefined}
+      data-scenery-source={useArtworkScenery ? "danceup-v3" : "procedural"}
       data-floor-style={visualPreset === "sketch" ? "reflective-tile" : "standard"}
       data-ring-style={visualPreset === "sketch" ? "flat-luminous-decals" : "standard"}
       data-sketch-match={visualPreset === "sketch" ? "v38-v34-owner-guided-structure" : "off"}
@@ -2475,7 +2489,7 @@ export default function WaitingRoomStage3D({
         <span className={styles.lightBarLeft} />
         <span className={styles.lightBarRight} />
         {showDanceUpDecor && (
-          /* Decorative only: the ringless V3 art blends above the live stage floor. */
+          /* V3 supplies the complete visible scenery; actors/pads stay in WebGL. */
           // eslint-disable-next-line @next/next/no-img-element
           <img
             className={styles.danceUpDecor}
