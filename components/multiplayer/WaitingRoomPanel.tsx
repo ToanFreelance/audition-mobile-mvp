@@ -363,6 +363,7 @@ export default function WaitingRoomPanel({
   goldenTrace = null,
   visualPreset = "default",
 }: WaitingRoomPanelProps) {
+  const goldenEntry = Boolean(initialSync?.entryFlow);
   const initialParticipantId = initialSync?.participantId
     ?? (initialSync?.role === "guest" ? "p51-guest" : "p51-host");
   const [room, setRoom] = useState(() => initialRoom ?? (initialSync
@@ -375,12 +376,28 @@ export default function WaitingRoomPanel({
   const [stagePage, setStagePage] = useState(0);
   const [viewMode, setViewMode] = useState<WaitingRoomStageView>("wide");
   const [selectedParticipantId, setSelectedParticipantId] = useState<string | null>(
-    initialSync ? initialParticipantId : room.hostParticipantId,
+    goldenEntry ? room.hostParticipantId : initialSync ? initialParticipantId : room.hostParticipantId,
   );
   const [calibrationLayout, setCalibrationLayout] = useState<WaitingRoomCalibrationLayout>({});
   const [calibrationResetToken, setCalibrationResetToken] = useState(0);
   const [calibrationExport, setCalibrationExport] = useState("");
   const [panel, setPanel] = useState<PanelKind>(null);
+  const goldenPickerRef = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    if (!goldenEntry) return;
+    const dialog = goldenPickerRef.current;
+    if (room.status !== "waiting") {
+      // Native dialogs are above all CSS stacking contexts. Discard picker
+      // state even when the gameplay branch unmounts the actual DOM dialog.
+      if (dialog?.open) dialog.close();
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- discard stale UI on a canonical lifecycle transition
+      if (panel) setPanel(null);
+      return;
+    }
+    if (panel && dialog && !dialog.open) dialog.showModal();
+    // No native onClose state write: an older close event may arrive after a new picker opens.
+    if (!panel && dialog?.open) dialog.close();
+  }, [goldenEntry, panel, room.status]);
   const [songDraft, setSongDraft] = useState(room.selectedSongId ?? "aloha");
   const [stageDraft, setStageDraft] = useState(room.selectedStageId);
   const [songSearch, setSongSearch] = useState("");
@@ -1036,6 +1053,12 @@ export default function WaitingRoomPanel({
       .map(slotIndex => visibleSlots.find(slot => slot.slotIndex === slotIndex))
       .filter((slot): slot is (typeof visibleSlots)[number] => Boolean(slot));
   }, [visibleSlots, visualPreset]);
+  const goldenSlots = useMemo(() => {
+    const ordered = [2, 1, 0, 4, 3].map(slotIndex => visibleSlots.find(slot => slot.slotIndex === slotIndex));
+    const focus = ordered.findIndex(slot => slot?.state === "occupied" && slot.participantId === selectedParticipantId);
+    if (focus >= 0 && focus !== 2) [ordered[focus], ordered[2]] = [ordered[2], ordered[focus]];
+    return ordered.filter((slot): slot is (typeof visibleSlots)[number] => Boolean(slot));
+  }, [visibleSlots, selectedParticipantId]);
   const selectedParticipant = selectedParticipantId
     ? displayRoom.participants.find(item => item.participantId === selectedParticipantId) ?? null
     : null;
@@ -2318,6 +2341,278 @@ export default function WaitingRoomPanel({
     );
   }
 
+  const dockSlots = goldenEntry ? goldenSlots : sketchVisualSlots;
+  const slotDock = (
+<section
+          className={styles.slotDock}
+          data-testid="waiting-room-avatar-strip"
+          data-visual-order={goldenEntry ? "local-focus" : visualPreset === "sketch" ? "stage-left-to-right" : "slot-index"}
+        >
+          {dockSlots.map((slot, displayIndex) => {
+            const participant = slot.state === "occupied" ? participantById.get(slot.participantId) : null;
+            const status = goldenEntry
+              ? participant?.role === "host" ? "" : participant
+                ? participant.readyState === "ready" ? "Sẵn sàng" : "Chưa sẵn sàng"
+                : slot.state === "open" ? "Trống" : "Đóng"
+              : participant ? statusLabel(participant) : slot.state.toUpperCase();
+            const selected = participant?.participantId === selectedParticipantId;
+            const portraitUrl = participant ? participantPortraitUrl(participant) : null;
+            return (
+              <button
+                className={`${styles.slot} ${styles[slot.state]} ${participant?.role === "host" ? styles.slotHost : ""} ${selected ? styles.slotSelected : ""}`}
+                disabled={!participant && !hostView}
+                key={slot.slotIndex}
+                data-testid={`slot-${slot.slotIndex}`}
+                data-selected={selected ? "1" : "0"}
+                aria-label={goldenEntry ? participant
+                  ? `Vị trí ${slot.slotIndex + 1}, ${participant.displayName}${participant.role === "host" ? ", chủ phòng" : `, ${status}`}`
+                  : `Vị trí ${slot.slotIndex + 1}, ${status}` : undefined}
+                aria-pressed={goldenEntry && participant ? selected : undefined}
+                data-ready={goldenEntry && participant ? participant.readyState : undefined}
+                onClick={() => {
+                  if (!participant) toggleSlot(slot.slotIndex);
+                  else if (goldenEntry) setSelectedParticipantId(participant.participantId);
+                  else selectParticipant(participant);
+                }}
+                type="button"
+              >
+                <span className={styles.slotNumber}>
+                  {!goldenEntry && visualPreset === "sketch" ? displayIndex + 1 : slot.slotIndex + 1}
+                </span>
+                <span className={styles.slotAvatar}>
+                  {participant && portraitUrl ? (
+                    <img
+                      alt=""
+                      aria-hidden="true"
+                      data-testid={`slot-avatar-image-${slot.slotIndex}`}
+                      src={portraitUrl}
+                    />
+                  ) : participant ? initials(participant.displayName) : slot.state === "open" ? "+" : "×"}
+                </span>
+                {status && <strong>{status}</strong>}
+              </button>
+            );
+          })}
+        </section>
+  );
+  const dockCards = goldenEntry ? (
+    <div className={styles.goldenCards}>
+      {hostView ? (
+        <button type="button" className={styles.goldenCard} data-testid="change-song-button"
+          aria-haspopup="dialog" disabled={Boolean(frozenMatchManifest || room.status !== "waiting")} onClick={openSongPicker}>
+          <span className={styles.goldenArt} aria-hidden="true">{currentSong.accent}</span>
+          <span className={styles.goldenCardText}><b data-testid="song-title">{currentSong.title}</b><small>BPM {currentSong.bpm} · {currentSong.duration}</small></span>
+          <span aria-hidden="true">›</span>
+        </button>
+      ) : (
+        <div className={styles.goldenCard}>
+          <span className={styles.goldenArt} aria-hidden="true">{currentSong.accent}</span>
+          <span className={styles.goldenCardText}><b data-testid="song-title">{currentSong.title}</b><small>BPM {currentSong.bpm} · {currentSong.duration}</small></span>
+        </div>
+      )}
+      {hostView ? (
+        <button type="button" className={styles.goldenCard} data-testid="change-stage-button"
+          aria-haspopup="dialog" disabled={Boolean(frozenMatchManifest || room.status !== "waiting")} onClick={openStagePicker}>
+          <span className={styles.goldenArt} aria-hidden="true">{currentStage.icon}</span>
+          <span className={styles.goldenCardText}><small>Sân khấu</small><b>{currentStage.name}</b></span>
+          <span aria-hidden="true">›</span>
+        </button>
+      ) : (
+        <div className={styles.goldenCard}>
+          <span className={styles.goldenArt} aria-hidden="true">{currentStage.icon}</span>
+          <span className={styles.goldenCardText}><small>Sân khấu</small><b>{currentStage.name}</b></span>
+        </div>
+      )}
+    </div>
+  ) : null;
+  const footerControls = (
+<footer className={`${styles.actions} ${viewer.kind === "human" && viewer.role === "guest" ? styles.actionsGuest : ""}`}>
+          <button
+            className={styles.leaveButton}
+            data-testid="leave-button"
+            disabled={Boolean(leaveIntentPending || leftRoom || (
+              hostView && (!initialSync?.entryFlow || room.status !== "waiting")
+            ))}
+            onClick={leaveRoom}
+            title={hostView && !initialSync?.entryFlow
+              ? "Host leave cần room-close/host-transfer flow."
+              : undefined}
+            type="button"
+          >
+            ↪ {leaveIntentPending ? "ĐANG XỬ LÝ..." : leftRoom ? "ĐÃ RỜI PHÒNG"
+              : hostView && initialSync?.entryFlow && !goldenEntry ? "Rời phòng · Chuyển Host" : "Rời phòng"}
+          </button>
+          {viewer.kind === "human" && viewer.role === "guest" ? (
+            <button
+              className={viewer.readyState === "ready" ? styles.readyButtonActive : styles.readyButton}
+              data-testid="ready-button"
+              disabled={Boolean(
+                readyIntentPending
+                || leftRoom
+                || room.status !== "waiting"
+                || (syncOptions?.role === "guest"
+                  && !room.participants.some(item => item.participantId === syncOptions.participantId))
+              )}
+              onClick={toggleReady}
+              type="button"
+            >
+              ✓ {readyIntentPending ? "ĐANG CẬP NHẬT" : viewer.readyState === "ready" ? "ĐÃ SẴN SÀNG" : "SẴN SÀNG"}
+            </button>
+          ) : !goldenEntry ? (
+            <button className={styles.stagePickerButton} data-testid="change-stage-button" onClick={openStagePicker} type="button">
+              ♜ Đổi sân khấu
+            </button>
+          ) : null}
+          {hostView ? (
+            <button
+              className={startGate.allowed && !startIntentPending && !matchStartSession
+                ? styles.startButton
+                : styles.startButtonDisabled}
+              data-testid="start-button"
+              disabled={Boolean(
+                !startGate.allowed
+                || startIntentPending
+                || frozenMatchManifest
+                || matchStartSession
+              )}
+              onClick={freezeMatchForStart}
+              type="button"
+            >
+              {startIntentPending
+                ? "⏳ ĐANG KHÓA"
+                : matchStartSession
+                  ? room.status === "countdown" ? "⏱ COUNTDOWN" : "⏳ PRELOADING"
+                  : frozenMatchManifest
+                    ? "✓ MATCH ĐÃ KHÓA"
+                    : "▶ Bắt đầu"}
+            </button>
+          ) : (
+            <button
+              className={styles.startButtonDisabled}
+              data-testid="guest-start-status"
+              disabled
+              type="button"
+            >
+              {matchStartSession
+                ? room.status === "countdown" ? "⏱ COUNTDOWN" : "⏳ PRELOADING"
+                : "⌛ CHỜ HOST BẮT ĐẦU"}
+            </button>
+          )}
+        </footer>
+  );
+  const renderPanel = () => (<>
+{panel === "song" && (
+              <section className={`${styles.sheet} ${styles.songSheet}`}>
+                <div className={styles.sheetHeader}>
+                  <div><small>THƯ VIỆN</small><strong>{goldenEntry ? "Chọn nhạc" : "Song Picker"}</strong></div>
+                  <button onClick={() => setPanel(null)} aria-label="Đóng" type="button">×</button>
+                </div>
+                <div className={styles.songTabs}>
+                  <button className={styles.chipActive} type="button">Tất cả</button>
+                  <button disabled={goldenEntry} type="button">Audition</button>
+                  <button disabled={goldenEntry} type="button">Hot</button>
+                  <button disabled={goldenEntry} type="button">Yêu thích</button>
+                </div>
+                <label className={styles.searchBox}>⌕<input aria-label="Tìm nhạc" value={songSearch} onChange={event => setSongSearch(event.target.value)} placeholder="Tìm nhạc, tên bài hát, nghệ sĩ…" /></label>
+                {!goldenEntry && <div className={styles.filterRow}>
+                  <span>BPM⌄</span><span>Độ khó⌄</span><span>Mới nhất</span><span>↝</span>
+                </div>}
+                <div className={styles.songList}>
+                  {filteredSongs.map(song => (
+                    <button
+                      className={songDraft === song.id ? styles.songRowSelected : styles.songRow}
+                      disabled={!song.playable}
+                      data-testid={`song-option-${song.id}`}
+                      key={song.id}
+                      aria-pressed={songDraft === song.id}
+                      onClick={() => setSongDraft(song.id)}
+                      type="button"
+                    >
+                      <span className={styles.songThumb}>{song.accent}</span>
+                      <span className={styles.songRowText}><strong>{song.title}</strong><small>{song.artist}</small><em>{song.bpm} BPM · {song.duration}</em></span>
+                      <span className={`${styles.difficulty} ${styles[`difficulty${song.difficulty}`]}`}>{song.difficulty}</span>
+                      {!song.playable && <span className={styles.coming}>SOON</span>}
+                    </button>
+                  ))}
+                </div>
+                {goldenEntry && <p className={styles.sheetHint}>Đổi nhạc có thể đặt lại trạng thái sẵn sàng.</p>}
+                <div className={styles.sheetActions}>
+                  <button disabled={goldenEntry} className={styles.randomButton} type="button">⤨ Ngẫu nhiên</button>
+                  <button className={styles.confirmButton} data-testid="song-confirm" disabled={!SONGS.find(song => song.id === songDraft)?.playable} onClick={confirmSong} type="button">✓ Xác nhận</button>
+                </div>
+              </section>
+            )}
+
+            {panel === "stage" && (
+              <section className={styles.sheet}>
+                <div className={styles.sheetHeader}>
+                  <div><small>SÂN KHẤU</small><strong>Chọn sân khấu</strong></div>
+                  <button onClick={() => setPanel(null)} aria-label="Đóng" type="button">×</button>
+                </div>
+                <div className={styles.stageGrid}>
+                  {STAGES.map(stage => (
+                    <button
+                      className={stageDraft === stage.id ? styles.stageCardSelected : styles.stageCard}
+                      data-testid={`stage-option-${stage.id}`}
+                      key={stage.id}
+                      aria-pressed={stageDraft === stage.id}
+                      onClick={() => setStageDraft(stage.id)}
+                      type="button"
+                    >
+                      <span>{stage.icon}</span>
+                      <strong>{stage.name}</strong>
+                      <small>{stage.detail}</small>
+                    </button>
+                  ))}
+                </div>
+                <p className={styles.sheetHint}>Đổi sân khấu là thay đổi match config và sẽ reset Ready của guest.</p>
+                <div className={styles.sheetActions}>
+                  <button className={styles.cancelButton} onClick={() => setPanel(null)} type="button">Hủy</button>
+                  <button className={styles.confirmButton} data-testid="stage-confirm" onClick={confirmStage} type="button">✓ Xác nhận</button>
+                </div>
+              </section>
+            )}
+
+            {panel === "player" && selectedParticipant && (
+              <section className={`${styles.sheet} ${styles.playerSheet}`} data-testid="player-sheet">
+                <div className={styles.sheetHeader}>
+                  <div><small>NGƯỜI CHƠI</small><strong>{selectedParticipant.displayName}</strong></div>
+                  <button onClick={() => setPanel(null)} aria-label="Đóng" type="button">×</button>
+                </div>
+                <div className={styles.playerIdentity}>
+                  <span className={styles.playerAvatar}>{initials(selectedParticipant.displayName)}</span>
+                  <div>
+                    <strong>{selectedParticipant.displayName}</strong>
+                    <span>Lv. {levelFor(selectedParticipant)} · {statusLabel(selectedParticipant)}</span>
+                  </div>
+                </div>
+                <div className={styles.playerActions}>
+                  <button onClick={() => playerAction("Xem avatar")} type="button">● <span>Xem avatar</span></button>
+                  <button onClick={() => playerAction("Xem đồ")} type="button">◆ <span>Xem đồ</span></button>
+                  <button onClick={() => playerAction("Thông tin")} type="button">▤ <span>Thông tin</span></button>
+                  <button onClick={() => playerAction("Chat riêng")} type="button">● <span>Chat riêng</span></button>
+                  {hostView && initialSync?.entryFlow && room.status === "waiting"
+                    && !frozenMatchManifest && selectedParticipant.kind === "human"
+                    && selectedParticipant.role === "guest" && (
+                    <button
+                      className={styles.transferHostButton}
+                      data-testid="transfer-host-button"
+                      disabled={manualHostTransferPending || leaveIntentPending}
+                      onClick={transferHostToSelectedParticipant}
+                      type="button"
+                    >
+                      ♛ <span>{manualHostTransferPending ? "ĐANG CHUYỂN HOST..." : "Chuyển Host"}</span>
+                    </button>
+                  )}
+                  {hostView && selectedParticipant.participantId !== room.hostParticipantId && (
+                    <button className={styles.kickButton} data-testid="kick-button" onClick={kickSelectedParticipant} type="button">⌁ <span>Kick khỏi phòng</span></button>
+                  )}
+                </div>
+                {actionNotice && <p className={styles.actionNotice}>{actionNotice}</p>}
+              </section>
+            )}
+  </>);
+
   return (
     <main className={styles.shell} data-testid="lobby-root" onClickCapture={event => {
       // iOS needs a real user gesture. Never create/resume audio merely from
@@ -2328,15 +2623,15 @@ export default function WaitingRoomPanel({
       }
     }}>
       <section
-        className={styles.phone}
+        className={`${styles.phone} ${goldenEntry ? styles.goldenEntry : ""}`}
         data-presentation="full-stage-glass"
         data-visual-preset={visualPreset}
       >
         <header className={styles.header}>
-          <button className={styles.iconButton} type="button" aria-label="Back"
+          {!goldenEntry && <button className={styles.iconButton} type="button" aria-label="Back"
             onClick={initialSync?.entryFlow
               ? () => room.status === "waiting" ? leaveRoom() : window.location.assign("/rooms")
-              : undefined}>‹</button>
+              : undefined}>‹</button>}
           <div className={styles.titleBlock}>
             <strong>{room.roomName}</strong>
             <span data-testid="room-summary">ID: {room.roomId} <i /> {modeLabel(room.modeId)} <i /> {orderedParticipants.length}/{Math.min(room.maxPlayers, WAITING_ROOM_MAX_PLAYERS)}</span>
@@ -2529,46 +2824,10 @@ export default function WaitingRoomPanel({
           )}
         </section>
 
-        <section
-          className={styles.slotDock}
-          data-testid="waiting-room-avatar-strip"
-          data-visual-order={visualPreset === "sketch" ? "stage-left-to-right" : "slot-index"}
-        >
-          {sketchVisualSlots.map((slot, displayIndex) => {
-            const participant = slot.state === "occupied" ? participantById.get(slot.participantId) : null;
-            const status = participant ? statusLabel(participant) : slot.state.toUpperCase();
-            const selected = participant?.participantId === selectedParticipantId;
-            const portraitUrl = participant ? participantPortraitUrl(participant) : null;
-            return (
-              <button
-                className={`${styles.slot} ${styles[slot.state]} ${participant?.role === "host" ? styles.slotHost : ""} ${selected ? styles.slotSelected : ""}`}
-                disabled={!participant && !hostView}
-                key={slot.slotIndex}
-                data-testid={`slot-${slot.slotIndex}`}
-                data-selected={selected ? "1" : "0"}
-                onClick={() => participant ? selectParticipant(participant) : toggleSlot(slot.slotIndex)}
-                type="button"
-              >
-                <span className={styles.slotNumber}>
-                  {visualPreset === "sketch" ? displayIndex + 1 : slot.slotIndex + 1}
-                </span>
-                <span className={styles.slotAvatar}>
-                  {participant && portraitUrl ? (
-                    <img
-                      alt=""
-                      aria-hidden="true"
-                      data-testid={`slot-avatar-image-${slot.slotIndex}`}
-                      src={portraitUrl}
-                    />
-                  ) : participant ? initials(participant.displayName) : slot.state === "open" ? "+" : "×"}
-                </span>
-                <strong>{status}</strong>
-              </button>
-            );
-          })}
-        </section>
+        {!goldenEntry && slotDock}
 
-        <section className={styles.songCard}>
+        {!goldenEntry && (
+<section className={styles.songCard}>
           <div className={styles.cover}><span>{currentSong.accent}</span><b>{currentSong.title.slice(0, 8).toUpperCase()}</b></div>
           <div className={styles.songMeta}>
             <strong data-testid="song-title">{currentSong.title}</strong>
@@ -2577,6 +2836,7 @@ export default function WaitingRoomPanel({
           </div>
           {hostView && <button className={styles.changeSongButton} data-testid="change-song-button" onClick={openSongPicker} type="button">♫ Đổi nhạc</button>}
         </section>
+        )}
 
         {startIntentPending && !matchStartSession && (
           <div className={`${styles.preloadOverlay} ${styles.stageLaunchOverlay}`} data-testid="start-intent-overlay"
@@ -2723,192 +2983,23 @@ export default function WaitingRoomPanel({
           </div>
         )}
 
-        <footer className={`${styles.actions} ${viewer.kind === "human" && viewer.role === "guest" ? styles.actionsGuest : ""}`}>
-          <button
-            className={styles.leaveButton}
-            data-testid="leave-button"
-            disabled={Boolean(leaveIntentPending || leftRoom || (
-              hostView && (!initialSync?.entryFlow || room.status !== "waiting")
-            ))}
-            onClick={leaveRoom}
-            title={hostView && !initialSync?.entryFlow
-              ? "Host leave cần room-close/host-transfer flow."
-              : undefined}
-            type="button"
-          >
-            ↪ {leaveIntentPending ? "ĐANG XỬ LÝ..." : leftRoom ? "ĐÃ RỜI PHÒNG"
-              : hostView && initialSync?.entryFlow ? "Rời phòng · Chuyển Host" : "Rời phòng"}
-          </button>
-          {viewer.kind === "human" && viewer.role === "guest" ? (
-            <button
-              className={viewer.readyState === "ready" ? styles.readyButtonActive : styles.readyButton}
-              data-testid="ready-button"
-              disabled={Boolean(
-                readyIntentPending
-                || leftRoom
-                || room.status !== "waiting"
-                || (syncOptions?.role === "guest"
-                  && !room.participants.some(item => item.participantId === syncOptions.participantId))
-              )}
-              onClick={toggleReady}
-              type="button"
-            >
-              ✓ {readyIntentPending ? "ĐANG CẬP NHẬT" : viewer.readyState === "ready" ? "ĐÃ SẴN SÀNG" : "SẴN SÀNG"}
-            </button>
-          ) : (
-            <button className={styles.stagePickerButton} data-testid="change-stage-button" onClick={openStagePicker} type="button">
-              ♜ Đổi sân khấu
-            </button>
-          )}
-          {hostView ? (
-            <button
-              className={startGate.allowed && !startIntentPending && !matchStartSession
-                ? styles.startButton
-                : styles.startButtonDisabled}
-              data-testid="start-button"
-              disabled={Boolean(
-                !startGate.allowed
-                || startIntentPending
-                || frozenMatchManifest
-                || matchStartSession
-              )}
-              onClick={freezeMatchForStart}
-              type="button"
-            >
-              {startIntentPending
-                ? "⏳ ĐANG KHÓA"
-                : matchStartSession
-                  ? room.status === "countdown" ? "⏱ COUNTDOWN" : "⏳ PRELOADING"
-                  : frozenMatchManifest
-                    ? "✓ MATCH ĐÃ KHÓA"
-                    : "▶ Bắt đầu"}
-            </button>
-          ) : (
-            <button
-              className={styles.startButtonDisabled}
-              data-testid="guest-start-status"
-              disabled
-              type="button"
-            >
-              {matchStartSession
-                ? room.status === "countdown" ? "⏱ COUNTDOWN" : "⏳ PRELOADING"
-                : "⌛ CHỜ HOST BẮT ĐẦU"}
-            </button>
-          )}
-        </footer>
+        {goldenEntry ? (
+          <div className={styles.goldenDock} data-testid="waiting-room-golden-dock">
+            {slotDock}{dockCards}{footerControls}
+          </div>
+        ) : footerControls}
 
-        {panel && (
+        {goldenEntry ? (
+          <dialog className={styles.goldenPicker} ref={goldenPickerRef}
+            aria-label={panel === "song" ? "Chọn nhạc" : panel === "stage" ? "Chọn sân khấu" : "Người chơi"}
+            onCancel={event => { event.preventDefault(); setPanel(null); }}
+            onClick={event => { if (event.target === event.currentTarget) setPanel(null); }}>
+            {panel && renderPanel()}
+          </dialog>
+        ) : panel && (
           <div className={styles.overlay} role="presentation" onMouseDown={event => {
             if (event.target === event.currentTarget) setPanel(null);
-          }}>
-            {panel === "song" && (
-              <section className={`${styles.sheet} ${styles.songSheet}`}>
-                <div className={styles.sheetHeader}>
-                  <div><small>CHỌN NHẠC</small><strong>Song Picker</strong></div>
-                  <button onClick={() => setPanel(null)} type="button">×</button>
-                </div>
-                <div className={styles.songTabs}>
-                  <button className={styles.chipActive} type="button">Tất cả</button>
-                  <button type="button">Audition</button>
-                  <button type="button">Hot</button>
-                  <button type="button">Yêu thích</button>
-                </div>
-                <label className={styles.searchBox}>⌕<input value={songSearch} onChange={event => setSongSearch(event.target.value)} placeholder="Tìm nhạc, tên bài hát, nghệ sĩ…" /></label>
-                <div className={styles.filterRow}>
-                  <span>BPM⌄</span><span>Độ khó⌄</span><span>Mới nhất</span><span>↝</span>
-                </div>
-                <div className={styles.songList}>
-                  {filteredSongs.map(song => (
-                    <button
-                      className={songDraft === song.id ? styles.songRowSelected : styles.songRow}
-                      disabled={!song.playable}
-                      data-testid={`song-option-${song.id}`}
-                      key={song.id}
-                      onClick={() => setSongDraft(song.id)}
-                      type="button"
-                    >
-                      <span className={styles.songThumb}>{song.accent}</span>
-                      <span className={styles.songRowText}><strong>{song.title}</strong><small>{song.artist}</small><em>{song.bpm} BPM · {song.duration}</em></span>
-                      <span className={`${styles.difficulty} ${styles[`difficulty${song.difficulty}`]}`}>{song.difficulty}</span>
-                      {!song.playable && <span className={styles.coming}>SOON</span>}
-                    </button>
-                  ))}
-                </div>
-                <div className={styles.sheetActions}>
-                  <button className={styles.randomButton} type="button">⤨ Ngẫu nhiên</button>
-                  <button className={styles.confirmButton} data-testid="song-confirm" disabled={!SONGS.find(song => song.id === songDraft)?.playable} onClick={confirmSong} type="button">✓ Xác nhận</button>
-                </div>
-              </section>
-            )}
-
-            {panel === "stage" && (
-              <section className={styles.sheet}>
-                <div className={styles.sheetHeader}>
-                  <div><small>SÂN KHẤU</small><strong>Chọn sân khấu</strong></div>
-                  <button onClick={() => setPanel(null)} type="button">×</button>
-                </div>
-                <div className={styles.stageGrid}>
-                  {STAGES.map(stage => (
-                    <button
-                      className={stageDraft === stage.id ? styles.stageCardSelected : styles.stageCard}
-                      data-testid={`stage-option-${stage.id}`}
-                      key={stage.id}
-                      onClick={() => setStageDraft(stage.id)}
-                      type="button"
-                    >
-                      <span>{stage.icon}</span>
-                      <strong>{stage.name}</strong>
-                      <small>{stage.detail}</small>
-                    </button>
-                  ))}
-                </div>
-                <p className={styles.sheetHint}>Đổi sân khấu là thay đổi match config và sẽ reset Ready của guest.</p>
-                <div className={styles.sheetActions}>
-                  <button className={styles.cancelButton} onClick={() => setPanel(null)} type="button">Hủy</button>
-                  <button className={styles.confirmButton} data-testid="stage-confirm" onClick={confirmStage} type="button">✓ Xác nhận</button>
-                </div>
-              </section>
-            )}
-
-            {panel === "player" && selectedParticipant && (
-              <section className={`${styles.sheet} ${styles.playerSheet}`} data-testid="player-sheet">
-                <div className={styles.sheetHeader}>
-                  <div><small>NGƯỜI CHƠI</small><strong>{selectedParticipant.displayName}</strong></div>
-                  <button onClick={() => setPanel(null)} type="button">×</button>
-                </div>
-                <div className={styles.playerIdentity}>
-                  <span className={styles.playerAvatar}>{initials(selectedParticipant.displayName)}</span>
-                  <div>
-                    <strong>{selectedParticipant.displayName}</strong>
-                    <span>Lv. {levelFor(selectedParticipant)} · {statusLabel(selectedParticipant)}</span>
-                  </div>
-                </div>
-                <div className={styles.playerActions}>
-                  <button onClick={() => playerAction("Xem avatar")} type="button">● <span>Xem avatar</span></button>
-                  <button onClick={() => playerAction("Xem đồ")} type="button">◆ <span>Xem đồ</span></button>
-                  <button onClick={() => playerAction("Thông tin")} type="button">▤ <span>Thông tin</span></button>
-                  <button onClick={() => playerAction("Chat riêng")} type="button">● <span>Chat riêng</span></button>
-                  {hostView && initialSync?.entryFlow && room.status === "waiting"
-                    && !frozenMatchManifest && selectedParticipant.kind === "human"
-                    && selectedParticipant.role === "guest" && (
-                    <button
-                      className={styles.transferHostButton}
-                      data-testid="transfer-host-button"
-                      disabled={manualHostTransferPending || leaveIntentPending}
-                      onClick={transferHostToSelectedParticipant}
-                      type="button"
-                    >
-                      ♛ <span>{manualHostTransferPending ? "ĐANG CHUYỂN HOST..." : "Chuyển Host"}</span>
-                    </button>
-                  )}
-                  {hostView && selectedParticipant.participantId !== room.hostParticipantId && (
-                    <button className={styles.kickButton} data-testid="kick-button" onClick={kickSelectedParticipant} type="button">⌁ <span>Kick khỏi phòng</span></button>
-                  )}
-                </div>
-                {actionNotice && <p className={styles.actionNotice}>{actionNotice}</p>}
-              </section>
-            )}
-          </div>
+          }}>{renderPanel()}</div>
         )}
 
         <div className={styles.safeBottom} />

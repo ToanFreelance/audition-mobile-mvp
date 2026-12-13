@@ -65,7 +65,8 @@ test("account host opens Waiting Room after Create, with no Creator redirect", a
     });
   });
   await page.goto("/rooms");
-  await page.getByRole("button", { name: /Tạo phòng/i }).first().click();
+  await page.getByTestId("entry-open-create-room").click();
+  await page.getByTestId("entry-create-room").click();
   await expect(page).toHaveURL(new RegExp("/rooms/" + roomId + "$"));
   await expect(page.getByTestId("entry-room-cover")).toHaveCount(0, { timeout: 15_000 });
   await expect(page.getByTestId("waiting-room-avatar-strip")).toBeVisible();

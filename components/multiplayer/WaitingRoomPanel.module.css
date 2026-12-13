@@ -1555,3 +1555,146 @@
 /* Keep the local hint on one compact line; details live in Settings. */
 .syncIndicator{max-width: min(190px, 53vw);overflow:hidden;text-overflow:ellipsis;gap:2px}
 .assetWarmupIndicator{min-width:0;white-space:nowrap}
+
+/* Golden Waiting Room Rev 12; scoped to the canonical player entry route. */
+.phone.goldenEntry{
+  --wr-dock-bg:#180B3D;
+  --wr-card-bg:#111146;
+  --wr-menu-bg:#1A1748;
+  --wr-popup-bg:#180B51;
+  --wr-popup-row:#131259;
+  --wr-stage-row:#211364;
+  --wr-selected-fill:#560A9F;
+  --wr-selected-glow:#8F14E4;
+  --wr-text:#F1F4F9;
+  --wr-text-muted:#D1D5EC;
+  --wr-edge-cyan:#88A9F4;
+  --wr-edge-violet:#C195F5;
+  --wr-ready-bg:#074F50;
+  --wr-ready-fg:#19C6B3;
+  --wr-not-ready-bg:#5F1A5E;
+  --wr-not-ready-fg:#CE6EB2;
+  --wr-host-gold:#FCBF40;
+  --wr-danger-bg:#53225E;
+  --wr-danger-fg:#E39BC7;
+  --wr-secondary-top:#17348C;
+  --wr-secondary-bottom:#112370;
+  --wr-secondary-edge:#4CB0FA;
+  --wr-start-top:#EA16FD;
+  --wr-start-mid:#A601FA;
+  --wr-start-bottom:#6902EC;
+  --wr-start-edge:#FAC1FC;
+}
+.phone.goldenEntry[data-visual-preset="sketch"] .header{grid-template-columns:minmax(0,1fr) 44px;justify-content:space-between;padding-inline:max(12px,env(safe-area-inset-left)) max(12px,env(safe-area-inset-right))}
+.goldenEntry .titleBlock strong{color:var(--wr-text)}
+.goldenEntry .titleBlock span{color:var(--wr-text-muted)}
+.goldenEntry .goldenDock{
+  position:relative;z-index:10;flex:none;margin:0 7px 5px;padding:6px 8px max(8px,env(safe-area-inset-bottom));
+  border:1px solid var(--wr-edge-cyan);border-radius:26px 26px 20px 20px;
+  background:radial-gradient(ellipse at 0% 100%,color-mix(in srgb,var(--wr-selected-glow) 42%,transparent),transparent 57%),
+    radial-gradient(ellipse at 95% 10%,color-mix(in srgb,var(--wr-edge-cyan) 26%,transparent),transparent 51%),var(--wr-dock-bg);
+  box-shadow:0 0 12px color-mix(in srgb,var(--wr-secondary-edge) 78%,transparent),inset 0 0 17px color-mix(in srgb,var(--wr-selected-glow) 64%,transparent);
+  color:var(--wr-text);
+}
+.goldenEntry .goldenDock::before{
+  position:absolute;content:"";top:-2px;left:36%;width:28%;height:2px;border-radius:50%;
+  background:var(--wr-edge-violet);box-shadow:0 0 12px var(--wr-edge-violet);pointer-events:none;
+}
+.phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .slotDock{
+  display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:3px!important;
+  padding:0 0 5px!important;margin:0 0 3px!important;border:0!important;border-radius:0;
+  background:none!important;box-shadow:none!important;
+}
+.phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .slot{
+  min-height:64px;min-width:0;padding:0 0 2px;position:relative;border:0;background:none;box-shadow:none;
+}
+.goldenEntry .goldenDock .slotNumber{color:var(--wr-text-muted)}
+.phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .slot .slotAvatar{
+  width:36px;height:36px;border-color:var(--wr-edge-cyan);background:var(--wr-card-bg);
+  box-shadow:0 0 7px color-mix(in srgb,var(--wr-secondary-edge) 57%,transparent);
+}
+.phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .slot.slotSelected .slotAvatar{
+  border-color:var(--wr-edge-violet)!important;box-shadow:0 0 3px var(--wr-edge-violet),0 0 10px var(--wr-selected-glow)!important;
+}
+.phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .slot.slotHost .slotAvatar{
+  border-color:var(--wr-host-gold)!important;box-shadow:0 0 7px var(--wr-host-gold)!important;
+}
+.goldenEntry .goldenDock .slotHost .slotAvatar::before{color:var(--wr-host-gold)}
+.phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .slot strong{
+  width:auto;max-width:100%;padding:2px 3px;border-radius:7px;font-size:clamp(7px,2vw,9px);line-height:1.1;letter-spacing:0;white-space:nowrap;
+  color:var(--wr-text-muted);background:var(--wr-card-bg);text-shadow:none;
+}
+.phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .slot[data-ready="ready"] strong{color:var(--wr-ready-fg);background:var(--wr-ready-bg)}
+.phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .slot[data-ready="not-ready"] strong{
+  /* The approved pair alone is low contrast in very small type; keep the exact color as edge/accent. */
+  color:var(--wr-text);background:var(--wr-not-ready-bg);box-shadow:inset 0 0 0 1px var(--wr-not-ready-fg);
+}
+.goldenCards{display:grid;grid-template-columns:1fr 1fr;gap:7px;margin:0 0 7px}
+.goldenCard{
+  width:100%;min-width:0;min-height:59px;display:flex;align-items:center;gap:6px;padding:5px 7px;text-align:left;
+  color:var(--wr-text);background:var(--wr-card-bg);border:1px solid var(--wr-edge-violet);border-radius:12px;
+  box-shadow:inset 0 0 9px color-mix(in srgb,var(--wr-edge-violet) 47%,transparent);
+}
+button.goldenCard:not(:disabled){cursor:pointer}
+button.goldenCard:disabled{opacity:.65}
+.goldenArt{display:grid;place-items:center;flex:none;width:34px;height:34px;border:1px solid var(--wr-edge-violet);border-radius:8px;
+  color:var(--wr-text);font-size:18px;font-weight:850;background:linear-gradient(140deg,var(--wr-selected-fill),var(--wr-card-bg));
+  box-shadow:inset 0 0 6px var(--wr-selected-glow)}
+.goldenCardText{display:grid;flex:1;min-width:0;gap:2px}
+.goldenCardText :is(b,small){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.goldenCardText b{font-size:13px}
+.goldenCardText small{font-size:10px;color:var(--wr-text-muted)}
+.phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .actions{
+  display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.35fr);gap:6px;padding:0!important;margin:0;border:0;
+}
+.phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .actionsGuest{grid-template-columns:1fr 1fr 1fr}
+.phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .actions button{
+  min-width:0;min-height:44px;height:auto;padding:4px;line-height:1.1;
+}
+.phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .leaveButton{
+  color:var(--wr-text);background:var(--wr-danger-bg)!important;border:1px solid var(--wr-danger-fg);box-shadow:none!important;
+}
+.phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .startButton{
+  color:var(--wr-text);font-size:17px;border:1px solid var(--wr-start-edge);
+  background:linear-gradient(180deg,var(--wr-start-top) 0%,var(--wr-start-mid) 50%,var(--wr-start-bottom) 100%)!important;
+  box-shadow:inset 0 0 8px var(--wr-start-edge),0 0 10px var(--wr-start-mid)!important;
+}
+.goldenEntry .goldenDock .startButtonDisabled{background:var(--wr-menu-bg);box-shadow:none;color:var(--wr-text-muted);font-size:11px}
+.goldenEntry .goldenDock .readyButton,.goldenEntry .goldenDock .readyButtonActive{
+  border:1px solid var(--wr-secondary-edge);color:var(--wr-text);
+  background:linear-gradient(var(--wr-secondary-top),var(--wr-secondary-bottom));box-shadow:none;
+}
+.goldenEntry .goldenDock .readyButtonActive{background:var(--wr-ready-bg);border-color:var(--wr-ready-fg)}
+.goldenEntry .goldenDock button:focus-visible,.goldenEntry .goldenPicker :is(button,input):focus-visible{outline:2px solid var(--wr-edge-cyan);outline-offset:2px}
+.goldenPicker{position:fixed;inset:0;margin:auto;border:0;padding:4px;overflow:visible;background:transparent;color:var(--wr-text);
+  width:min(calc(100% - 32px),410px);max-width:none;max-height:calc(100dvh - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom))}
+.goldenPicker::backdrop{background:color-mix(in srgb,var(--wr-dock-bg) 56%,transparent)}
+.goldenEntry .goldenPicker .sheet{
+  width:100%;max-height:inherit;overflow:auto;box-sizing:border-box;border:1px solid var(--wr-edge-cyan);border-radius:22px;
+  background:var(--wr-popup-bg);box-shadow:0 0 16px var(--wr-secondary-edge),inset 0 0 18px var(--wr-selected-glow);
+}
+.goldenEntry .goldenPicker .playerSheet{background:var(--wr-menu-bg)}
+.goldenEntry .goldenPicker .sheetHeader small,.goldenEntry .goldenPicker .sheetHint{color:var(--wr-text-muted)}
+.goldenEntry .goldenPicker .sheetHeader>button{width:44px;height:44px;background:var(--wr-card-bg);border-color:var(--wr-edge-violet);color:var(--wr-text)}
+.goldenEntry .goldenPicker .searchBox{border-color:var(--wr-edge-cyan);background:var(--wr-card-bg)}
+.goldenEntry .goldenPicker .searchBox input{min-height:32px;font-size:16px}
+.goldenEntry .goldenPicker .songList{max-height:min(40dvh,350px)}
+.goldenEntry .goldenPicker .songRow{background:var(--wr-popup-row);border-color:var(--wr-edge-cyan)}
+.goldenEntry .goldenPicker .stageGrid{display:grid;grid-template-columns:1fr;gap:7px}
+.goldenEntry .goldenPicker .stageCard,.goldenEntry .goldenPicker .stageCardSelected{
+  display:grid;grid-template-columns:36px 1fr;align-items:center;gap:2px 8px;text-align:left;min-height:54px;padding:6px 9px;
+  background:var(--wr-stage-row);border-color:var(--wr-edge-cyan);color:var(--wr-text)
+}
+.goldenEntry .goldenPicker :is(.stageCard,.stageCardSelected)>span{grid-row:span 2;margin:0;font-size:22px}
+.goldenEntry .goldenPicker :is(.stageCard,.stageCardSelected)>small{color:var(--wr-text-muted)}
+.goldenEntry .goldenPicker .stageCardSelected,.goldenEntry .goldenPicker .songRowSelected{
+  background:var(--wr-selected-fill);border-color:var(--wr-start-edge);box-shadow:inset 0 0 12px var(--wr-selected-glow);
+}
+.goldenEntry .goldenPicker .confirmButton{color:var(--wr-text);background:linear-gradient(var(--wr-start-top),var(--wr-start-mid),var(--wr-start-bottom))}
+.goldenEntry .goldenPicker button:disabled{opacity:.58;cursor:default}
+@media(max-height:640px){
+  .goldenEntry .goldenDock{margin-bottom:3px;padding-top:3px}
+  .phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .slot{min-height:56px}
+  .phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .slot .slotAvatar{width:29px;height:29px}
+  .goldenEntry .goldenCard{min-height:47px}
+}
