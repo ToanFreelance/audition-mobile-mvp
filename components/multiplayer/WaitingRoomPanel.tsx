@@ -429,7 +429,11 @@ export default function WaitingRoomPanel({
     if (!panel && dialog?.open) dialog.close();
   }, [goldenEntry, panel, room.status]);
   const [songDraft, setSongDraft] = useState(room.selectedSongId ?? "aloha");
+  // Draft/confirmation remains local to the legacy lobby QA surface.
   const [stageDraft, setStageDraft] = useState(room.selectedStageId);
+  const stagePendingRef = useRef(false);
+  const [stagePending, setStagePending] = useState(false);
+  const [stageFeedback, setStageFeedback] = useState<string | null>(null);
   const [songSearch, setSongSearch] = useState("");
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [syncOptions, setSyncOptions] = useState<LobbySyncOptions | null>(() => initialSync
@@ -2235,10 +2239,57 @@ export default function WaitingRoomPanel({
     setPanel(null);
   };
 
+  const stageLocked = !hostView || Boolean(frozenMatchManifest) || room.status !== "waiting"
+    || startIntentPending || leaveIntentPending || leftRoom;
+  const legacyStage = LEGACY_STAGES.find(stage => stage.id === room.selectedStageId);
+
   const openStagePicker = () => {
-    if (!hostView || frozenMatchManifest) return;
-    setStageDraft(room.selectedStageId);
+    if (stageLocked || stagePendingRef.current) return;
+    if (!goldenEntry) setStageDraft(room.selectedStageId);
+    setStageFeedback(null);
     setPanel("stage");
+  };
+
+  const closePicker = () => {
+    if (panel !== "stage" || !stagePendingRef.current) setPanel(null);
+  };
+
+  const selectStage = async (event: React.MouseEvent<HTMLButtonElement>) => {
+    const stageId = event.currentTarget.value;
+    const current = roomRef.current;
+    if (!syncOptions || stageLocked || stagePendingRef.current || current.status !== "waiting"
+      || current.hostParticipantId !== syncOptions.participantId || current.roomId !== syncOptions.roomId
+      || !STAGES.some(stage => stage.id === stageId)) return;
+
+    if (stageId === current.selectedStageId) {
+      setPanel(null);
+      return;
+    }
+
+    // Serialize taps before React commits disabled controls. Never retry a lost CAS.
+    stagePendingRef.current = true;
+    setStagePending(true);
+    setStageFeedback(null);
+    try {
+      const result = await runServerMutation({
+        action: "stage",
+        expectedRevision: current.revision,
+        actorParticipantId: current.hostParticipantId,
+        stageId,
+      }, "Stage synced; human guest Ready reset.");
+      // runServerMutation applies a canonical conflict snapshot without throwing.
+      if (result.conflict || roomRef.current.selectedStageId !== stageId) {
+        setStageFeedback("Phòng vừa thay đổi. Kiểm tra lại sân khấu đang chọn.");
+        return;
+      }
+      setPanel(active => active === "stage" ? null : active);
+    } catch (error) {
+      setSyncDetail(error instanceof Error ? error.message : "Stage update failed.");
+      setStageFeedback("Không thể xác nhận sân khấu. Vui lòng kiểm tra lại.");
+    } finally {
+      stagePendingRef.current = false;
+      setStagePending(false);
+    }
   };
 
   const confirmStage = () => {
@@ -2593,7 +2644,56 @@ export default function WaitingRoomPanel({
               </section>
             )}
 
-            {panel === "stage" && (
+            {panel === "stage" && goldenEntry && (
+              <section className={styles.stagePopup} data-testid="golden-stage-picker">
+                <header className={styles.stageTitle}>
+                  <h2>
+                    <svg aria-hidden="true" width="30" height="21" viewBox="0 0 60 42" fill="none" stroke="currentColor">
+                      <ellipse cx="30" cy="33" rx="28" ry="6" fill="#681bc0" strokeWidth="2" />
+                      <ellipse cx="30" cy="32" rx="19" ry="3" stroke="white" strokeWidth="1.5" />
+                      <path d="M9 25V5m42 20V5M6 7l3-4 3 4M48 7l3-4 3 4" strokeWidth="3" />
+                      <path d="M9 8l17 17H9Zm42 0L34 25h17Z" stroke="none" fill="#af48ff" opacity=".7" />
+                      <path d="m30 10 2.2 6L38 18l-5.8 2-2.2 6-2-6-6-2 6-2Z" fill="white" stroke="none" />
+                    </svg>
+                    Chọn sân khấu
+                  </h2>
+                  <button className={styles.stageClose} onClick={closePicker} disabled={stagePending} aria-label="Đóng" type="button">
+                    <svg aria-hidden="true" width="13" height="13" viewBox="0 0 16 16"><path d="M2 2 14 14M14 2 2 14" stroke="currentColor" strokeWidth="2.4" /></svg>
+                  </button>
+                  <p role="status">
+                    {stagePending ? "Đang đổi sân khấu…" : !hostView ? "Chỉ chủ phòng có thể đổi sân khấu."
+                      : stageFeedback ?? "Chạm vào sân khấu để chọn ngay"}
+                  </p>
+                </header>
+                <div className={styles.stageRows} aria-busy={stagePending}>
+                  {STAGES.map(stage => {
+                    const selected = stage.id === room.selectedStageId;
+                    return (
+                      <button type="button" className={styles.stageRow} key={stage.id}
+                        data-testid={`stage-option-${stage.id}`} aria-pressed={selected}
+                        value={stage.id} disabled={stagePending || stageLocked} onClick={selectStage}>
+                        <span className={styles.stageThumb} aria-hidden="true">
+                          {/* Tiny local WebP captures, requested only when the dialog opens. */}
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img alt="" width="384" height="160" decoding="async" src={`/stage-picker/${stage.id}.webp`}
+                            onError={event => { event.currentTarget.hidden = true; }} />
+                          <span>Ảnh không khả dụng</span>
+                        </span>
+                        <span className={styles.stageCopy}><strong>{stage.name}</strong><small>{stage.detail}</small></span>
+                        {selected && (
+                          <svg className={styles.stageCheck} aria-hidden="true" viewBox="0 0 20 20">
+                            <path d="m4 10 4 4 8-8" stroke="currentColor" strokeWidth="2.4" fill="none" />
+                          </svg>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+                {legacyStage && <p className={styles.stageLegacy}>Hiện tại: {legacyStage.name}</p>}
+              </section>
+            )}
+
+            {panel === "stage" && !goldenEntry && (
               <section className={styles.sheet}>
                 <div className={styles.sheetHeader}>
                   <div><small>SÂN KHẤU</small><strong>Chọn sân khấu</strong></div>
@@ -3060,10 +3160,10 @@ export default function WaitingRoomPanel({
         ) : footerControls}
 
         {goldenEntry ? (
-          <dialog className={styles.goldenPicker} ref={goldenPickerRef}
+          <dialog className={panel === "stage" ? `${styles.goldenPicker} ${styles.stageDialog}` : styles.goldenPicker} ref={goldenPickerRef}
             aria-label={panel === "song" ? "Chọn nhạc" : panel === "stage" ? "Chọn sân khấu" : "Người chơi"}
-            onCancel={event => { event.preventDefault(); setPanel(null); }}
-            onClick={event => { if (event.target === event.currentTarget) setPanel(null); }}>
+            onCancel={event => { event.preventDefault(); closePicker(); }}
+            onClick={event => { if (event.target === event.currentTarget) closePicker(); }}>
             {panel && renderPanel()}
           </dialog>
         ) : panel && (
