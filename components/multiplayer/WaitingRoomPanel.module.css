@@ -1741,19 +1741,19 @@ button.goldenCard:disabled{opacity:.65}
   position:absolute;inset:-1px;width:calc(100% + 2px);height:calc(100% + 2px);
   display:block;pointer-events:none;z-index:-1;
 }
-.vectorDockRail{stroke-width:2.38}
-.vectorDockLiner{stroke-width:.83;opacity:.46}
-.vectorDockSpark{stroke-width:4.05}
+.vectorDockRail{stroke-width:3.1}
+.vectorDockLiner{stroke-width:1.35;opacity:.66}
+.vectorDockSpark{stroke-width:5.15}
 .vectorDockPlinth{stroke-width:2.05}
 .vectorDockPlinthInset{stroke-width:1.06;opacity:.82}
 .goldenDockCrest{
   position:absolute;z-index:-1;pointer-events:none;top:2px;left:50%;transform:translateX(-50%);
-  display:flex;align-items:center;gap:4px;font-size:11px;font-weight:950;font-style:italic;
-  line-height:12px;color:var(--wr-text);text-shadow:-1px 1px #5da6ff,1px -1px #ff82ff;
+  display:flex;align-items:center;gap:5px;font-size:15px;font-weight:950;font-style:italic;
+  line-height:15px;color:var(--wr-text);text-shadow:-1px 1px #63c7ff,1px -1px #ff82ff,0 0 7px #807dff;
 }
 .goldenDockCrest i{
-  width:19px;height:7px;background:repeating-linear-gradient(90deg,var(--wr-edge-violet) 0 1px,transparent 1px 3px);
-  opacity:.65;clip-path:polygon(0 85%,18% 45%,41% 55%,55% 0,72% 40%,88% 25%,100% 70%,100% 100%,0 100%);
+  width:24px;height:8px;background:repeating-linear-gradient(90deg,#d89bff 0 1px,transparent 1px 3px);
+  opacity:.85;clip-path:polygon(0 85%,18% 45%,41% 55%,55% 0,72% 40%,88% 25%,100% 70%,100% 100%,0 100%);
 }
 /* Adapt the live slots instead of copying the gallery avatars or status. */
 .phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .slotNumber{
@@ -1772,22 +1772,28 @@ button.goldenCard:disabled{opacity:.65}
 .phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .slot.slotHost .slotAvatar::before{
   content:none;
 }
-.phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .slot.slotHost::after{
-  content:"♛";position:absolute;pointer-events:none;z-index:1;top:13px;
-  left:calc(50% + 10px);color:var(--wr-host-gold);font-size:13px;line-height:14px;
-  text-shadow:0 0 4px #7b4200,0 0 7px var(--wr-host-gold);
+.phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .slot.slotHost .slotAvatar{
+  width:42px;height:42px;
+  box-shadow:0 0 0 2px #70410e,0 0 10px #ffca5caa!important;
+}
+.goldenHostCrown{
+  position:absolute;pointer-events:none;z-index:1;top:17px;left:calc(50% + 7px);
+  width:22px;height:19px;transform:rotate(17deg);
+  filter:drop-shadow(0 1px 1px #713400) drop-shadow(0 0 3px #ffc85b90);
 }
 .phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .goldenCard{
-  background:radial-gradient(ellipse at 5% 100%,#355bff4d,transparent 44%),
-    radial-gradient(ellipse at 85% 0%,#892bf86e,transparent 49%),var(--wr-card-bg);
-  border-color:color-mix(in srgb,var(--wr-edge-violet) 68%,var(--wr-text));
-  box-shadow:inset 0 0 0 1px #fff9fc24,inset 0 0 6px #ac58fb75;
+  background:radial-gradient(ellipse at 8% 95%,#2e78ff54,transparent 51%),
+    radial-gradient(ellipse at 84% 0%,#a54bf38c,transparent 51%),
+    linear-gradient(180deg,#211753 0%,var(--wr-card-bg) 53%,#100b31 100%);
+  border-color:color-mix(in srgb,var(--wr-edge-violet) 62%,var(--wr-text));
+  box-shadow:inset 0 1px 1px #fff9fc44,inset 0 0 8px #ac58fb68,0 2px 6px #08051e94;
 }
 .phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .goldenArt{
   background:linear-gradient(143deg,var(--wr-selected-fill),var(--wr-card-bg) 68%);
 }
 @media(max-height:640px){
-  .phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .slot.slotSelected .slotAvatar{width:36px;height:36px}
+  .phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .slot:is(.slotSelected,.slotHost) .slotAvatar{width:36px;height:36px}
+  .goldenHostCrown{width:19px;height:17px;top:16px;left:calc(50% + 6px)}
 }
 .phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .startButton:enabled {
   position:relative;
@@ -1811,12 +1817,12 @@ button.goldenCard:disabled{opacity:.65}
    optical highlight paints its bevel without any asset request. */
 .phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .startButton:enabled::before {
   z-index:-2;
-  clip-path:polygon(9% 12%,91% 12%,97% 32%,97% 68%,91% 88%,9% 88%,3% 68%,3% 32%);
-  background:linear-gradient(180deg,var(--wr-start-top),var(--wr-start-mid) 49%,var(--wr-start-bottom));
+  clip-path:polygon(8% 1%,92% 1%,99% 25%,99% 75%,92% 99%,8% 99%,1% 75%,1% 25%);
+  background:linear-gradient(180deg,#fff2ff 0%,#f477ff 14%,#a21ad6 43%,#6808cb 66%,#e270ff 92%,#ffdbff 100%);
 }
 .phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .startButton:enabled::after {
   z-index:-1;
-  clip-path:polygon(9% 10%,91% 10%,97% 32%,97% 68%,91% 90%,9% 90%,3% 68%,3% 32%);
-  background:linear-gradient(116deg,transparent 4%,#ffe2ff80 12%,transparent 24%,transparent 84%,#ffd1fa57 94%,transparent),
-    linear-gradient(180deg,var(--wr-start-edge),var(--wr-start-top) 17%,transparent 38%,transparent 72%,#de74ff 91%,var(--wr-start-edge));
+  clip-path:polygon(9% 8%,91% 8%,97% 28%,97% 72%,91% 92%,9% 92%,3% 72%,3% 28%);
+  background:radial-gradient(ellipse at 50% 0%,#ffb9faab,transparent 63%),
+    linear-gradient(180deg,var(--wr-start-top),var(--wr-start-mid) 55%,var(--wr-start-bottom));
 }

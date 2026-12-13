@@ -1077,10 +1077,12 @@ export default function WaitingRoomPanel({
   }, [visibleSlots, visualPreset]);
   const goldenSlots = useMemo(() => {
     const ordered = [2, 1, 0, 4, 3].map(slotIndex => visibleSlots.find(slot => slot.slotIndex === slotIndex));
-    const focus = ordered.findIndex(slot => slot?.state === "occupied" && slot.participantId === selectedParticipantId);
-    if (focus >= 0 && focus !== 2) [ordered[focus], ordered[2]] = [ordered[2], ordered[focus]];
+    // Dock order is presentation-only; stage positions and slot actions keep the canonical slot IDs.
+    const host = ordered.findIndex(slot => slot?.state === "occupied" &&
+      slot.participantId === displayRoom.hostParticipantId);
+    if (host >= 0 && host !== 2) [ordered[host], ordered[2]] = [ordered[2], ordered[host]];
     return ordered.filter((slot): slot is (typeof visibleSlots)[number] => Boolean(slot));
-  }, [visibleSlots, selectedParticipantId]);
+  }, [visibleSlots, displayRoom.hostParticipantId]);
   const selectedParticipant = selectedParticipantId
     ? displayRoom.participants.find(item => item.participantId === selectedParticipantId) ?? null
     : null;
@@ -2368,7 +2370,7 @@ export default function WaitingRoomPanel({
 <section
           className={styles.slotDock}
           data-testid="waiting-room-avatar-strip"
-          data-visual-order={goldenEntry ? "local-focus" : visualPreset === "sketch" ? "stage-left-to-right" : "slot-index"}
+          data-visual-order={goldenEntry ? "host-centered" : visualPreset === "sketch" ? "stage-left-to-right" : "slot-index"}
         >
           {dockSlots.map((slot, displayIndex) => {
             const participant = slot.state === "occupied" ? participantById.get(slot.participantId) : null;
@@ -2413,6 +2415,16 @@ export default function WaitingRoomPanel({
                     />
                   ) : participant ? initials(participant.displayName) : slot.state === "open" ? "+" : "×"}
                 </span>
+                {goldenEntry && participant?.role === "host" && (
+                  <svg className={styles.goldenHostCrown} viewBox="0 0 28 24" aria-hidden="true" focusable="false">
+                    <path d="M3 7l6 5 5-8 5 8 6-5-3 12H6z" fill="#ED9C27" stroke="#FFE89A" strokeWidth="1.5" strokeLinejoin="round"/>
+                    <path d="M6 10l4 5 4-7 4 7 4-5-2 6H8z" fill="#FFF1AF"/>
+                    <path d="M6.5 21h15" stroke="#FFCA58" strokeWidth="2" strokeLinecap="round"/>
+                    <circle cx="3" cy="6" r="1.7" fill="#FFE991"/>
+                    <circle cx="14" cy="3" r="1.9" fill="#FFF7CF"/>
+                    <circle cx="25" cy="6" r="1.7" fill="#FFE991"/>
+                  </svg>
+                )}
                 {status && <strong>{status}</strong>}
               </button>
             );

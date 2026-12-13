@@ -2219,6 +2219,9 @@ export default function WaitingRoomStage3D({
     - WAITING_ROOM_SKETCH_BLUEPRINT.screen.centerOpening.leftX;
   const traceArchitecture = WAITING_ROOM_SKETCH_BLUEPRINT.traceArchitecture;
   const traceViewBox = `0 0 ${traceArchitecture.viewBox.width} ${traceArchitecture.viewBox.height}`;
+  const [danceUpDecorReady, setDanceUpDecorReady] = useState(false);
+  const showDanceUpDecor = visualPreset === "sketch" && !blueprintMode && !calibrationMode;
+
 
   return (
     <div
@@ -2242,6 +2245,7 @@ export default function WaitingRoomStage3D({
       data-calibration={calibrationMode ? "1" : "0"}
       data-stage-ready={stagePresentationReady ? "1" : "0"}
       data-visual-preset={visualPreset}
+      data-danceup-decor={showDanceUpDecor ? (danceUpDecorReady ? "ready" : "fallback") : undefined}
       data-floor-style={visualPreset === "sketch" ? "reflective-tile" : "standard"}
       data-ring-style={visualPreset === "sketch" ? "flat-luminous-decals" : "standard"}
       data-sketch-match={visualPreset === "sketch" ? "v38-v34-owner-guided-structure" : "off"}
@@ -2470,8 +2474,23 @@ export default function WaitingRoomStage3D({
         )}
         <span className={styles.lightBarLeft} />
         <span className={styles.lightBarRight} />
+        {showDanceUpDecor && (
+          /* Decorative only: this exported crop ends before any baked floor rings. */
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            className={styles.danceUpDecor}
+            src="/room-ui/danceup-waiting-backdrop-w8.webp"
+            alt=""
+            width={941}
+            height={823}
+            decoding="async"
+            draggable={false}
+            onLoad={() => setDanceUpDecorReady(true)}
+            onError={() => setDanceUpDecorReady(false)}
+          />
+        )}
         <div className={styles.brand}>
-          <strong>AUDITION</strong>
+          <strong>{showDanceUpDecor ? "DANCEUP" : "AUDITION"}</strong>
           <small>DANCE TOGETHER</small>
         </div>
       </div>

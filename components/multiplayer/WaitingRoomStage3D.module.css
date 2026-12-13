@@ -2442,3 +2442,30 @@
 .stage[data-visual-preset="sketch"] .traceRiserSurface{
   opacity:.42;
 }
+
+/* Waiting-room décor only. The live canvas remains above this layer, and the
+   asset is physically cropped above the painted pads, even without mask CSS. */
+.danceUpDecor{
+  position:absolute;
+  top:0;left:0;width:100%;height:auto;
+  display:block;pointer-events:none;opacity:0;
+  -webkit-mask-image:linear-gradient(#000 0 75%,transparent 100%);
+  mask-image:linear-gradient(#000 0 75%,transparent 100%);
+}
+.stage[data-danceup-decor="ready"] .danceUpDecor{opacity:1}
+.stage[data-danceup-decor="ready"] :is(.brand,.lightBarLeft,.lightBarRight){visibility:hidden}
+/* Keep the art wordmark above the live Host label on portrait-height layouts.
+   Short viewports keep the unshifted art, below their higher identity label. */
+@media(min-height:700px){
+  .danceUpDecor{top:-50px}
+}
+
+/* A failed artwork response keeps readable branding without painting over
+   screen-space actor identities. The stage's loading mark is unrelated. */
+.stage[data-visual-preset="sketch"][data-danceup-decor="fallback"] .architecture .brand{top:clamp(52px,calc(22% - 39px),120px)!important}
+.stage[data-visual-preset="sketch"][data-danceup-decor="fallback"] .architecture .brand strong{font-size:clamp(29px,9vw,39px)!important}
+@media(max-height:699px){
+  .stage[data-visual-preset="sketch"][data-danceup-decor="fallback"] .architecture .brand{top:54px!important}
+  .stage[data-visual-preset="sketch"][data-danceup-decor="fallback"] .architecture .brand strong{font-size:27px!important}
+  .stage[data-visual-preset="sketch"][data-danceup-decor="fallback"] .architecture .brand small{display:none}
+}
