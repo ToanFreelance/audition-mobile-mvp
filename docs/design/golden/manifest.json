@@ -1,9 +1,9 @@
 {
-  "baseline": "DanceUp PC1 — Golden Handoff R2, 2026-12-13",
-  "decision_log_version": 59,
-  "golden_index_version": 24,
+  "baseline": "DanceUp PC1 — Golden Handoff R3, 2026-12-13",
+  "decision_log_version": 60,
+  "golden_index_version": 25,
   "development_sha": "021466fa5b0772508b713cdbdd4ecfbc13f67038",
-  "status": "14 approved originals unchanged + 1 Owner-selected group banner + 1 Owner-directed Yuna clean candidate. Binary delivery and specialist retrieval pending.",
+  "status": "14 approved originals + Owner-selected Group + Yuna clean candidate (visual confirmation pending); exact binary Git objects verified; Confluence attachment and independent specialist retrieval pending.",
   "library": "https://chatgpt.com/library/d/6b1cdef22a448191974b18b622eab8b9",
   "images": [
     {
@@ -14,7 +14,9 @@
       "height": 1536,
       "source_page": "https://toannguyenfreelance.atlassian.net/wiki/spaces/DANCEUP/pages/66235",
       "source_version": 6,
-      "tickets": "DM-16"
+      "tickets": "DM-16",
+      "repo_path": "docs/design/golden/references/01-Login.webp",
+      "git_blob_sha": "1e222470eefe0fcbba1ef94a2ce0da0e6f3a812a"
     },
     {
       "filename": "02-Registration.webp",
@@ -24,7 +26,9 @@
       "height": 1536,
       "source_page": "https://toannguyenfreelance.atlassian.net/wiki/spaces/DANCEUP/pages/66235",
       "source_version": 6,
-      "tickets": "DM-16"
+      "tickets": "DM-16",
+      "repo_path": "docs/design/golden/references/02-Registration.webp",
+      "git_blob_sha": "22747c04c48c91ef24fcb094a06929c322fd096d"
     },
     {
       "filename": "03-Forgot-Password.webp",
@@ -34,7 +38,9 @@
       "height": 1536,
       "source_page": "https://toannguyenfreelance.atlassian.net/wiki/spaces/DANCEUP/pages/66235",
       "source_version": 6,
-      "tickets": "DM-16"
+      "tickets": "DM-16",
+      "repo_path": "docs/design/golden/references/03-Forgot-Password.webp",
+      "git_blob_sha": "b53810e79c4bcd9125ed4877b49b4637ff1b53e2"
     },
     {
       "filename": "04-Reset-Password.webp",
@@ -44,7 +50,9 @@
       "height": 1536,
       "source_page": "https://toannguyenfreelance.atlassian.net/wiki/spaces/DANCEUP/pages/66235",
       "source_version": 6,
-      "tickets": "DM-16"
+      "tickets": "DM-16",
+      "repo_path": "docs/design/golden/references/04-Reset-Password.webp",
+      "git_blob_sha": "cbb754a38f98accab1140bbe1de6f1bc9400c2fa"
     },
     {
       "filename": "05-Waiting-List-Create-Room.webp",
@@ -54,7 +62,9 @@
       "height": 1536,
       "source_page": "https://toannguyenfreelance.atlassian.net/wiki/spaces/DANCEUP/pages/66253",
       "source_version": 3,
-      "tickets": "DM-17"
+      "tickets": "DM-17",
+      "repo_path": "docs/design/golden/references/05-Waiting-List-Create-Room.webp",
+      "git_blob_sha": "d8c73379d820db195885bc493ea79bf2b0a34a11"
     },
     {
       "filename": "06-Waiting-Room-Host.webp",
@@ -64,7 +74,9 @@
       "height": 1536,
       "source_page": "https://toannguyenfreelance.atlassian.net/wiki/spaces/DANCEUP/pages/262493",
       "source_version": 10,
-      "tickets": "DM-17"
+      "tickets": "DM-17",
+      "repo_path": "docs/design/golden/references/06-Waiting-Room-Host.webp",
+      "git_blob_sha": "2fbe3a49f264f7084e364725e217c2d2a45d177a"
     },
     {
       "filename": "07-Song-Picker-Golden.png",
@@ -74,7 +86,9 @@
       "height": 1672,
       "source_page": "https://toannguyenfreelance.atlassian.net/wiki/spaces/DANCEUP/pages/262493",
       "source_version": 10,
-      "tickets": "DM-17"
+      "tickets": "DM-17",
+      "repo_path": "docs/design/golden/references/07-Song-Picker-Golden.png",
+      "git_blob_sha": "917bd3471f15d366c98ae804d97b5eb7a012524d"
     },
     {
       "filename": "08-Stage-Picker-Golden.png",
@@ -84,7 +98,9 @@
       "height": 1672,
       "source_page": "https://toannguyenfreelance.atlassian.net/wiki/spaces/DANCEUP/pages/262493",
       "source_version": 10,
-      "tickets": "DM-17"
+      "tickets": "DM-17",
+      "repo_path": "docs/design/golden/references/08-Stage-Picker-Golden.png",
+      "git_blob_sha": "39bd7246afd6ba4f08002eb6ebc992d1e03a5298"
     },
     {
       "filename": "09-Gameplay-Golden.png",
@@ -94,7 +110,9 @@
       "height": 1672,
       "source_page": "https://toannguyenfreelance.atlassian.net/wiki/spaces/DANCEUP/pages/262511",
       "source_version": 12,
-      "tickets": "DM-18, DM-20"
+      "tickets": "DM-18, DM-20",
+      "repo_path": "docs/design/golden/references/09-Gameplay-Golden.png",
+      "git_blob_sha": "51d2fa6edb140d56df1ba5a780f30dec34f086cc"
     },
     {
       "filename": "10-Results-Golden.png",
@@ -104,7 +122,9 @@
       "height": 1672,
       "source_page": "https://toannguyenfreelance.atlassian.net/wiki/spaces/DANCEUP/pages/262511",
       "source_version": 12,
-      "tickets": "DM-18, DM-22"
+      "tickets": "DM-18, DM-22",
+      "repo_path": "docs/design/golden/references/10-Results-Golden.png",
+      "git_blob_sha": "6b52f9f1993d187e46f136ccbf0db03b8fd56c0f"
     },
     {
       "filename": "11-Profile-Golden.png",
@@ -114,7 +134,9 @@
       "height": 1672,
       "source_page": "https://toannguyenfreelance.atlassian.net/wiki/spaces/DANCEUP/pages/98612",
       "source_version": 5,
-      "tickets": "DM-22"
+      "tickets": "DM-22",
+      "repo_path": "docs/design/golden/references/11-Profile-Golden.png",
+      "git_blob_sha": "bb532e140d4ded3582596602d683fe3143ba5005"
     },
     {
       "filename": "12-Shop-Golden.png",
@@ -124,7 +146,9 @@
       "height": 1672,
       "source_page": "https://toannguyenfreelance.atlassian.net/wiki/spaces/DANCEUP/pages/98612",
       "source_version": 5,
-      "tickets": "DM-23"
+      "tickets": "DM-23",
+      "repo_path": "docs/design/golden/references/12-Shop-Golden.png",
+      "git_blob_sha": "95725abd92967ee3a81da2822a19b756513c77c7"
     },
     {
       "filename": "13-Inventory-Golden.png",
@@ -134,7 +158,9 @@
       "height": 1671,
       "source_page": "https://toannguyenfreelance.atlassian.net/wiki/spaces/DANCEUP/pages/98612",
       "source_version": 5,
-      "tickets": "DM-23"
+      "tickets": "DM-23",
+      "repo_path": "docs/design/golden/references/13-Inventory-Golden.png",
+      "git_blob_sha": "bc0a0ceae0ddd7007b07f82190ec9a198437c513"
     },
     {
       "filename": "14-Settings-Golden.png",
@@ -144,7 +170,9 @@
       "height": 1672,
       "source_page": "https://toannguyenfreelance.atlassian.net/wiki/spaces/DANCEUP/pages/262529",
       "source_version": 3,
-      "tickets": "DM-24"
+      "tickets": "DM-24",
+      "repo_path": "docs/design/golden/references/14-Settings-Golden.png",
+      "git_blob_sha": "3bc4392ec2b377ea6afa4f3f1207632360fa5b21"
     },
     {
       "filename": "15-Loading-Group-Golden.webp",
@@ -154,7 +182,9 @@
       "height": 1536,
       "source_page": "https://toannguyenfreelance.atlassian.net/wiki/spaces/DANCEUP/pages/262529",
       "tickets": "DM-17 / DM-18 / DM-25",
-      "status": "Owner-selected exact upload"
+      "status": "Owner-selected exact upload",
+      "repo_path": "docs/design/golden/references/15-Loading-Group-Golden.webp",
+      "git_blob_sha": "bbd0cddbca27a33c99e5b57a1edd5e09d779f12b"
     },
     {
       "filename": "16-Loading-Yuna-Clean.png",
@@ -164,7 +194,18 @@
       "height": 1672,
       "source_page": "https://toannguyenfreelance.atlassian.net/wiki/spaces/DANCEUP/pages/262529",
       "tickets": "DM-17 / DM-18 / DM-25",
-      "status": "Owner-directed clean artwork edit; exact rendered revision pending visual confirmation"
+      "status": "Owner-directed clean artwork edit; exact rendered revision pending visual confirmation",
+      "repo_path": "docs/design/golden/references/16-Loading-Yuna-Clean.png",
+      "git_blob_sha": "d1a976827e97fd5e0c5487036e2e00c5dfac8b74"
     }
-  ]
+  ],
+  "original_pack_sha256": "cb671cfe50b8f6e81bf00f31c3229507d42d15f7d35d9d9004f894b5d0f46a28",
+  "specification_versions": {
+    "entry": 6,
+    "navigation": 3,
+    "waiting_room": 11,
+    "gameplay_results": 12,
+    "character": 5,
+    "supporting": 4
+  }
 }
