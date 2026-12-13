@@ -26,7 +26,8 @@ import type { MatchLoadedAck } from "../../../../multiplayer/match-start-protoco
 import { isCanonicalRoomSnapshot } from "../../../../multiplayer/room-sync";
 import type { HumanGuestParticipant, MatchManifest, RoomSlotIndex, RoomState } from "../../../../multiplayer/types";
 import { getCharacterCatalogEntry, isCharacterAssetId } from "../../../../components/character/character-catalog";
-import { getStagePickerThumbnail } from "../../../../components/multiplayer/stage-picker-thumbnails";
+import { DEFAULT_STAGE_ID } from "../../../../components/stage/stage-catalog";
+import { getRoomStagePresentation } from "../../../../components/multiplayer/stage-picker-thumbnails";
 import { parseM3LobbyAppearance } from "../../../../components/character/m3-lobby-appearance";
 import { assertM3Stage3dServerStartGate } from "../../../../components/character/m3-stage3d-qa-gate";
 import { WAITING_ROOM_MAX_PLAYERS, type HumanHostParticipant } from "../../../../multiplayer/types";
@@ -461,7 +462,7 @@ async function listVisibleRoomStages(rawIds: string | null) {
           const [row] = await callRoomRpc<{room_id: string; id: string; status: string; stage?: string}>(
             "get_lobby_room", { p_room_id: roomId }, { signal, projection: "listed-stage" },
           );
-          if (row?.room_id === roomId && row.id === roomId && row.status === "waiting" && getStagePickerThumbnail(row.stage)) {
+          if (row?.room_id === roomId && row.id === roomId && row.status === "waiting" && getRoomStagePresentation(row.stage)) {
             return { roomId, selectedStageId: row.stage };
           }
         } catch { /* Best-effort decoration, not a room-read or admission decision. */ }
@@ -518,6 +519,9 @@ async function createEntryRoom(body: Extract<RoomMutationBody, { action: "create
       roomId, roomName: title, host,
       maxPlayers: WAITING_ROOM_MAX_PLAYERS,
       modeId, selectedSongId: "aloha",
+      // Entry Create offers no stage field. Persist the catalog default once;
+      // subsequent selections remain the Host's revision-checked action.
+      selectedStageId: DEFAULT_STAGE_ID,
     });
     if (!isCanonicalRoomSnapshot(room)) throw new Error("Invalid entry room state.");
     const row = await insertInitialRoom(room);

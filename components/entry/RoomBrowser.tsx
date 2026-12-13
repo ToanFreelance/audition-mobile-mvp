@@ -4,7 +4,7 @@ import type { RoomState } from "../../multiplayer/types";
 import { getCharacterCatalogEntry } from "../character/character-catalog";
 import { resolveGuestEntryIdentity, isEntryRoomId, type EntryIdentity } from "./entry-session";
 import { parseM3LobbyAppearance } from "../character/m3-lobby-appearance";
-import { getStagePickerThumbnail } from "../multiplayer/stage-picker-thumbnails";
+import { getRoomStagePresentation } from "../multiplayer/stage-picker-thumbnails";
 import styles from "./RoomBrowser.module.css";
 import RoomProfileAvatar from "./RoomProfileAvatar";
 import EntryLoadingScreen from "./EntryLoadingScreen";
@@ -47,7 +47,13 @@ function Icon({ name, size = 20 }: { name: IconName; size?: number }) {
 }
 function RoomCover({ src }: { src?: string }) {
   const [failed, setFailed] = useState(false);
-  if (!src || failed) return <span className={styles.coverPlaceholder} aria-hidden="true"><Icon name="music" size={21} /></span>;
+  if (!src || failed) return (
+    <span className={styles.coverPlaceholder} aria-hidden="true">
+      <svg width="30" height="24" viewBox="0 0 30 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round">
+        <path d="M2 4h26v16H2zM3 4l4 7-4 9M27 4l-4 7 4 9M7 16h16M11 16l4-8 4 8" />
+      </svg>
+    </span>
+  );
   return (
     // eslint-disable-next-line @next/next/no-img-element -- reuse the four W12 optimized, same-origin WebPs
     <img alt="" width="384" height="160" decoding="async" className={styles.coverScene}
@@ -57,17 +63,17 @@ function RoomCover({ src }: { src?: string }) {
 
 // Keep previews separate from the list contract. Only the current visible
 // cards are queried; a projection failure never disables a room action.
-function useVisibleStageImages(rooms: RoomSummary[], displayed: DisplayRoom[], enabled: boolean) {
+function useVisibleRoomStages(rooms: RoomSummary[], displayed: DisplayRoom[], enabled: boolean) {
   const scroller = useRef<HTMLDivElement>(null);
   const [projection, setProjection] = useState<{
-    source: RoomSummary[]; images: Map<string, string | undefined>; checked: Set<string>;
+    source: RoomSummary[]; stages: Map<string, ReturnType<typeof getRoomStagePresentation>>; checked: Set<string>;
   }>();
   // Keep last confirmed images while refreshing surviving rows. Removed
   // rooms are evicted immediately; a new null/miss clears the old image.
   const beginRefresh = useCallback((source: RoomSummary[]) => {
     setProjection(previous => ({
       source, checked: new Set<string>(),
-      images: new Map(source.map(room => [room.roomId, previous?.images.get(room.roomId)])),
+      stages: new Map(source.map(room => [room.roomId, previous?.stages.get(room.roomId)])),
     }));
   }, []);
 
@@ -83,7 +89,7 @@ function useVisibleStageImages(rooms: RoomSummary[], displayed: DisplayRoom[], e
       if (!ids.length) return;
       observer.disconnect();
       const batch = [...new Set(ids)].slice(0, 8);
-      const next = new Map(projection.images);
+      const next = new Map(projection.stages);
       batch.forEach(id => next.set(id, undefined));
       void (async () => {
         try {
@@ -94,19 +100,19 @@ function useVisibleStageImages(rooms: RoomSummary[], displayed: DisplayRoom[], e
             const data = await response.json() as {ok: boolean; stages?: { roomId: string; selectedStageId: string | null }[]};
             if (data.ok && Array.isArray(data.stages)) {
               for (const row of data.stages) {
-                if (batch.includes(row.roomId)) next.set(row.roomId, getStagePickerThumbnail(row.selectedStageId));
+                if (batch.includes(row.roomId)) next.set(row.roomId, getRoomStagePresentation(row.selectedStageId));
               }
             }
           }
         } catch { /* Keep neutral covers until the next canonical refresh. */ }
         if (!controller.signal.aborted) setProjection(current => current === projection
-          ? { source: rooms, images: next, checked: new Set([...projection.checked, ...batch]) } : current);
+          ? { source: rooms, stages: next, checked: new Set([...projection.checked, ...batch]) } : current);
       })();
     }, { root: list });
     list.querySelectorAll("[data-room-id]").forEach(card => observer.observe(card));
     return () => { observer.disconnect(); controller.abort(); };
   }, [rooms, displayed, enabled, projection]);
-  return { scroller, images: projection?.images, beginRefresh };
+  return { scroller, stages: projection?.stages, beginRefresh };
 }
 
 async function readResponse(response: Response): Promise<RoomResponse> {
@@ -156,7 +162,7 @@ export default function RoomBrowser() {
       mode: isTeamMode(room.modeId) ? "team" : "solo",
     })).filter(room => filter === "all" || filter === room.mode);
   }, [rooms, filter]);
-  const { scroller, images, beginRefresh } = useVisibleStageImages(rooms, displayRooms,
+  const { scroller, stages, beginRefresh } = useVisibleRoomStages(rooms, displayRooms,
     initialized && !!identity && !loading && section === "rooms");
   const refreshSequence = useRef(0);
   const refresh = useCallback(async () => {
@@ -418,24 +424,30 @@ export default function RoomBrowser() {
               {!createOpen && error && <p className={styles.error} role="alert">{error}</p>}
               <div ref={scroller} className={styles.roomScroll} role="region" aria-label="Danh sách phòng cuộn" data-testid="entry-room-scroll" tabIndex={0}>
                 <div className={styles.roomList}>
-                  {displayRooms.map(room => (
-                    <article key={room.id} className={styles.room} data-room-id={room.id}>
-                      <button type="button" className={styles.roomAction} data-testid="entry-join-room"
-                        disabled={loading || room.full} onClick={() => void join(room.id)}
-                        aria-label={`${room.title} · ${room.full ? "Đầy phòng" : "Vào phòng"}`}>
-                        <span className={styles.cover}>
-                          <RoomCover key={images?.get(room.id) ?? "neutral"} src={images?.get(room.id)} />
-                        </span>
-                        <span className={styles.roomDetails}>
-                          <strong>{room.title}</strong>
-                          <span>{room.mode === "team" ? "Team" : "Solo"} · {room.id}</span>
-                          <span className={styles.capacity}><Icon name="person" size={13} /> {room.players}/{room.capacity}</span>
-                        </span>
-                        <span className={room.full ? styles.fullTag : styles.waitTag}>{room.full ? "Đầy phòng" : "Còn chỗ"}</span>
-                        <span className={styles.chevron} aria-hidden="true">›</span>
-                      </button>
-                    </article>
-                  ))}
+                  {displayRooms.map(room => {
+                    const stage = stages?.get(room.id);
+                    return (
+                      <article key={room.id} className={styles.room} data-room-id={room.id}>
+                        <button type="button" className={styles.roomAction} data-testid="entry-join-room"
+                          disabled={loading || room.full} onClick={() => void join(room.id)}
+                          aria-label={`${room.title} · ${stage ? stage.name + " · " : ""}${room.full ? "Đầy phòng" : "Vào phòng"}`}>
+                          <span className={styles.cover}>
+                            <RoomCover key={stage?.id ?? "neutral"} src={stage?.thumbnail} />
+                          </span>
+                          <span className={styles.roomDetails}>
+                            <strong>{room.title}</strong>
+                            <span>{room.mode === "team" ? "Team" : "Solo"} · {room.id}</span>
+                            <span className={styles.capacity}>
+                              <Icon name="person" size={13} /> {room.players}/{room.capacity}
+                              {stage && <span className={styles.stageName} data-testid="room-stage-name">{stage.name}</span>}
+                            </span>
+                          </span>
+                          <span className={room.full ? styles.fullTag : styles.waitTag}>{room.full ? "Đầy phòng" : "Còn chỗ"}</span>
+                          <span className={styles.chevron} aria-hidden="true">›</span>
+                        </button>
+                      </article>
+                    );
+                  })}
                 </div>
                 {!browseError && displayRooms.length === 0 && <p className={styles.empty} role="status">
                   {refreshing ? "Đang tải danh sách phòng…" : filter === "playing" ? "Danh sách hiện chưa cung cấp phòng đang chơi."

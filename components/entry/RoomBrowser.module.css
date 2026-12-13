@@ -30,6 +30,16 @@
     repeating-conic-gradient(from 0deg at 50% -24%,#9285ff33 0deg .42deg,transparent .42deg 12deg);
   mask-image:linear-gradient(transparent,#000 8%,#000 36%,transparent 90%);
 }
+/* Dedicated Waiting List artwork only. Keep the empty venue behind the
+   glass, outside the scrolling cards. The ambient beams also work without
+   the WebP. Sibling tabs keep their original treatment. */
+.app:has(.roomSection)::after{
+  inset:calc(175px + env(safe-area-inset-top)) 0 calc(84px + env(safe-area-inset-bottom));
+  background:url("/room-ui/waiting-list-venue-v1.webp") center / 100% 100% no-repeat;
+  mask-image:linear-gradient(transparent,#000 29%,#000 84%,transparent);
+  opacity:.8;
+}
+.app:has(.room:nth-child(3))::after{opacity:.37}
 .content{display:flex;flex:1;min-height:0;flex-direction:column;padding:calc(8px + env(safe-area-inset-top)) 12px 8px;overflow:auto}
 .playerBar{display:flex;align-items:center;justify-content:space-between;gap:6px;min-height:54px;flex:none}
 .player{display:grid;justify-items:center;min-width:0;max-width:90px;gap:2px}
@@ -47,7 +57,19 @@
 .notice button,.backToRooms{padding:7px 10px;border:1px solid #5e67af;border-radius:8px;background:#19204a}
 .roomSection{display:flex;flex:1;min-height:0;flex-direction:column}
 .hero{position:relative;isolation:isolate;text-align:center;padding:9px 0 11px;flex:none}
-.hero::before{position:absolute;content:"";inset:-4px -12px 0;z-index:-1;border-top:1px solid #4354df80;border-radius:42% 42% 0 0;background:conic-gradient(from 140deg at 10% 15%,transparent 0deg,#107cff67 25deg,transparent 45deg),conic-gradient(from 175deg at 91% 25%,transparent 0deg,#e320ff50 18deg,transparent 32deg),radial-gradient(ellipse at 50% 0%,#2f2a82,transparent 71%);mask-image:linear-gradient(#000 60%,transparent)}
+.hero::before{
+  position:absolute;content:"";inset:-4px -12px 0;z-index:-1;pointer-events:none;
+  background:
+    radial-gradient(ellipse 12px 7px at 14% 17%,#fff 4%,#80defe 22%,#2567fb99 45%,transparent),
+    radial-gradient(ellipse 12px 7px at 86% 17%,#fff 4%,#b5edff 22%,#5d69ff99 45%,transparent),
+    conic-gradient(from 141deg at 14% 17%,transparent,#107cff88 22deg,transparent 40deg),
+    conic-gradient(from 179deg at 86% 17%,transparent,#8454ff8c 18deg,transparent 39deg),
+    linear-gradient(90deg,transparent 2%,#106cff33 4%,#21c6ff 5%,#045cff45 6%,transparent 9%,transparent 91%,#a526ff52 94%,#ed37ff 95%,#b310f33f 96%,transparent 98%) center bottom / 100% 76% no-repeat,
+    radial-gradient(ellipse 53% 69% at 50% -46%,transparent 92%,#3946b9 94%,transparent 97%),
+    radial-gradient(ellipse 63% 72% at 50% -55%,transparent 88%,#2b2981 91%,transparent 93%),
+    radial-gradient(ellipse at 50% 0%,#1e1658,transparent 73%);
+  mask-image:linear-gradient(transparent,#000 12%,#000 57%,transparent);
+}
 .crown{display:grid;place-items:center;color:#ffd582;line-height:1;filter:drop-shadow(0 0 7px #ff862f)}
 .hero h1{margin:1px 0;font-size:clamp(19px,5.2vw,25px);font-weight:850;line-height:1.12;text-shadow:0 0 14px #9290ff}
 .eyebrow{display:flex;align-items:center;justify-content:center;gap:8px;color:#7bddff;font-size:9px;font-weight:800;letter-spacing:.38em;margin-top:4px}
@@ -75,6 +97,7 @@
 .roomDetails>strong{font-size:14px}
 .roomDetails>span{font-size:10px;color:var(--muted)}
 .capacity{display:inline-flex;align-items:center;gap:4px}
+.stageName{border-left:1px solid #9f8edb80;padding-left:6px;margin-left:2px;color:#99e9ff;font-weight:650;line-height:1.2;overflow-wrap:anywhere}
 .waitTag,.fullTag{white-space:nowrap;font-size:10px;font-weight:750;border:1px solid #128f82;border-radius:20px;color:#8effe7;background:#144642;padding:3px 6px}
 .fullTag{border-color:#ab5295;color:#ffc2eb;background:#471a43}
 .chevron{font-size:23px;line-height:1;margin-right:2px}

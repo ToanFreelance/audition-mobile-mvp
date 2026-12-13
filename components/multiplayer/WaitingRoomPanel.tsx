@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { getStagePickerThumbnail } from "./stage-picker-thumbnails";
+import { getRoomStagePresentation, getStagePickerThumbnail, LEGACY_STAGES } from "./stage-picker-thumbnails";
 import { createWebAudioContext, WebAudioTransport } from "../../game/web-audio-transport";
 import { RoomMetadataTransportError, isRetryableRoomMetadataError } from "../../multiplayer/room-metadata-retry";
 import {
@@ -294,13 +294,6 @@ const STAGES = [
   { id: "neon-stage-v1", name: "Neon Stage", detail: "Sân khấu ánh sáng neon", icon: "◇" },
   { id: "basketball-court-v1", name: "Basketball Court", detail: "Sân bóng rổ graffiti", icon: "🏀" },
   { id: "classroom-v1", name: "Haunted Classroom", detail: "Lớp học ma · Cửa sổ đêm", icon: "👻" },
-] as const;
-
-const LEGACY_STAGES = [
-  { id: "studio-81", name: "Studio 81", detail: "Classic neon club", icon: "◫" },
-  { id: "neon-club", name: "Neon Club", detail: "Blue & magenta arena", icon: "◇" },
-  { id: "purple-hall", name: "Purple Hall", detail: "Deep violet showcase", icon: "✦" },
-  { id: "city-night", name: "City Night", detail: "Skyline dance floor", icon: "▤" },
 ] as const;
 
 function initials(name: string) {
@@ -1128,7 +1121,7 @@ export default function WaitingRoomPanel({
   const stagePageCount = Math.max(1, Math.ceil(orderedParticipants.length / 2));
   const safeStagePage = Math.min(stagePage, stagePageCount - 1);
   const currentSong = SONGS.find(song => song.id === room.selectedSongId) ?? SONGS[0];
-  const currentStage = [...STAGES, ...LEGACY_STAGES].find(stage => stage.id === room.selectedStageId);
+  const currentStage = getRoomStagePresentation(room.selectedStageId);
   const stageName = currentStage?.name ?? "Chưa xác định";
   const filteredSongs = SONGS.filter(song =>
     !songSearch.trim()
@@ -2504,7 +2497,7 @@ export default function WaitingRoomPanel({
         <WaitingRoomCardImage
           key={room.selectedStageId}
           testId="hud-stage-thumbnail"
-          src={getStagePickerThumbnail(room.selectedStageId) ?? null}
+          src={currentStage?.thumbnail ?? null}
           initials={currentStage ? initials(currentStage.name) : "–"}
         />
       </span>
