@@ -1698,3 +1698,58 @@ button.goldenCard:disabled{opacity:.65}
   .phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .slot .slotAvatar{width:29px;height:29px}
   .goldenEntry .goldenCard{min-height:47px}
 }
+
+/* W5E: approved decorative alpha skins only, scoped to the Golden entry dock.
+   Keep the base border's width, layout, hit areas and button states intact. */
+.phone.goldenEntry[data-visual-preset="sketch"] .goldenDock {
+  isolation:isolate;
+  border-color:transparent;
+  box-shadow:none;
+  background:transparent;
+}
+.phone.goldenEntry[data-visual-preset="sketch"] .goldenDock::before { content:none; }
+.goldenDockMaterial,.goldenDockFrame {
+  position:absolute;
+  inset:-1px;
+  width:calc(100% + 2px);
+  height:calc(100% + 2px);
+  display:block;
+  pointer-events:none;
+  z-index:-1;
+}
+.goldenDockFrame {
+  background:url("/room-ui/waiting-skins/generated-dock.webp") center / 100% 100% no-repeat;
+  --dock-local-mask:radial-gradient(ellipse 36px 42px at calc(100% - 5px) calc(100% - 6px),
+    rgb(0 0 0 / .23) 0%,rgb(0 0 0 / .29) 42%,rgb(0 0 0 / .69) 73%,#000 100%);
+  -webkit-mask-image:var(--dock-local-mask);
+  mask-image:var(--dock-local-mask);
+}
+.phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .startButton:enabled {
+  position:relative;
+  isolation:isolate;
+  border-color:transparent;
+  background:transparent!important;
+  box-shadow:none!important;
+}
+.phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .startButton:enabled::before,
+.phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .startButton:enabled::after {
+  content:"";
+  position:absolute;
+  left:0;
+  right:0;
+  top:50%;
+  height:clamp(40px,10.73vw,46.2px);
+  transform:translateY(-50%);
+  pointer-events:none;
+}
+/* Interior fallback stays inside the approved alpha face, not in its corners.
+   The ordinary skin paints above; it is safe to lose either request. */
+.phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .startButton:enabled::before {
+  z-index:-2;
+  clip-path:polygon(9% 12%,91% 12%,97% 32%,97% 68%,91% 88%,9% 88%,3% 68%,3% 32%);
+  background:linear-gradient(180deg,var(--wr-start-top),var(--wr-start-mid) 49%,var(--wr-start-bottom));
+}
+.phone.goldenEntry[data-visual-preset="sketch"] .goldenDock .startButton:enabled::after {
+  z-index:-1;
+  background:url("/room-ui/waiting-skins/generated-start.webp") center / 100% 100% no-repeat;
+}

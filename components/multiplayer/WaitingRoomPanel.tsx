@@ -76,6 +76,7 @@ import WaitingRoomStage3D, {
 } from "./WaitingRoomStage3D";
 import WaitingRoomGoldenTraceSvg, { type WaitingRoomGoldenTraceMode } from "./WaitingRoomGoldenTraceSvg";
 import styles from "./WaitingRoomPanel.module.css";
+import GoldenWaitingDockSkin from "./GoldenWaitingDockSkin";
 
 type PanelKind = "song" | "stage" | "player" | null;
 type SyncClientRole = "host" | "guest";
@@ -2985,6 +2986,7 @@ export default function WaitingRoomPanel({
 
         {goldenEntry ? (
           <div className={styles.goldenDock} data-testid="waiting-room-golden-dock">
+            {visualPreset === "sketch" && <GoldenWaitingDockSkin />}
             {slotDock}{dockCards}{footerControls}
           </div>
         ) : footerControls}
