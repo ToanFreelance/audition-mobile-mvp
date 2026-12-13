@@ -26,6 +26,7 @@ import type { MatchLoadedAck } from "../../../../multiplayer/match-start-protoco
 import { isCanonicalRoomSnapshot } from "../../../../multiplayer/room-sync";
 import type { HumanGuestParticipant, MatchManifest, RoomSlotIndex, RoomState } from "../../../../multiplayer/types";
 import { getCharacterCatalogEntry, isCharacterAssetId } from "../../../../components/character/character-catalog";
+import { getStagePickerThumbnail } from "../../../../components/multiplayer/stage-picker-thumbnails";
 import { parseM3LobbyAppearance } from "../../../../components/character/m3-lobby-appearance";
 import { assertM3Stage3dServerStartGate } from "../../../../components/character/m3-stage3d-qa-gate";
 import { WAITING_ROOM_MAX_PLAYERS, type HumanHostParticipant } from "../../../../multiplayer/types";
@@ -165,16 +166,20 @@ const WRITE_RPC = new Set(["bootstrap_lobby_room", "compare_and_swap_lobby_room"
 
 class RoomStorageUnavailable extends Error {}
 
-async function callRoomRpc<T>(functionName: string, body: Record<string, unknown>): Promise<T[]> {
+async function callRoomRpc<T>(functionName: string, body: Record<string, unknown>, options?: { signal: AbortSignal; projection?: "listed-stage" }): Promise<T[]> {
   if (!READ_RPC.has(functionName) && !WRITE_RPC.has(functionName)) throw new Error("Unexpected room RPC.");
   const config = getSupabaseServerConfig(READ_RPC.has(functionName));
   if (!config) throw new RoomStorageUnavailable("Supabase room storage configuration is unavailable.");
 
+  // Fixed PostgREST selection for the existing public known-ID read only.
+  // No table access, dynamic column names, participant data or full snapshot.
+  const select = options?.projection === "listed-stage" && functionName === "get_lobby_room"
+    ? "?select=room_id,id:snapshot->>roomId,status:snapshot->>status,stage:snapshot->>selectedStageId" : "";
   let response: Response;
   try {
-    response = await fetch(`${config.url}/rest/v1/rpc/${functionName}`, {
+    response = await fetch(`${config.url}/rest/v1/rpc/${functionName}${select}`, {
       method: "POST", cache: "no-store", headers: storageHeaders(config.key),
-      body: JSON.stringify(body),
+      body: JSON.stringify(body), signal: options?.signal,
     });
   } catch {
     // SQL may already have committed; this is not a domain rejection.
@@ -415,7 +420,7 @@ function mutateRoom(row: StoredRoomRow, body: Exclude<RoomMutationBody, { action
 
 // Room Browser exposes ONLY summaries of newly created MVP rooms. Never send
 // arbitrary historical QA snapshots, roster identities, or service credentials.
-async function listEntryRooms() {
+async function listEntryRooms(signal?: AbortSignal) {
   // The publishable key must NEVER get table-level read access. This
   // narrowly scoped SECURITY DEFINER RPC returns public room summaries only.
   const rows = await callRoomRpc<{
@@ -425,7 +430,7 @@ async function listEntryRooms() {
     player_count: number;
     max_players: number;
     open_slots: number;
-  }>("list_mvp_lobby_rooms", {});
+  }>("list_mvp_lobby_rooms", {}, signal ? { signal } : undefined);
   return rows.map(row => ({
     roomId: row.room_id,
     roomName: row.room_name,
@@ -434,6 +439,39 @@ async function listEntryRooms() {
     maxPlayers: row.max_players,
     openSlots: row.open_slots,
   }));
+}
+
+// Independent from the six-field directory response: a slow or unavailable
+// thumbnail must not delay listing, joining, or creating a room.
+async function listVisibleRoomStages(rawIds: string | null) {
+  const ids = rawIds?.split(",") ?? [];
+  if (!ids.length || ids.length > 8 || ids.some(id => !/^mvp-[a-zA-Z0-9_-]{1,60}$/.test(id))) {
+    return jsonError("Invalid room preview selection.", 400);
+  }
+  try {
+    // One deadline for the membership check AND all batches, never for normal room actions.
+    const signal = AbortSignal.timeout(3500);
+    const listed = new Set((await listEntryRooms(signal)).map(room => room.roomId));
+    const visible = [...new Set(ids)].filter(id => listed.has(id));
+    const stages = [];
+    for (let i = 0; i < visible.length; i += 3) {
+      if (signal.aborted) break;
+      stages.push(...await Promise.all(visible.slice(i, i + 3).map(async roomId => {
+        try {
+          const [row] = await callRoomRpc<{room_id: string; id: string; status: string; stage?: string}>(
+            "get_lobby_room", { p_room_id: roomId }, { signal, projection: "listed-stage" },
+          );
+          if (row?.room_id === roomId && row.id === roomId && row.status === "waiting" && getStagePickerThumbnail(row.stage)) {
+            return { roomId, selectedStageId: row.stage };
+          }
+        } catch { /* Best-effort decoration, not a room-read or admission decision. */ }
+        return { roomId, selectedStageId: null };
+      })));
+    }
+    return NextResponse.json({ ok: true, stages }, { headers: { "Cache-Control": "no-store, max-age=0" } });
+  } catch {
+    return jsonError("Room previews unavailable.", 503);
+  }
 }
 
 // Atomic bootstrap_lobby_room inserts only if absent, returning the saved row.
@@ -501,6 +539,9 @@ function parseBody(value: unknown): RoomMutationBody | null {
 }
 
 export async function GET(request: NextRequest) {
+  if (request.nextUrl.searchParams.get("browse") === "stages") {
+    return listVisibleRoomStages(request.nextUrl.searchParams.get("ids"));
+  }
   if (request.nextUrl.searchParams.get("browse") === "1") {
     if (!getSupabaseServerConfig(true)) return jsonError("Room storage configuration is unavailable.", 503);
     try {

@@ -1640,6 +1640,8 @@ button.goldenCard:disabled{opacity:.65}
 .goldenArt{display:grid;place-items:center;flex:none;width:34px;height:34px;border:1px solid var(--wr-edge-violet);border-radius:8px;
   color:var(--wr-text);font-size:18px;font-weight:850;background:linear-gradient(140deg,var(--wr-selected-fill),var(--wr-card-bg));
   box-shadow:inset 0 0 6px var(--wr-selected-glow)}
+.stageArt{width:clamp(38px,10.5vw,46px);overflow:hidden;font-size:12px;letter-spacing:.04em}
+.stageArt img{width:100%;height:100%;min-width:0;min-height:0;object-fit:cover}
 .goldenCardText{display:grid;flex:1;min-width:0;gap:2px}
 .goldenCardText :is(b,small){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .goldenCardText b{font-size:13px}

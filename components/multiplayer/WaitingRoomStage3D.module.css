@@ -2479,3 +2479,52 @@
   background:transparent!important; /* supersedes the legacy sketch gradient */
   box-shadow:none;
 }
+
+/* The integrated room already has a continuous V3 backdrop. A local asset
+   wait must not paint an opaque rectangle across it or cover the HUD. */
+.stage[data-danceup-decor-scope="room"] .stageLoading{
+  background:none;
+  transition:none;
+  pointer-events:none;
+}
+.stage[data-danceup-decor-scope="room"][data-stage-ready="0"] :is(.canvas,.actorIdentities){
+  visibility:hidden;
+}
+.roomSceneStatus{
+  display:flex;
+  align-items:center;
+  gap:10px;
+  margin-top:12%;
+  padding:11px 18px;
+  border:1px solid #a9dbff;
+  border-radius:24px;
+  color:#fff;
+  font-size:13px;
+  font-weight:750;
+  line-height:1.35;
+  background:linear-gradient(115deg,#191547ed,#271446ed);
+  box-shadow:inset 0 1px 5px #9b71ff59,0 0 16px #496bf585,0 4px 18px #09072587;
+}
+.roomSceneStatus span{display:flex;align-items:center;gap:3px}
+.roomSceneStatus i{
+  width:4px;height:10px;border-radius:4px;background:#76e8ff;
+  animation:p56StageLoadingPulse .8s ease-in-out infinite alternate;
+}
+.roomSceneStatus i:nth-child(2){height:17px;background:#e599ff;animation-delay:.18s}
+.roomSceneStatus i:nth-child(3){height:12px;background:#ff82c4;animation-delay:.36s}
+.roomSceneStatus[role="alert"]{flex-direction:column;border-radius:16px;padding:14px 20px}
+.roomSceneStatus button:disabled{opacity:.55;cursor:default}
+.roomSceneStatus button{
+  pointer-events:auto;
+  min-height:44px;
+  padding:0 18px;
+  border:1px solid #e8cbff;
+  border-radius:12px;
+  background:linear-gradient(160deg,#7f3fba,#552788);
+  color:inherit;
+  font:inherit;
+  cursor:pointer;
+}
+@media(prefers-reduced-motion:reduce){
+  .roomSceneStatus i{animation:none}
+}

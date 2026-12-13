@@ -7,7 +7,7 @@ const copy = {
 
 export default function EntryLoadingScreen({phase}: {phase: keyof typeof copy}) {
   const [title, detail] = copy[phase];
-  // Neutral styling until distribution rights for the Yuna artwork are verified.
+  // Approved Yuna artwork is decorative; status comes from the active verification phase.
   // These operations do not expose measurable progress.
   return (
     <main className={styles.screen} data-testid={phase === "room" ? "entry-room-cover" : undefined}>

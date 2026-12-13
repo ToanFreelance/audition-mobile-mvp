@@ -8,6 +8,28 @@
 .shell button:disabled{cursor:default}
 .shell :is(button,input,a,[tabindex]):focus-visible{outline:2px solid #6beaff;outline-offset:3px}
 .app{position:relative;isolation:isolate;display:flex;flex-direction:column;width:min(100%,470px);height:100dvh;border-inline:1px solid #493e9c;overflow:hidden;background:radial-gradient(ellipse at 50% 5%,#1d1760 0%,transparent 38%),linear-gradient(170deg,#080c30,#0a0e2e 64%,#130d3d);box-shadow:0 0 48px #281d8070}
+/* The header's paired beams continue behind the whole list. The static
+   floor is clipped to the shell, not the scrolling cards. No blur pass. */
+.app::before,.app::after{content:"";position:absolute;pointer-events:none;z-index:-1}
+.app::before{
+  inset:calc(64px + env(safe-area-inset-top)) 0 0;
+  background:
+    radial-gradient(ellipse 68% 32% at 50% 72%,#8136ee50,transparent),
+    radial-gradient(ellipse 48% 58% at 2% 45%,#137eff47,transparent),
+    radial-gradient(ellipse 46% 56% at 98% 52%,#ca2afa38,transparent),
+    conic-gradient(from 133deg at 10% 1%,transparent,#208aff36 26deg,#388bff09 32deg,transparent 46deg),
+    conic-gradient(from 177deg at 91% 1%,transparent,#eb38ff2e 19deg,#ce32e409 28deg,transparent 41deg);
+  mask-image:linear-gradient(transparent,#000 17%,#000 77%,transparent);
+}
+.app::after{
+  inset:65% 0 0;
+  background:
+    linear-gradient(transparent,#3574fc38 1%,transparent 3%),
+    radial-gradient(ellipse 62% 24% at 50% 0%,#ce70ff42,transparent),
+    repeating-linear-gradient(180deg,#9196ff27 0 1px,transparent 1px 26px),
+    repeating-conic-gradient(from 0deg at 50% -24%,#9285ff33 0deg .42deg,transparent .42deg 12deg);
+  mask-image:linear-gradient(transparent,#000 8%,#000 36%,transparent 90%);
+}
 .content{display:flex;flex:1;min-height:0;flex-direction:column;padding:calc(8px + env(safe-area-inset-top)) 12px 8px;overflow:auto}
 .playerBar{display:flex;align-items:center;justify-content:space-between;gap:6px;min-height:54px;flex:none}
 .player{display:grid;justify-items:center;min-width:0;max-width:90px;gap:2px}
@@ -42,12 +64,12 @@
 .refresh{display:flex;align-items:center;gap:4px;background:transparent;border:0;color:#bfd1fb}
 .roomScroll{flex:1;min-height:56px;overflow:auto;overscroll-behavior:contain;padding:3px 3px 6px;scrollbar-width:thin;scrollbar-color:#694ab2 transparent}
 .roomList{display:flex;flex-direction:column;gap:8px}
-.room{border:1px solid #a36bec;border-radius:14px;background:linear-gradient(110deg,#191445,#0e1b45 65%,#19103a);box-shadow:inset 0 0 9px #925bda60,0 0 6px #9448e459}
+.room{border:1px solid #a36bec;border-radius:14px;background:linear-gradient(115deg,#32256797,#141b46c4 54%,#241343aa);box-shadow:inset 0 1px 0 #c6c1ff3b,inset 0 0 10px #925bda49,0 2px 6px #120c4161}
 .roomAction{width:100%;min-height:67px;padding:5px;display:flex;align-items:center;gap:8px;border:0;border-radius:inherit;background:transparent;text-align:left;overflow:hidden}
 .roomAction:disabled{opacity:.84}
 .cover{width:clamp(65px,26vw,116px);height:52px;flex:none;border:1px solid #d288ff;border-radius:10px;overflow:hidden;background:#2e1a59}
-.coverScene{display:block;width:100%;height:100%}
-.coverLights{filter:drop-shadow(0 0 2px currentColor)}
+.coverScene{display:block;width:100%;height:100%;object-fit:cover}
+.coverPlaceholder{display:grid;place-items:center;width:100%;height:100%;background:linear-gradient(125deg,#292e6e,#33205b);color:#d0c9ff}
 .roomDetails{min-width:0;flex:1;display:grid;gap:3px}
 .roomDetails>strong,.roomDetails>span:not(.capacity){display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
 .roomDetails>strong{font-size:14px}
@@ -56,7 +78,7 @@
 .waitTag,.fullTag{white-space:nowrap;font-size:10px;font-weight:750;border:1px solid #128f82;border-radius:20px;color:#8effe7;background:#144642;padding:3px 6px}
 .fullTag{border-color:#ab5295;color:#ffc2eb;background:#471a43}
 .chevron{font-size:23px;line-height:1;margin-right:2px}
-.empty,.error{border:1px solid #514a9a;border-radius:11px;padding:11px;margin:6px 0;color:var(--muted);background:#171841;font-size:13px}
+.empty,.error{border:1px solid #514a9a;border-radius:11px;padding:11px;margin:6px 0;color:var(--muted);background:#101637b8;font-size:13px}
 .error{border-color:#fd8caf;color:#ffe0eb;background:#4c2140}
 .createCard{flex:none;width:100%;min-height:46px;display:flex;align-items:center;justify-content:center;gap:7px;margin-top:5px;border:1px solid #ffd0fb;border-radius:24px;color:white;font-size:16px;font-weight:850;background:linear-gradient(#d333ed,#7b16e9 49%,#bb10c8);box-shadow:inset 0 0 10px #ffc5fb,0 0 12px #f435f8ad;text-shadow:0 1px 4px #401079}
 .createCard:disabled{opacity:.65}

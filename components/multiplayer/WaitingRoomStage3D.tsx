@@ -60,6 +60,7 @@ type Props = {
   stageId: string;
   visualPreset?: WaitingRoomVisualPreset;
   roomArtworkReady?: boolean;
+  canReloadRoom?: boolean;
   viewMode: WaitingRoomStageView;
   pageIndex: number;
   selectedParticipantId: string | null;
@@ -775,6 +776,7 @@ export default function WaitingRoomStage3D({
   stageId,
   visualPreset = "default",
   roomArtworkReady,
+  canReloadRoom = false,
   viewMode,
   pageIndex,
   selectedParticipantId,
@@ -820,6 +822,13 @@ export default function WaitingRoomStage3D({
   const stagePresentationReady = loadState !== "loading"
     && renderedActorCount >= participants.length
     && !(hasM3Participant && loadState === "fallback");
+
+  // A missing look cannot finish loading; the renderer intentionally never
+  // substitutes a different actor. Don't advertise an endless pending state.
+  const sceneUnavailable = hasM3Participant && (loadState === "fallback" ||
+    participants.some(participant =>
+      getCharacterCatalogEntry(participantCharacterAssetId(participant))?.m3RigFamily
+      && !m3ParticipantLook(participant)));
 
   selectCallbackRef.current = onSelectParticipant;
   calibrationModeRef.current = calibrationMode;
@@ -2615,11 +2624,29 @@ export default function WaitingRoomStage3D({
         className={`${styles.stageLoading} ${stagePresentationReady ? styles.stageLoadingReady : ""}`}
         data-testid="waiting-room-stage-loading"
       >
-        <div className={styles.stageLoadingMark}>
-          <strong>AUDITION</strong>
-          <span><i /><i /><i /></span>
-          <small>ĐANG TẢI PHÒNG CHỜ</small>
-        </div>
+        {useExternalArtwork ? !stagePresentationReady && (
+          <div className={styles.roomSceneStatus} role={sceneUnavailable ? "alert" : "status"}>
+            {sceneUnavailable ? (
+              <>
+                <strong>Chưa thể tải nhân vật</strong>
+                <button type="button" disabled={!canReloadRoom} onClick={() => window.location.reload()}>
+                  Tải lại phòng
+                </button>
+              </>
+            ) : (
+              <>
+                <span aria-hidden="true"><i /><i /><i /></span>
+                Đang tải nhân vật…
+              </>
+            )}
+          </div>
+        ) : (
+          <div className={styles.stageLoadingMark}>
+            <strong>AUDITION</strong>
+            <span><i /><i /><i /></span>
+            <small>ĐANG TẢI PHÒNG CHỜ</small>
+          </div>
+        )}
       </div>
       <div className={styles.badge}>{loadState === "ready" ? "3D READY" : loadState === "fallback" ? "3D FALLBACK" : "LOADING 3D"}</div>
       <div className={styles.actorIdentities} data-testid="p56-participant-deck">

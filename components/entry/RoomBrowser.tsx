@@ -4,6 +4,7 @@ import type { RoomState } from "../../multiplayer/types";
 import { getCharacterCatalogEntry } from "../character/character-catalog";
 import { resolveGuestEntryIdentity, isEntryRoomId, type EntryIdentity } from "./entry-session";
 import { parseM3LobbyAppearance } from "../character/m3-lobby-appearance";
+import { getStagePickerThumbnail } from "../multiplayer/stage-picker-thumbnails";
 import styles from "./RoomBrowser.module.css";
 import RoomProfileAvatar from "./RoomProfileAvatar";
 import EntryLoadingScreen from "./EntryLoadingScreen";
@@ -13,7 +14,7 @@ type RoomResponse = { ok: boolean; error?: string; conflict?: boolean; snapshot?
 type Section = "rooms" | "friends" | "shop" | "bag";
 type Filter = "all" | "solo" | "team" | "playing";
 type IconName = "home" | "shop" | "bag" | "friends" | "plus" | "person" | "refresh" | "enter" | "sparkle" | "music" | "settings";
-type DisplayRoom = { id: string; title: string; players: number; capacity: number; full: boolean; mode: "solo" | "team"; art: number };
+type DisplayRoom = { id: string; title: string; players: number; capacity: number; full: boolean; mode: "solo" | "team" };
 const API = "/api/multiplayer/room";
 const CREATE_MODES = [
   { id: "solo-easy-battle", label: "Pop tự do", note: "Solo Easy · Chơi được", available: true },
@@ -44,40 +45,70 @@ function Icon({ name, size = 20 }: { name: IconName; size?: number }) {
   };
   return <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">{art[name]}</svg>;
 }
-const COVER_PALETTES = [
-  ["#0e1249","#6466ff","#d356fc"], ["#171140","#c057fc","#2ee1fd"],
-  ["#160a34","#ff6ab3","#ffb34a"], ["#0b123b","#8e72fb","#49a8f5"],
-  ["#160d45","#9251fa","#ff72b3"], ["#061738","#21a4e9","#5af3d0"],
-] as const;
-const COVER_SCENES = [
-  "M9 38V9h9v29m3-3V19h8v19m52 0V19h8v16m3 3V9h9v29M35 32V18l20-8 20 8v14",
-  "M7 34l20-24 17 27M17 35l12-14 10 16M103 34 83 10 66 37m27-2L81 21 71 37M43 14l12 12 12-12",
-  "M9 39V16h15v23m62 0V16h15v23M26 21h58M42 19V8h26v11M49 13h12m-7 6v9",
-  "M8 38V16l19-10 19 10v20m-29 0V20h9v16m6 0V20h9v16m7-2V15h51v21m-43-3V20h10v13m6 0V20h12v13m5 0V20h10v13",
-  "M10 36V12h13v24m64 0V12h13v24M29 29h12V9h28v20h12M45 18h20m-20 5h20m-20 5h20",
-  "M5 30h100M12 30V18l17-10 17 10v12m18 0V18l17-10 17 10v12M20 24h17m36 0h17m-43 3V13h16v14",
-];
-function roomCoverVariant(roomId: string) {
-  // Pure decoration, stable for the room even if list ordering changes.
-  let seed = 0;
-  for (const symbol of roomId) seed = (Math.imul(seed, 31) + symbol.charCodeAt(0)) >>> 0;
-  return seed % COVER_PALETTES.length;
-}
-function RoomCover({ variant }: { variant: number }) {
-  const [base, light, accent] = COVER_PALETTES[variant];
+function RoomCover({ src }: { src?: string }) {
+  const [failed, setFailed] = useState(false);
+  if (!src || failed) return <span className={styles.coverPlaceholder} aria-hidden="true"><Icon name="music" size={21} /></span>;
   return (
-    <svg aria-hidden="true" focusable="false" viewBox="0 0 110 54" preserveAspectRatio="xMidYMid slice" className={styles.coverScene}>
-      <path fill={base} d="M0 0h110v54H0z" />
-      <path fill={light} opacity=".17" d="M0 0h13l38 39H28ZM110 0H97L59 39h23ZM55 3l13 36H42Z" />
-      <path fill={accent} opacity=".19" d="M0 41l55-7 55 7v13H0Z" />
-      <path d={COVER_SCENES[variant]} fill="none" className={styles.coverLights} style={{color:light}}
-        stroke="currentColor" strokeWidth="2" strokeLinejoin="round" />
-      <path d="M0 51h110M0 44l55-8 55 8M22 53l33-17 33 17M0 50l55-14 55 14" fill="none" stroke={accent} strokeWidth=".8" opacity=".8" />
-      <path fill={accent} d="M32 39h46l8 3H24Z" opacity=".85" />
-      <path fill={light} d="M42 37h26l5 2H37Z" />
-    </svg>
+    // eslint-disable-next-line @next/next/no-img-element -- reuse the four W12 optimized, same-origin WebPs
+    <img alt="" width="384" height="160" decoding="async" className={styles.coverScene}
+      src={src} onError={() => setFailed(true)} />
   );
 }
+
+// Keep previews separate from the list contract. Only the current visible
+// cards are queried; a projection failure never disables a room action.
+function useVisibleStageImages(rooms: RoomSummary[], displayed: DisplayRoom[], enabled: boolean) {
+  const scroller = useRef<HTMLDivElement>(null);
+  const [projection, setProjection] = useState<{
+    source: RoomSummary[]; images: Map<string, string | undefined>; checked: Set<string>;
+  }>();
+  // Keep last confirmed images while refreshing surviving rows. Removed
+  // rooms are evicted immediately; a new null/miss clears the old image.
+  const beginRefresh = useCallback((source: RoomSummary[]) => {
+    setProjection(previous => ({
+      source, checked: new Set<string>(),
+      images: new Map(source.map(room => [room.roomId, previous?.images.get(room.roomId)])),
+    }));
+  }, []);
+
+  useEffect(() => {
+    const list = scroller.current;
+    if (!enabled || !list || !displayed.length || projection?.source !== rooms || typeof IntersectionObserver === "undefined") return;
+    const controller = new AbortController();
+    const observer = new IntersectionObserver(entries => {
+      const ids = entries.flatMap(entry => {
+        const id = (entry.target as HTMLElement).dataset.roomId;
+        return entry.isIntersecting && id && isEntryRoomId(id) && !projection.checked.has(id) ? [id] : [];
+      });
+      if (!ids.length) return;
+      observer.disconnect();
+      const batch = [...new Set(ids)].slice(0, 8);
+      const next = new Map(projection.images);
+      batch.forEach(id => next.set(id, undefined));
+      void (async () => {
+        try {
+          const response = await fetch(API + "?browse=stages&ids=" + batch.join(","), {
+            cache: "no-store", signal: controller.signal,
+          });
+          if (response.ok) {
+            const data = await response.json() as {ok: boolean; stages?: { roomId: string; selectedStageId: string | null }[]};
+            if (data.ok && Array.isArray(data.stages)) {
+              for (const row of data.stages) {
+                if (batch.includes(row.roomId)) next.set(row.roomId, getStagePickerThumbnail(row.selectedStageId));
+              }
+            }
+          }
+        } catch { /* Keep neutral covers until the next canonical refresh. */ }
+        if (!controller.signal.aborted) setProjection(current => current === projection
+          ? { source: rooms, images: next, checked: new Set([...projection.checked, ...batch]) } : current);
+      })();
+    }, { root: list });
+    list.querySelectorAll("[data-room-id]").forEach(card => observer.observe(card));
+    return () => { observer.disconnect(); controller.abort(); };
+  }, [rooms, displayed, enabled, projection]);
+  return { scroller, images: projection?.images, beginRefresh };
+}
+
 async function readResponse(response: Response): Promise<RoomResponse> {
   const data = await response.json() as RoomResponse;
   if (!response.ok || !data.ok || !data.snapshot) throw new Error(data.error ?? `Room request failed (${response.status})`);
@@ -109,7 +140,7 @@ export default function RoomBrowser() {
     const dialog = createDialog.current;
     if (createOpen && dialog && !dialog.open) dialog.showModal();
     if (!createOpen && dialog?.open) dialog.close();
-  }, [createOpen]);
+  }, [createOpen, loading]);
 
   const closeCreate = () => {
     if (loading) return;
@@ -122,22 +153,29 @@ export default function RoomBrowser() {
       id: room.roomId, title: room.roomName,
       players: room.playerCount, capacity: room.maxPlayers,
       full: room.openSlots < 1,
-      mode: isTeamMode(room.modeId) ? "team" : "solo", art: roomCoverVariant(room.roomId),
+      mode: isTeamMode(room.modeId) ? "team" : "solo",
     })).filter(room => filter === "all" || filter === room.mode);
   }, [rooms, filter]);
+  const { scroller, images, beginRefresh } = useVisibleStageImages(rooms, displayRooms,
+    initialized && !!identity && !loading && section === "rooms");
+  const refreshSequence = useRef(0);
   const refresh = useCallback(async () => {
+    const sequence = ++refreshSequence.current;
     setRefreshing(true);
     try {
       const response = await fetch(API + "?browse=1", { cache: "no-store" });
       const data = await response.json() as { ok: boolean; rooms?: RoomSummary[]; error?: string };
       if (!response.ok || !data.ok) throw new Error(data.error ?? "Không tải được phòng.");
-      setRooms(data.rooms ?? []);
+      if (sequence !== refreshSequence.current) return;
+      const nextRooms = data.rooms ?? [];
+      setRooms(nextRooms);
+      beginRefresh(nextRooms);
       // Background list refresh must not dismiss an account or room-action error.
       setBrowseError("");
     } catch (cause) {
-      setBrowseError(cause instanceof Error ? cause.message : "Không tải được danh sách phòng.");
-    } finally { setRefreshing(false); }
-  }, []);
+      if (sequence === refreshSequence.current) setBrowseError(cause instanceof Error ? cause.message : "Không tải được danh sách phòng.");
+    } finally { if (sequence === refreshSequence.current) setRefreshing(false); }
+  }, [beginRefresh]);
   useEffect(() => {
     let cancelled = false;
     const params = new URLSearchParams(window.location.search);
@@ -301,6 +339,9 @@ export default function RoomBrowser() {
   };
 
   if (!initialized) return <EntryLoadingScreen phase="session" />;
+  // A native modal occupies the top layer: switch surfaces for a real
+  // request and restore the controlled draft and dialog on failure.
+  if (loading) return <EntryLoadingScreen phase="room" />;
   if (!identity) return (
     <main className={styles.shell}>
       <section className={styles.onboarding}>
@@ -375,15 +416,15 @@ export default function RoomBrowser() {
               </div>
               {browseError && <p className={styles.error} role="alert">{browseError}</p>}
               {!createOpen && error && <p className={styles.error} role="alert">{error}</p>}
-              <div className={styles.roomScroll} role="region" aria-label="Danh sách phòng cuộn" data-testid="entry-room-scroll" tabIndex={0}>
+              <div ref={scroller} className={styles.roomScroll} role="region" aria-label="Danh sách phòng cuộn" data-testid="entry-room-scroll" tabIndex={0}>
                 <div className={styles.roomList}>
                   {displayRooms.map(room => (
-                    <article key={room.id} className={styles.room}>
+                    <article key={room.id} className={styles.room} data-room-id={room.id}>
                       <button type="button" className={styles.roomAction} data-testid="entry-join-room"
                         disabled={loading || room.full} onClick={() => void join(room.id)}
                         aria-label={`${room.title} · ${room.full ? "Đầy phòng" : "Vào phòng"}`}>
                         <span className={styles.cover}>
-                          <RoomCover variant={room.art} />
+                          <RoomCover key={images?.get(room.id) ?? "neutral"} src={images?.get(room.id)} />
                         </span>
                         <span className={styles.roomDetails}>
                           <strong>{room.title}</strong>

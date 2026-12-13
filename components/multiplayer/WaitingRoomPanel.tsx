@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { getStagePickerThumbnail } from "./stage-picker-thumbnails";
 import { createWebAudioContext, WebAudioTransport } from "../../game/web-audio-transport";
 import { RoomMetadataTransportError, isRetryableRoomMetadataError } from "../../multiplayer/room-metadata-retry";
 import {
@@ -310,14 +311,14 @@ function participantPortraitUrl(participant: RoomParticipant) {
   return getCharacterCatalogEntry(avatarCharacterAssetId(participant.avatar))?.portraitUrl ?? null;
 }
 
-function WaitingRoomAvatarImage({
+function WaitingRoomCardImage({
   src, initials, testId,
 }: { src: string | null; initials: string; testId: string }) {
   const [state, setState] = useState<"loading" | "ready" | "error">("loading");
   return <>
     {state !== "ready" && initials}
     {src && state !== "error" && (
-      // The image is a local render of the exact assembled RoomState appearance.
+      // Keep the fallback until the current local render is available.
       // eslint-disable-next-line @next/next/no-img-element
       <img alt="" aria-hidden="true" data-testid={testId} src={src}
         style={state === "ready" ? undefined : { display: "none" }}
@@ -1127,7 +1128,8 @@ export default function WaitingRoomPanel({
   const stagePageCount = Math.max(1, Math.ceil(orderedParticipants.length / 2));
   const safeStagePage = Math.min(stagePage, stagePageCount - 1);
   const currentSong = SONGS.find(song => song.id === room.selectedSongId) ?? SONGS[0];
-  const currentStage = [...STAGES, ...LEGACY_STAGES].find(stage => stage.id === room.selectedStageId) ?? STAGES[0];
+  const currentStage = [...STAGES, ...LEGACY_STAGES].find(stage => stage.id === room.selectedStageId);
+  const stageName = currentStage?.name ?? "Chưa xác định";
   const filteredSongs = SONGS.filter(song =>
     !songSearch.trim()
     || `${song.title} ${song.artist} ${song.bpm}`.toLowerCase().includes(songSearch.trim().toLowerCase()),
@@ -2468,7 +2470,7 @@ export default function WaitingRoomPanel({
                 </span>
                 <span className={styles.slotAvatar}>
                   {goldenEntry && participant ? (
-                    <WaitingRoomAvatarImage key={portraitUrl ?? portraitKey ?? participant.participantId}
+                    <WaitingRoomCardImage key={portraitUrl ?? portraitKey ?? participant.participantId}
                       testId={`slot-avatar-image-${slot.slotIndex}`} src={portraitUrl}
                       initials={initials(participant.displayName)} />
                   ) : participant && portraitUrl ? (
@@ -2496,6 +2498,19 @@ export default function WaitingRoomPanel({
           })}
         </section>
   );
+  const stageCardContent = (
+    <>
+      <span className={`${styles.goldenArt} ${styles.stageArt}`} aria-hidden="true">
+        <WaitingRoomCardImage
+          key={room.selectedStageId}
+          testId="hud-stage-thumbnail"
+          src={getStagePickerThumbnail(room.selectedStageId) ?? null}
+          initials={currentStage ? initials(currentStage.name) : "–"}
+        />
+      </span>
+      <span className={styles.goldenCardText}><small>Sân khấu</small><b>{stageName}</b></span>
+    </>
+  );
   const dockCards = goldenEntry ? (
     <div className={styles.goldenCards}>
       {hostView ? (
@@ -2514,14 +2529,12 @@ export default function WaitingRoomPanel({
       {hostView ? (
         <button type="button" className={styles.goldenCard} data-testid="change-stage-button"
           aria-haspopup="dialog" disabled={Boolean(frozenMatchManifest || room.status !== "waiting")} onClick={openStagePicker}>
-          <span className={styles.goldenArt} aria-hidden="true">{currentStage.icon}</span>
-          <span className={styles.goldenCardText}><small>Sân khấu</small><b>{currentStage.name}</b></span>
+          {stageCardContent}
           <span aria-hidden="true">›</span>
         </button>
       ) : (
         <div className={styles.goldenCard}>
-          <span className={styles.goldenArt} aria-hidden="true">{currentStage.icon}</span>
-          <span className={styles.goldenCardText}><small>Sân khấu</small><b>{currentStage.name}</b></span>
+          {stageCardContent}
         </div>
       )}
     </div>
@@ -2673,9 +2686,9 @@ export default function WaitingRoomPanel({
                         data-testid={`stage-option-${stage.id}`} aria-pressed={selected}
                         value={stage.id} disabled={stagePending || stageLocked} onClick={selectStage}>
                         <span className={styles.stageThumb} aria-hidden="true">
-                          {/* Tiny local WebP captures, requested only when the dialog opens. */}
+                          {/* Reuse the same small local capture as the HUD and room list. */}
                           {/* eslint-disable-next-line @next/next/no-img-element */}
-                          <img alt="" width="384" height="160" decoding="async" src={`/stage-picker/${stage.id}.webp`}
+                          <img alt="" width="384" height="160" decoding="async" src={getStagePickerThumbnail(stage.id)}
                             onError={event => { event.currentTarget.hidden = true; }} />
                           <span>Ảnh không khả dụng</span>
                         </span>
@@ -2902,7 +2915,7 @@ export default function WaitingRoomPanel({
               <button className={styles.settingsAction} onClick={changeModeQa} type="button">Switch mode QA</button>
             )}
             <div className={styles.settingsMeta}>
-              <span>Stage · {currentStage.name}</span>
+              <span>Stage · {stageName}</span>
               {!initialSync?.entryFlow && (
                 <>
                   <span>Start gate · {startGate.allowed ? "ENABLED" : startGate.reason}</span>
@@ -2946,6 +2959,8 @@ export default function WaitingRoomPanel({
               asynchronous manifest resolution/asset preload begins on Safari. */}
           {hasVerifiedRoomOnce && !startIntentPending && !matchStartSession && <WaitingRoomStage3D
             roomArtworkReady={showRoomArtwork ? roomArtworkReady : undefined}
+            canReloadRoom={room.status === "waiting" && !room.matchStart && !frozenMatchManifest
+              && !leftRoom && !leaveIntentPending && !manualHostTransferPending && !readyIntentPending && !stagePending}
             calibrationMode={calibrationMode}
             blueprintMode={blueprintMode}
             calibrationResetToken={calibrationResetToken}
