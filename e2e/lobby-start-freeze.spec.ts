@@ -5,7 +5,8 @@ import {
   matchManifestMatchesRoom,
   type LobbyMatchFreezeInput,
 } from "../multiplayer/lobby-match-freeze";
-import { addParticipant, setGuestReady } from "../multiplayer/room-state";
+import { beginCanonicalLobbyPreload } from "../multiplayer/lobby-start-handoff";
+import { addParticipant, canStartRoom, setGuestReady } from "../multiplayer/room-state";
 import { selectLobbyMusicConfig } from "../multiplayer/lobby-song-config";
 import type { MusicConfig } from "../game/music-config";
 import {
@@ -42,6 +43,44 @@ test("lobby Start gate refuses a non-ready guest", () => {
 
   expect(() => freezeLobbyMatch(room, room.hostParticipantId, freezeInput()))
     .toThrow("Room cannot start: participants-not-ready");
+});
+
+test("DM-17: stale Ready cannot start with an explicitly disconnected occupied human Guest", () => {
+  const room = addParticipant(
+    createP53SyncedWaitingRoomBase("freeze-disconnected-ready"),
+    { ...createP53QaGuestParticipant(), readyState: "ready", connectionState: "disconnected" },
+  );
+  const snapshotBefore = JSON.stringify(room);
+
+  expect(canStartRoom(room)).toEqual({ allowed: false, reason: "participant-disconnected" });
+  expect(() => freezeLobbyMatch(room, room.hostParticipantId, freezeInput()))
+    .toThrow("Room cannot start: participant-disconnected");
+  expect(JSON.stringify(room)).toBe(snapshotBefore);
+  expect(room.participants.find(item => item.participantId === "p51-guest")?.readyState).toBe("ready");
+  expect(room.slots[1]).toEqual({ slotIndex: 1, state: "occupied", participantId: "p51-guest" });
+});
+
+test("DM-17: canonical preloading refuses disconnected Ready even when presented a matching draft", () => {
+  const connected = addParticipant(
+    createP53SyncedWaitingRoomBase("preload-disconnected-ready"),
+    { ...createP53QaGuestParticipant(), readyState: "ready" },
+  );
+  const draft = freezeLobbyMatch(connected, connected.hostParticipantId, freezeInput());
+  const disconnected = {
+    ...connected,
+    participants: connected.participants.map(item => item.kind === "human" && item.role === "guest"
+      ? { ...item, connectionState: "disconnected" as const }
+      : item),
+  };
+  const seed = () => { throw new Error("Do not allocate a seed for a refused start"); };
+
+  expect(() => beginCanonicalLobbyPreload(disconnected, disconnected.hostParticipantId, draft, 1, seed))
+    .toThrow("Room cannot start preloading: participant-disconnected");
+  expect(disconnected.matchStart).toBeNull();
+  expect(disconnected.status).toBe("waiting");
+  expect(disconnected.revision).toBe(connected.revision);
+  expect(beginCanonicalLobbyPreload(connected, connected.hostParticipantId, draft, 1, () => 42).status)
+    .toBe("preloading");
 });
 
 test("only host can freeze an eligible room into an immutable MatchManifest", () => {

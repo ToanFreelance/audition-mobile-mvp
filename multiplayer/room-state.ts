@@ -87,9 +87,17 @@ export function canStartRoom(room: RoomState): { allowed: boolean; reason: strin
     return participant.role === "guest" && participant.readyState === "ready";
   });
 
-  return allReady
-    ? { allowed: true, reason: null }
-    : { allowed: false, reason: "participants-not-ready" };
+  if (!allReady) return { allowed: false, reason: "participants-not-ready" };
+
+  // An explicit canonical disconnect blocks START without resetting Ready or
+  // removing the Guest. Presence and timing are not inferred by this guard.
+  if (nonHost.some(participant =>
+    participant.kind === "human" && participant.role === "guest" && participant.connectionState === "disconnected"
+  )) {
+    return { allowed: false, reason: "participant-disconnected" };
+  }
+
+  return { allowed: true, reason: null };
 }
 
 export function addParticipant(room: RoomState, participant: HumanGuestParticipant | BotParticipant): RoomState {
