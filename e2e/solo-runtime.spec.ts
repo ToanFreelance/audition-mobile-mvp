@@ -372,7 +372,7 @@ test('two players share identical global turns despite different penalties',()=>
   }
 });
 
-test('Q-G6 solo early incomplete SPACE resolves one MISS, but zone entry with incomplete arrows waits', () => {
+test('Q-G6 solo early incomplete SPACE resolves one MISS, and zone entry with incomplete arrows also misses', () => {
   const f = fixture();
   expect(f.hit()).toBe('perfect');
   const turn = f.runtime.currentTurn;
@@ -390,6 +390,15 @@ test('Q-G6 solo early incomplete SPACE resolves one MISS, but zone entry with in
   expect(boundary.hit()).toBe('perfect');
   const t = boundary.runtime.currentTurn;
   boundary.at(zoneEntryMs(t.targetSpaceMs, boundary.chart.bpm));
+  const score = boundary.runtime.stats.score;
+  expect(boundary.runtime.handleSpace()).toBe('miss');
+  expect(boundary.runtime.stats).toMatchObject({ miss: 1, score });
   expect(boundary.runtime.handleSpace()).toBeNull();
-  expect(boundary.hit()).toBe('perfect');
+
+  const complete = fixture();
+  expect(complete.hit()).toBe('perfect');
+  const valid = complete.runtime.currentTurn;
+  valid.arrowCommand.forEach(token => expect(complete.runtime.handleDirection(token.requiredDirection)).toBe(true));
+  complete.at(zoneEntryMs(valid.targetSpaceMs, complete.chart.bpm) + 1);
+  expect(complete.runtime.handleSpace()).toBe('bad');
 });

@@ -118,7 +118,7 @@ test("Finish label and red treatment wait for actual command visibility", () => 
   expect(/finishCommandVisible\s*\?\s*"finish"\s*:\s*"normal"/.test(source)).toBe(true);
 });
 
-test('Q-G6 multiplayer early incomplete SPACE is exactly one local MISS without shifting peer timing', () => {
+test('Q-G6 multiplayer early incomplete SPACE and zone entry incomplete SPACE are local MISS without shifting peer timing', () => {
   const host = actor('human-host'), peer = actor('bot-1');
   const early = zoneEntryMs(target(0), bpm) - 1;
   expect(host.at(early)).toMatchObject({ activeCommandTurn: 0, commandVisible: true, awaitingSpace: false });
@@ -128,8 +128,11 @@ test('Q-G6 multiplayer early incomplete SPACE is exactly one local MISS without 
   expect(host.events).toMatchObject([{ absoluteTurn: 0, judgement: 'miss', atSongTimeMs: early }]);
   const entry = zoneEntryMs(target(0), bpm);
   expect(peer.at(entry).activeTargetSpaceMs).toBe(target(0));
+  expect(peer.runtime.handleSpace()).toBe('miss');
   expect(peer.runtime.handleSpace()).toBeNull();
-  expect(peer.hit(0)).toBe('perfect');
+  expect(peer.events).toMatchObject([{ absoluteTurn: 0, judgement: 'miss', atSongTimeMs: entry }]);
+  const complete = actor('bot-1');
+  expect(complete.hit(0)).toBe('perfect');
   expect(host.at(target(0)).globalAbsoluteTurn).toBe(peer.at(target(0)).globalAbsoluteTurn);
 });
 
@@ -140,4 +143,23 @@ test('Q-G6 Gameplay never binds the visual gauge to pointer input', () => {
     expect(gauge).toBeDefined();
     expect(gauge).not.toContain('onPointerDown');
   }
+});
+
+test('Q-G13 closing score-zone edge: partial arrow entry yields a single MISS, completed command still scores', () => {
+  const partial = actor('human-host'), complete = actor('bot-1');
+  expect(partial.hit(0)).toBe('perfect');
+  expect(complete.hit(0)).toBe('perfect');
+  const tokens = describeSharedTurn(manifest, 1).command;
+  expect(tokens.length).toBeGreaterThan(1);
+  partial.at(expiry(1));
+  expect(partial.runtime.handleDirection(tokens[0].requiredDirection)).toBe(true);
+  expect(partial.runtime.snapshot()).toMatchObject({ completedDirections: 1, awaitingSpace: false });
+  expect(partial.runtime.handleSpace()).toBe('miss');
+  expect(partial.runtime.handleSpace()).toBeNull();
+  expect(partial.events.filter(event => event.absoluteTurn === 1)).toMatchObject([
+    { absoluteTurn: 1, judgement: 'miss', atSongTimeMs: expiry(1) },
+  ]);
+  expect(complete.hit(1, expiry(1) - 1)).toBe('bad');
+  expect(partial.runtime.stats.score).toBe(1000);
+  expect(complete.runtime.stats.score).toBe(1400);
 });

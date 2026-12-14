@@ -221,12 +221,8 @@ export class MultiplayerGameplayRuntime {
     const active = this.activeSharedTurn();
     const entry = zoneEntryMs(active.targetSpaceMs, this.manifest.gameplay.bpmExact);
     const exit = zoneExitMs(active.targetSpaceMs, this.manifest.gameplay.bpmExact);
-    if (now < entry) {
-      this.resolve("miss", now);
-      return "miss";
-    }
-    if (!this.awaitingSpace) return null;
-    if (now > exit) {
+    // Only the visible playable turn can accept a submission.
+    if (!this.awaitingSpace || now < entry || now > exit) {
       this.resolve("miss", now);
       return "miss";
     }

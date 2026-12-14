@@ -165,12 +165,10 @@ export class RhythmRuntime {
       if (judgement) this.resolve(judgement, now);
       return judgement;
     }
-    // The visible turn owns an early MISS even when the command is incomplete.
-    if (now < zoneEntryMs(this.turn.targetSpaceMs, this.chart.bpm)) {
-      this.resolve('miss', now); return 'miss';
-    }
-    if (!this.awaitingSpace) return null;
-    if (now > zoneExitMs(this.turn.targetSpaceMs, this.chart.bpm)) {
+    // Q-G13: a visible playable turn resolves MISS for an incomplete submission.
+    const entry = zoneEntryMs(this.turn.targetSpaceMs, this.chart.bpm);
+    const exit = zoneExitMs(this.turn.targetSpaceMs, this.chart.bpm);
+    if (!this.awaitingSpace || now < entry || now > exit) {
       this.resolve('miss', now); return 'miss';
     }
     const judgement = this.engine.judgeMove(this.turn.absoluteTurn, this.gaugePercent);
