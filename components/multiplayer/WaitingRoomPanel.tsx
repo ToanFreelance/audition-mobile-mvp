@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { textFieldFocus } from "../textFieldFocus";
 import { getRoomStagePresentation, getStagePickerThumbnail, LEGACY_STAGES } from "./stage-picker-thumbnails";
 import { createWebAudioContext, WebAudioTransport } from "../../game/web-audio-transport";
 import { RoomMetadataTransportError, isRetryableRoomMetadataError } from "../../multiplayer/room-metadata-retry";
@@ -2621,7 +2622,7 @@ export default function WaitingRoomPanel({
                   <button disabled={goldenEntry} type="button">Hot</button>
                   <button disabled={goldenEntry} type="button">Yêu thích</button>
                 </div>
-                <label className={styles.searchBox}>⌕<input aria-label="Tìm nhạc" value={songSearch} onChange={event => setSongSearch(event.target.value)} placeholder="Tìm nhạc, tên bài hát, nghệ sĩ…" /></label>
+                <label className={styles.searchBox} {...textFieldFocus}>⌕<input aria-label="Tìm nhạc" value={songSearch} onChange={event => setSongSearch(event.target.value)} placeholder="Tìm nhạc, tên bài hát, nghệ sĩ…" /></label>
                 {!goldenEntry && <div className={styles.filterRow}>
                   <span>BPM⌄</span><span>Độ khó⌄</span><span>Mới nhất</span><span>↝</span>
                 </div>}

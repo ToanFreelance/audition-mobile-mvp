@@ -202,7 +202,7 @@
   background:linear-gradient(180deg,#071431,#061027);
   box-shadow:inset 0 0 14px rgba(44,92,184,.08);
 }
-.searchBox:focus-within{
+.searchBox:focus-within:not([data-pointer-edit]){
   border-color:#51dfff;
   box-shadow:0 0 12px rgba(58,213,255,.18),inset 0 0 14px rgba(44,92,184,.08);
 }
@@ -1668,6 +1668,7 @@ button.goldenCard:disabled{opacity:.65}
 }
 .goldenEntry .goldenDock .readyButtonActive{background:var(--wr-ready-bg);border-color:var(--wr-ready-fg)}
 .goldenEntry .goldenDock button:focus-visible,.goldenEntry .goldenPicker :is(button,input):focus-visible{outline:2px solid var(--wr-edge-cyan);outline-offset:2px}
+.goldenEntry .goldenPicker .searchBox[data-pointer-edit] input:focus{outline:none}
 .goldenPicker{position:fixed;inset:0;margin:auto;border:0;padding:4px;overflow:visible;background:transparent;color:var(--wr-text);
   width:min(calc(100% - 32px),410px);max-width:none;max-height:calc(100dvh - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom))}
 .goldenPicker::backdrop{background:color-mix(in srgb,var(--wr-dock-bg) 56%,transparent)}

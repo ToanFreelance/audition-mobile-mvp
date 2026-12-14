@@ -1,10 +1,12 @@
 "use client";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { textFieldFocus } from "../textFieldFocus";
 import type { RoomState } from "../../multiplayer/types";
 import { getCharacterCatalogEntry } from "../character/character-catalog";
 import { isEntryRoomId, type EntryIdentity } from "./entry-session";
 import { parseM3LobbyAppearance } from "../character/m3-lobby-appearance";
 import { getRoomStagePresentation } from "../multiplayer/stage-picker-thumbnails";
+import CurrencyIcon from "../CurrencyIcon";
 import styles from "./RoomBrowser.module.css";
 import RoomProfileAvatar from "./RoomProfileAvatar";
 import EntryLoadingScreen from "./EntryLoadingScreen";
@@ -389,8 +391,8 @@ export default function RoomBrowser() {
               <img src="/danceup-entry/danceup-logo-v1.png" alt="DanceUp" width={404} height={248} />
             </span>
             <div className={styles.wallet} aria-label="Tiền tệ chưa khả dụng">
-              <span><b aria-hidden="true">◎</b> —<span className={styles.srOnly}> Coin chưa khả dụng</span></span>
-              <span><b aria-hidden="true">◆</b> —<span className={styles.srOnly}> Gem chưa khả dụng</span></span>
+              <span><CurrencyIcon kind="coin" /> —<span className={styles.srOnly}> Coin chưa khả dụng</span></span>
+              <span><CurrencyIcon kind="gem" /> —<span className={styles.srOnly}> Gem chưa khả dụng</span></span>
               <button type="button" disabled aria-label="Nạp tiền chưa khả dụng"><Icon name="plus" size={15} /></button>
             </div>
           </header>
@@ -412,7 +414,7 @@ export default function RoomBrowser() {
                     onClick={() => setFilter(value)}>{label}</button>
                 ))}
               </nav>
-              <form className={styles.joinQuick} aria-label="Vào phòng bằng mã"
+              <form className={styles.joinQuick} {...textFieldFocus} aria-label="Vào phòng bằng mã"
                 onSubmit={event => { event.preventDefault(); void join(joinId); }}>
                 <Icon name="enter" size={17} />
                 <input aria-label="Mã phòng" data-testid="entry-room-code" maxLength={64}
@@ -503,7 +505,7 @@ export default function RoomBrowser() {
               {createMode !== "solo-easy-battle" &&
                 <p className={styles.modeNotice} role="status">Chế độ này sắp ra mắt. Chọn Pop tự do để tạo phòng.</p>}
             </fieldset>
-            <div className={styles.nameField}>
+            <div className={styles.nameField} {...textFieldFocus}>
               <label htmlFor="roomName">Tên phòng</label>
               <div>
                 <input id="roomName" data-testid="entry-room-name" maxLength={32} disabled={loading}

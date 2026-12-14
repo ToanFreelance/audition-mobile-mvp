@@ -288,6 +288,7 @@
   font-size:12px;
   font-weight:800;
 }
+.nameField:not([data-pointer-edit]) input:focus-visible{outline:2px solid #fff;outline-offset:1px}
 .nameField>small{color:#7180aa;font-size:7px}
 .createButton{
   min-height:48px;

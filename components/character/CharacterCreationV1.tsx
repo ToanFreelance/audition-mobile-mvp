@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { textFieldFocus } from "../textFieldFocus";
 import CharacterCreationStage3D from "./CharacterCreationStage3D";
 import {
   CHARACTER_CATALOG_V1,
@@ -590,7 +591,7 @@ export default function CharacterCreationV1() {
           )}
           {creatorWardrobe && optionsPanel}
 
-          <div className={styles.nameField}>
+          <div className={styles.nameField} {...textFieldFocus}>
             <div>
               <span>TÊN NHÂN VẬT</span>
               <input

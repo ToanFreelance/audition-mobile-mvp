@@ -2,6 +2,7 @@
 
 import Image from "next/image";
 import { useState, type ComponentPropsWithoutRef, type ReactNode } from "react";
+import { textFieldFocus } from "../textFieldFocus";
 import styles from "./AccountAuthScreen.module.css";
 
 type Glyph = "mail" | "lock" | "mailLock" | "eye" | "send" | "person" | "arrow" | "play";
@@ -48,7 +49,7 @@ export function EntryField({ label, type, ...props }: ComponentPropsWithoutRef<"
   label: string; type: "email" | "password";
 }) {
   const [shown, setShown] = useState(false);
-  return <div className={styles.field}>
+  return <div className={styles.field} {...textFieldFocus}>
     <EntryGlyph kind={type === "email" ? "mail" : "lock"} />
     <label className={styles.control}>
       <span className={styles.srOnly}>{label}</span>
