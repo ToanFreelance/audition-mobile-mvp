@@ -5,13 +5,12 @@ import CharacterCreationStage3D from "./CharacterCreationStage3D";
 import {
   CHARACTER_CATALOG_V1,
   getCharacterCatalogEntry,
+  isCharacterAssetId,
   type CharacterAssetId,
   type CharacterCatalogChoice,
 } from "./character-catalog";
 import {
   DEFAULT_CHARACTER_CREATION_PROFILE,
-  loadCharacterCreationDraft,
-  saveCharacterCreationDraft,
   type CharacterCreationProfileV1,
 } from "./character-profile";
 import {
@@ -22,6 +21,11 @@ import styles from "./CharacterCreationV1.module.css";
 import CreatorIcon from "./CreatorIcon";
 
 type CreatorTab = "hair" | "face" | "body" | "outfit" | "accessory" | "shoes";
+
+const IDENTITY_TIMEOUT_MS = 12_000;
+const ACCOUNT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const SESSION_UNAVAILABLE = "Không xác minh được phiên đăng nhập. Hãy thử lại.";
+const PROFILE_UNAVAILABLE = "Không xác minh được nhân vật của tài khoản. Hãy thử lại.";
 
 const NAME_SUGGESTIONS = ["Luna", "Yuna", "Mina", "Ari", "Nari", "Sora"];
 
@@ -112,10 +116,9 @@ export default function CharacterCreationV1() {
   const [optionsOpen, setOptionsOpen] = useState(true);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
   const rootRef = useRef<HTMLElement | null>(null);
-  const [lockedAssetId, setLockedAssetId] = useState<CharacterAssetId | null>(null);
   const [saveError, setSaveError] = useState("");
-  const [accountState, setAccountState] = useState<"checking" | "guest" | "account" | "error">("checking");
-  const [accountRevision, setAccountRevision] = useState<number | null>(null);
+  const [accountState, setAccountState] = useState<"checking" | "account" | "error">("checking");
+  const [identityAttempt, setIdentityAttempt] = useState(0);
   const [saveBusy, setSaveBusy] = useState(false);
   const [yaw, setYaw] = useState(-0.08);
   const [editingName, setEditingName] = useState(false);
@@ -125,7 +128,6 @@ export default function CharacterCreationV1() {
   const [hairColor, setHairColor] = useState(DEFAULT_CHARACTER_CREATION_PROFILE.hairColor);
   const [skinTone, setSkinTone] = useState(DEFAULT_CHARACTER_CREATION_PROFILE.skinTone);
   const [face, setFace] = useState(DEFAULT_CHARACTER_CREATION_PROFILE.face);
-  const [created, setCreated] = useState(false);
   const [m3PreviewReady, setM3PreviewReady] = useState(false);
   const [m3Outfit, setM3Outfit] = useState<M3CreatorOutfit | undefined>(DEFAULT_CHARACTER_CREATION_PROFILE.m3Outfit);
   const dragRef = useRef<{ id: number; x: number; yaw: number } | null>(null);
@@ -195,87 +197,75 @@ export default function CharacterCreationV1() {
   }, []);
 
   useEffect(() => {
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), IDENTITY_TIMEOUT_MS);
+    const options = { cache: "no-store", credentials: "same-origin", signal: controller.signal } as const;
     let cancelled = false;
-    const applyProfile = (draft: CharacterCreationProfileV1) => {
-      setName(draft.name);
-      setCharacterAssetId(draft.characterAssetId);
-      setHairStyle(draft.hairStyle);
-      setHairColor(draft.hairColor);
-      setSkinTone(draft.skinTone);
-      setFace(draft.face);
-      setM3Outfit(draft.m3Outfit ?? defaultM3CreatorOutfit(draft.characterAssetId));
-      setLockedAssetId(draft.characterAssetId);
-      setCreated(true);
-    };
+    let failure = SESSION_UNAVAILABLE;
     void (async () => {
+      // Strict Mode can tear down the first setup synchronously. Do not
+      // start a session read (which may refresh cookies) for that setup.
+      await Promise.resolve();
+      if (cancelled) return;
       try {
-        const auth = await fetch("/api/auth", { cache: "no-store" });
-        if (!auth.ok) throw new Error("Không xác minh được phiên đăng nhập.");
-        const user = await auth.json() as { authenticated: boolean };
+        const auth = await fetch("/api/auth", options);
+        if (!auth.ok) throw new Error();
+        const session = await auth.json() as { authenticated?: unknown; user?: { id?: unknown } | null } | null;
         if (cancelled) return;
-        if (user.authenticated) {
-          const response = await fetch("/api/account/character", { cache: "no-store" });
-          if (!response.ok) throw new Error("Không tải được nhân vật của tài khoản.");
+        if (controller.signal.aborted) throw new Error();
+        const accountId = session?.user?.id;
+        if (session?.authenticated === true && typeof accountId === "string"
+          && accountId.length === 36 && ACCOUNT_ID.test(accountId)) {
+          failure = PROFILE_UNAVAILABLE;
+          const response = await fetch("/api/account/character", options);
+          if (!response.ok) throw new Error();
           const data = await response.json() as {
-            profile: CharacterCreationProfileV1 | null; revision: number | null;
-          };
+            ok?: unknown; profile?: { characterAssetId?: unknown } | null; revision?: unknown;
+          } | null;
           if (cancelled) return;
-          if (data.profile) {
-            // One saved character per authenticated account. The Creator is
-            // for initial creation only; future edits belong to Dashboard.
-            window.location.replace("/rooms");
+          if (controller.signal.aborted || data?.ok !== true) throw new Error();
+          if (data.profile === null && data.revision === null) {
+            // An account without a character starts from M3 defaults.
+            // Never implicitly import a legacy guest draft from localStorage.
+            setAccountState("account");
             return;
           }
-          setAccountState("account");
-          setAccountRevision(data.revision);
-          // An account without a character starts from M3 defaults.
-          // Never implicitly import a legacy guest draft from localStorage.
-          return;
-        }
-        setAccountState("guest");
-        const draft = loadCharacterCreationDraft(window.localStorage);
-        if (!draft) return;
-        const previous = getCharacterCatalogEntry(draft.characterAssetId);
-        if (previous?.m3RigFamily) {
+          if (!isCharacterAssetId(data.profile?.characterAssetId) || typeof data.revision !== "number"
+            || !Number.isSafeInteger(data.revision) || data.revision < 1) throw new Error();
+          // One saved character per authenticated account. The Creator is
+          // for initial creation only; future edits belong to Dashboard.
           window.location.replace("/rooms");
           return;
         }
-        const legacyCreatorRequested =
-          new URLSearchParams(window.location.search).get("legacyCreator") === "1";
-        if (previous && !previous.m3RigFamily && !legacyCreatorRequested) {
-          const next = CHARACTER_CATALOG_V1.find(entry =>
-            entry.creatorReady && entry.m3RigFamily && entry.gender === draft.gender);
-          if (next) {
-            setName(draft.name);
-            setCharacterAssetId(next.id);
-            setHairStyle(next.defaultAppearance.hairStyle);
-            setHairColor(next.defaultAppearance.hairColor);
-            setSkinTone(next.defaultAppearance.skinTone);
-            setFace(next.defaultAppearance.face);
-            setM3Outfit(defaultM3CreatorOutfit(next.id));
-            setLockedAssetId(null);
-            setCreated(false);
-            return;
-          }
-        }
-        applyProfile(draft);
-      } catch (error) {
+        if (session?.authenticated !== false || session.user !== null) throw new Error();
+        window.location.replace("/auth");
+      } catch {
         if (cancelled) return;
         setAccountState("error");
-        setSaveError(error instanceof Error ? error.message : "Không xác minh được tài khoản.");
+        setSaveError(failure);
+      } finally {
+        window.clearTimeout(timeout);
       }
     })();
-    return () => { cancelled = true; };
-  }, []);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timeout);
+      controller.abort();
+    };
+  }, [identityAttempt]);
+
+  const retryIdentity = () => {
+    setSaveError("");
+    setAccountState("checking");
+    setIdentityAttempt(previous => previous + 1);
+  };
+  const identityVerified = accountState === "account";
 
   const selectCharacter = (assetId: CharacterAssetId) => {
     const next = getCharacterCatalogEntry(assetId);
     if (!(next?.creatorReady || next?.runtimeReady) || next.id === characterAssetId) return;
     // Only M3 creator QA allows deliberate migration of an old saved starter
     // or switching between the two accepted M3 rigs before room integration.
-    if (accountState === "account" && lockedAssetId && lockedAssetId !== next.id) return;
-    if (lockedAssetId && lockedAssetId !== next.id && !next.m3RigFamily) return;
-    if (lockedAssetId && lockedAssetId !== next.id) setLockedAssetId(null);
     setCharacterAssetId(next.id);
     setHairStyle(next.defaultAppearance.hairStyle);
     setHairColor(next.defaultAppearance.hairColor);
@@ -283,7 +273,6 @@ export default function CharacterCreationV1() {
     setFace(next.defaultAppearance.face);
     setM3Outfit(defaultM3CreatorOutfit(next.id));
     setSaveError("");
-    setCreated(false);
   };
 
   const femaleStarter = CHARACTER_CATALOG_V1.find(entry => entry.gender === "female" && (entry.creatorReady || entry.runtimeReady)) ?? null;
@@ -314,32 +303,23 @@ export default function CharacterCreationV1() {
     const index = Math.abs(Math.floor(Date.now() / 1000)) % NAME_SUGGESTIONS.length;
     setName(NAME_SUGGESTIONS[index]);
     setYaw((index % 3 - 1) * 0.18);
-    setCreated(false);
   };
 
   const createCharacter = async () => {
-    if (!valid || saveBusy || accountState === "checking" || accountState === "error"
-      || (creatorCharacter.m3RigFamily && !m3PreviewReady)
-      || (lockedAssetId && lockedAssetId !== profile.characterAssetId)) return;
+    if (!valid || saveBusy || !identityVerified
+      || (creatorCharacter.m3RigFamily && !m3PreviewReady)) return;
     setSaveBusy(true);
     try {
-      if (accountState === "account") {
-        const response = await fetch("/api/account/character", {
-          method: "POST", cache: "no-store",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ profile, expectedRevision: accountRevision }),
-        });
-        const result = await response.json() as { ok?: boolean; revision?: number; error?: string };
-        if (!response.ok || !result.ok || !Number.isInteger(result.revision)) {
-          throw new Error(result.error ?? "Không lưu được nhân vật vào tài khoản.");
-        }
-        setAccountRevision(result.revision as number);
-      } else {
-        saveCharacterCreationDraft(window.localStorage, profile);
+      const response = await fetch("/api/account/character", {
+        method: "POST", cache: "no-store",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ profile, expectedRevision: null }),
+      });
+      const result = await response.json() as { ok?: boolean; revision?: number; error?: string };
+      if (!response.ok || !result.ok || !Number.isInteger(result.revision)) {
+        throw new Error(result.error ?? "Không lưu được nhân vật vào tài khoản.");
       }
-      setLockedAssetId(profile.characterAssetId);
-      setSaveError("");
-      setCreated(true);
+      window.location.replace("/rooms");
     } catch (cause) {
       setSaveError(cause instanceof Error ? cause.message : "Không lưu được nhân vật.");
     } finally {
@@ -370,7 +350,7 @@ export default function CharacterCreationV1() {
                       className={[styles.swatch, styles[`hair_${choice.id}`], hairColor === choice.id ? styles.swatchActive : "", !choice.available ? styles.swatchLocked : ""].filter(Boolean).join(" ")}
                       disabled={!choice.available}
                       key={choice.id}
-                      onClick={() => { setHairColor(choice.id); setCreated(false); }}
+                      onClick={() => { setHairColor(choice.id); }}
                       type="button"
                     />
                   ))}
@@ -394,7 +374,7 @@ export default function CharacterCreationV1() {
                     thumbnailUrl={creatorCharacter.m3RigFamily
                       ? m3CreatorHairThumbnailUrl(creatorCharacter.m3RigFamily, choice.id)
                       : undefined}
-                    onSelect={() => { setHairStyle(choice.id); setCreated(false); }}
+                    onSelect={() => { setHairStyle(choice.id); }}
                     selected={hairStyle === choice.id}
                   />
                 ))}
@@ -409,7 +389,7 @@ export default function CharacterCreationV1() {
                   choice={choice}
                   icon={index === 0 ? "◉" : "◎"}
                   key={choice.id}
-                  onSelect={() => { setFace(choice.id); setCreated(false); }}
+                  onSelect={() => { setFace(choice.id); }}
                   selected={face === choice.id}
                 />
               ))}
@@ -424,7 +404,7 @@ export default function CharacterCreationV1() {
                   aria-pressed={creatorCharacter.gender === "female"}
                   className={[styles.genderChoice, creatorCharacter.gender === "female" ? styles.bodyActive : ""].filter(Boolean).join(" ")}
                   data-testid="creator-gender-female"
-                  disabled={!femaleStarter || (lockedAssetId !== null && lockedAssetId !== femaleStarter.id && !femaleStarter.m3RigFamily)}
+                  disabled={!femaleStarter}
                   onClick={() => femaleStarter && selectCharacter(femaleStarter.id)}
                   type="button"
                 >
@@ -434,7 +414,7 @@ export default function CharacterCreationV1() {
                   aria-pressed={creatorCharacter.gender === "male"}
                   className={[styles.genderChoice, creatorCharacter.gender === "male" ? styles.bodyActive : ""].filter(Boolean).join(" ")}
                   data-testid="creator-gender-male"
-                  disabled={!maleStarter || (lockedAssetId !== null && lockedAssetId !== maleStarter.id && !maleStarter.m3RigFamily)}
+                  disabled={!maleStarter}
                   onClick={() => maleStarter && selectCharacter(maleStarter.id)}
                   type="button"
                 >
@@ -450,7 +430,7 @@ export default function CharacterCreationV1() {
                       className={[styles.swatch, styles[`skin_${choice.id}`], skinTone === choice.id ? styles.swatchActive : "", !choice.available ? styles.swatchLocked : ""].filter(Boolean).join(" ")}
                       disabled={!choice.available}
                       key={choice.id}
-                      onClick={() => { setSkinTone(choice.id); setCreated(false); }}
+                      onClick={() => { setSkinTone(choice.id); }}
                       type="button"
                     />
                   ))}
@@ -477,7 +457,6 @@ export default function CharacterCreationV1() {
                           onClick={() => {
                             const current = profile.m3Outfit ?? creatorWardrobe.defaultOutfit;
                             setM3Outfit({ ...current, [slot]: item.id });
-                            setCreated(false);
                           }}
                         >
                           {creatorCharacter.m3RigFamily && (
@@ -534,7 +513,6 @@ export default function CharacterCreationV1() {
     <main
       className={styles.page}
       ref={rootRef}
-      data-locked-asset={lockedAssetId ?? ""}
       data-character-asset={creatorCharacter.id}
       data-profile-version="1"
       data-name-editing={editingName ? "1" : "0"}
@@ -542,11 +520,11 @@ export default function CharacterCreationV1() {
     >
       <section className={styles.phone}>
         <header className={styles.header}>
-          <a aria-label="Quay lại" className={styles.headerIcon} href="/">
+          <a aria-label="Quay lại" className={styles.headerIcon} href="/auth?account=1">
             <CreatorIcon kind="back" />
           </a>
           <span className={styles.headerActions}>
-            <a className={styles.accountIcon} href="/auth" data-testid="creator-account-link"
+            <a className={styles.accountIcon} href="/auth?account=1" data-testid="creator-account-link"
               aria-label={accountState === "account" ? "Quản lý tài khoản" : "Đăng nhập"}>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"
                 strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -585,9 +563,9 @@ export default function CharacterCreationV1() {
             onPointerMove={moveDrag}
             onPointerUp={endDrag}
           >
-            <CharacterCreationStage3D assetId={profile.characterAssetId} focus={creatorWardrobe && tab === "outfit" ? "body" : tab} yaw={yaw}
+            {identityVerified && <CharacterCreationStage3D assetId={profile.characterAssetId} focus={creatorWardrobe && tab === "outfit" ? "body" : tab} yaw={yaw}
               appearance={{ hairStyle, hairColor, skinTone, m3Outfit: profile.m3Outfit }}
-              onReadyChange={setM3PreviewReady} />
+              onReadyChange={setM3PreviewReady} />}
           </div>
 
           <div className={styles.heroBadge}>
@@ -619,7 +597,7 @@ export default function CharacterCreationV1() {
                 aria-label="Tên nhân vật"
                 ref={nameInputRef}
                 maxLength={14}
-                onChange={event => { setName(event.target.value); setCreated(false); }}
+                onChange={event => { setName(event.target.value); }}
                 onFocus={() => setEditingName(true)}
                 onBlur={() => setEditingName(false)}
                 placeholder="Nhập tên nhân vật"
@@ -630,32 +608,23 @@ export default function CharacterCreationV1() {
             <small className={styles.nameCounter}>{name.length}/14</small>
           </div>
 
-          {/* A saved character uses the SAME dock slot for navigation.
-              Never grow the dock (and shrink the 3D preview) after save. */}
-          {created && accountState !== "checking" && (creatorCharacter.runtimeReady || creatorCharacter.lobbyReady) ? (
-            <a
-              className={[styles.createButton, styles.continueButton].join(" ")}
-              data-testid="entry-continue-rooms"
-              href="/rooms"
-            >
-              TIẾP TỤC → SẢNH PHÒNG
-            </a>
+          {accountState === "error" ? (
+            <button className={styles.createButton} onClick={retryIdentity} type="button">THỬ LẠI</button>
           ) : (
             <button
               className={styles.createButton}
               data-testid="c2-confirm-character"
-              disabled={!valid || saveBusy || accountState === "checking" || accountState === "error" || Boolean(creatorCharacter.m3RigFamily && !m3PreviewReady)}
+              disabled={!valid || saveBusy || !identityVerified || Boolean(creatorCharacter.m3RigFamily && !m3PreviewReady)}
               onClick={createCharacter}
               type="button"
             >
-              {saveBusy ? "ĐANG LƯU…" : created ? "✓ NHÂN VẬT ĐÃ LƯU" : "TẠO NHÂN VẬT"}
+              {saveBusy ? "ĐANG LƯU…" : "TẠO NHÂN VẬT"}
             </button>
           )}
 
           {saveError && <p className={styles.creatorSaveError} role="alert">{saveError}</p>}
           <div className={styles.footerNote}>
             <span>DANCE YOUR STORY <CreatorIcon kind="heart" /></span>
-            <small>{created ? accountState === "account" ? "Đã lưu vào tài khoản" : "Đã lưu trên thiết bị" : ""}</small>
           </div>
         </div>
       </section>

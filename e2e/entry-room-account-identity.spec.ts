@@ -90,3 +90,16 @@ test("room portrait cache is exact to rig and look, not account name", () => {
   expect(readRoomPortrait(storage, roomPortraitKey({ ...p, hairColor: "black" })!)).toBeNull();
   expect([...stored.values()].join("")).not.toContain("First");
 });
+
+test("explicit signed-out sessions return to account entry without loading legacy guest identity", async () => {
+  const original = globalThis.fetch;
+  const called: string[] = [];
+  globalThis.fetch = async request => {
+    called.push(String(request));
+    return Response.json({ authenticated: false, user: null });
+  };
+  try {
+    expect(await resolveWaitingRoomIdentity()).toEqual({ kind: "signed-out", identity: null });
+    expect(called).toEqual(["/api/auth"]);
+  } finally { globalThis.fetch = original; }
+});

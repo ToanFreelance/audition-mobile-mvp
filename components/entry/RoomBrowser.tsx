@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { RoomState } from "../../multiplayer/types";
 import { getCharacterCatalogEntry } from "../character/character-catalog";
-import { resolveGuestEntryIdentity, isEntryRoomId, type EntryIdentity } from "./entry-session";
+import { isEntryRoomId, type EntryIdentity } from "./entry-session";
 import { parseM3LobbyAppearance } from "../character/m3-lobby-appearance";
 import { getRoomStagePresentation } from "../multiplayer/stage-picker-thumbnails";
 import styles from "./RoomBrowser.module.css";
@@ -16,6 +16,7 @@ type Filter = "all" | "solo" | "team" | "playing";
 type IconName = "home" | "shop" | "bag" | "friends" | "plus" | "person" | "refresh" | "enter" | "sparkle" | "music" | "settings";
 type DisplayRoom = { id: string; title: string; players: number; capacity: number; full: boolean; mode: "solo" | "team" };
 const API = "/api/multiplayer/room";
+const ACCOUNT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const CREATE_MODES = [
   { id: "solo-easy-battle", label: "Pop tự do", note: "Solo Easy · Chơi được", available: true },
   { id: "ballroom-preview", label: "Khiêu vũ", note: "Mode mẫu · Sắp ra mắt", available: false },
@@ -124,7 +125,7 @@ const isTeamMode = (modeId: string) => modeId.toLowerCase().includes("team");
 
 export default function RoomBrowser() {
   const [identity, setIdentity] = useState<EntryIdentity | null>(null);
-  const [accountState, setAccountState] = useState<"checking" | "guest" | "account" | "error">("checking");
+  const [accountState, setAccountState] = useState<"checking" | "account" | "error">("checking");
   const [initialized, setInitialized] = useState(false);
   const [rooms, setRooms] = useState<RoomSummary[]>([]);
   const [roomName, setRoomName] = useState("");
@@ -186,7 +187,6 @@ export default function RoomBrowser() {
     let cancelled = false;
     const params = new URLSearchParams(window.location.search);
     setJoinId(params.get("room")?.trim() ?? "");
-    void refresh();
     void (async () => {
       try {
         const authResponse = await fetch("/api/auth", { cache: "no-store" });
@@ -195,14 +195,20 @@ export default function RoomBrowser() {
           authenticated?: boolean; user?: { id?: string } | null;
         } | null;
         if (cancelled) return;
-        if (auth?.authenticated === true && typeof auth.user?.id === "string" && auth.user.id.trim()) {
+        if (auth?.authenticated === true && typeof auth.user?.id === "string" && ACCOUNT_ID.test(auth.user.id)) {
           const saved = await fetch("/api/account/character", { cache: "no-store" });
           if (!saved.ok) throw new Error("Không tải được nhân vật tài khoản.");
-          const data = await saved.json() as { profile: EntryIdentity["profile"] | null };
+          const data = await saved.json() as { ok?: boolean; profile?: EntryIdentity["profile"] | null } | null;
           if (cancelled) return;
+          if (data?.ok !== true || (data.profile !== null &&
+              (typeof data.profile?.characterAssetId !== "string" ||
+                !getCharacterCatalogEntry(data.profile.characterAssetId)?.m3RigFamily))) {
+            throw new Error("Không xác minh được nhân vật tài khoản.");
+          }
           setAccountState("account");
           setIdentity(data.profile ? { participantId: "player-" + auth.user.id, profile: data.profile } : null);
           if (data.profile) {
+            void refresh();
             const catalog = getCharacterCatalogEntry(data.profile.characterAssetId);
             const look = catalog?.m3RigFamily
               ? parseM3LobbyAppearance(catalog.id, data.profile) : null;
@@ -220,10 +226,8 @@ export default function RoomBrowser() {
             }
           }
         } else if (auth?.authenticated === false && auth.user === null) {
-          const guest = await resolveGuestEntryIdentity();
-          if (cancelled) return;
-          setAccountState("guest");
-          setIdentity(guest);
+          cancelled = true;
+          window.location.replace("/auth?next=" + encodeURIComponent("/rooms" + window.location.search));
         } else {
           throw new Error("Không thể xác minh tài khoản. Hãy thử lại từ màn hình Tài khoản.");
         }
@@ -238,6 +242,7 @@ export default function RoomBrowser() {
     return () => { cancelled = true; };
   }, [refresh]);
   useEffect(() => {
+    if (!identity) return;
     const refreshVisible = () => { if (document.visibilityState === "visible") void refresh(); };
     const timer = window.setInterval(refreshVisible, 30_000);
     document.addEventListener("visibilitychange", refreshVisible);
@@ -247,7 +252,7 @@ export default function RoomBrowser() {
       document.removeEventListener("visibilitychange", refreshVisible);
       window.removeEventListener("pageshow", refreshVisible);
     };
-  }, [refresh]);
+  }, [identity, refresh]);
 
   const logout = async () => {
     if (loggingOut || accountState !== "account") return;
@@ -356,7 +361,7 @@ export default function RoomBrowser() {
         <h1>{accountState === "error" ? "Không thể tải tài khoản" : "Hãy tạo nhân vật trước"}</h1>
         <p>{accountState === "account"
           ? "Tài khoản chưa có nhân vật M3. Hãy tạo nhân vật duy nhất của bạn."
-          : accountState === "error" ? error : "Sảnh phòng sử dụng nhân vật đã lưu trên thiết bị."}</p>
+          : accountState === "error" ? error : "Hãy đăng nhập để vào sảnh phòng."}</p>
         <a className={styles.onboardingButton} href={accountState === "error" ? "/auth" : "/character/create"}>
           {accountState === "error" ? "Tài khoản" : "Tạo nhân vật"}
         </a>

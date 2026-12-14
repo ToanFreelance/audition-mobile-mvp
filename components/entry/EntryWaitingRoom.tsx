@@ -29,7 +29,7 @@ export default function EntryWaitingRoom({ roomId }: { roomId: string }) {
     void (async () => {
       try {
         // Authenticated participants use the SAME server identity as Room
-        // Browser; legacy localStorage is used only for true guests.
+        // Browser; a signed-out session returns to account entry.
         // Both are existing read-only requests. Resolve identity and read
         // room concurrently; do not display anything until both are validated.
         recordC3StartCheckpoint("entry-identity-room-fetch");
@@ -40,6 +40,10 @@ export default function EntryWaitingRoom({ roomId }: { roomId: string }) {
         const resolved = await resolveWaitingRoomIdentity();
         if (canceled) return;
         recordC3StartCheckpoint("entry-identity-ready");
+        if (resolved.kind === "signed-out") {
+          window.location.replace("/auth?next=" + encodeURIComponent("/rooms/" + roomId));
+          return;
+        }
         const identity = resolved.identity;
         if (!identity) {
           window.location.replace("/character/create");

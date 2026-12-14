@@ -1,6 +1,6 @@
 "use client";
 
-import { resolveGuestEntryIdentity, type EntryIdentity } from "./entry-session";
+import { type EntryIdentity } from "./entry-session";
 import { avatarCharacterAssetId } from "../../multiplayer/avatar-character";
 import { parseM3LobbyAppearance } from "../character/m3-lobby-appearance";
 import { getCharacterCatalogEntry } from "../character/character-catalog";
@@ -8,7 +8,7 @@ import type { RoomParticipant } from "../../multiplayer/types";
 
 export type WaitingRoomIdentity = {
   identity: EntryIdentity | null;
-  kind: "account" | "guest";
+  kind: "account" | "signed-out";
 };
 
 /**
@@ -43,7 +43,7 @@ export async function resolveWaitingRoomIdentity(): Promise<WaitingRoomIdentity>
     };
   }
   if (auth?.authenticated === false && auth.user === null) {
-    return { kind: "guest", identity: await resolveGuestEntryIdentity() };
+    return { kind: "signed-out", identity: null };
   }
   throw new Error("Danh tính tài khoản không hợp lệ.");
 }

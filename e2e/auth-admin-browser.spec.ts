@@ -16,7 +16,7 @@ test("logged-in M3 owner cannot reopen Creator from a hard-coded URL", async ({ 
   await expect(page).toHaveURL(/\/rooms$/);
 });
 
-test("Admin tab is visible but anonymous requests never reveal account list", async ({ page }) => {
+test("Admin is not linked from Login and anonymous requests never reveal account list", async ({ page }) => {
   await page.route("**/api/auth", route => route.fulfill({
     status: 200, contentType: "application/json",
     body: JSON.stringify({ authenticated: false, user: null }),
@@ -25,8 +25,9 @@ test("Admin tab is visible but anonymous requests never reveal account list", as
     status: 401, contentType: "application/json", body: JSON.stringify({ error: "Authentication required" }),
   }));
   await page.goto("/auth");
-  await expect(page.getByTestId("auth-admin-tab")).toBeVisible();
-  await page.getByTestId("auth-admin-tab").click();
+  await expect(page.getByTestId("auth-submit")).toBeVisible();
+  await expect(page.getByRole("link", { name: "Admin", exact: false })).toHaveCount(0);
+  await page.goto("/admin");
   await expect(page).toHaveURL(/\/admin$/);
   await expect(page.getByTestId("admin-quick-unlock")).toBeVisible();
   await expect(page.getByTestId("admin-delete-confirmation")).toHaveCount(0);
