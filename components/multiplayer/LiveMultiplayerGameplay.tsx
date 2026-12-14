@@ -6,10 +6,9 @@ import AuditionGauge from "../AuditionGauge";
 import GameCommandTokenVisual from "../GameCommandTokenVisual";
 import JudgementLabel from "../JudgementLabel";
 import Stage3D from "../Stage3D";
-import PortraitGameMenu, {
-  CONTROL_SPACING_MAX, CONTROL_SPACING_STEP,
-  type CameraPreset, type ControlLayout, type ControlSize,
-} from "../PortraitGameMenu";
+import PortraitGameMenu from "../PortraitGameMenu";
+import { clearGamePrefs, GAME_PREFS_DEFAULTS, gamePrefsStorage, normalizeControlSpacing,
+  readGamePrefs, setGamePref, type CameraPreset, type ControlLayout, type ControlSize } from "../settings/game-prefs";
 import { SCORE_ZONE_END, SCORE_ZONE_START } from "../../game/runtime";
 import { renderedArrowDirection } from "../../game/solo-easy";
 import type { WebAudioTransport } from "../../game/web-audio-transport";
@@ -39,12 +38,6 @@ import { recordC3StartCheckpoint } from "./c3-start-trace";
 import { localLaunchElapsedMs } from "../../multiplayer/lobby-launch-observation";
 
 const DIRECTIONS: readonly Direction[] = ["left", "up", "down", "right"];
-const SETTING_KEYS = {
-  controlLayout: "audition.controlLayout",
-  cameraPreset: "audition.cameraPreset",
-  controlSize: "audition.controlSize",
-  controlSpacing: "audition.controlSpacing",
-} as const;
 const formatTime = (timeMs: number) => {
   const total = Math.max(0, Math.floor(timeMs / 1000));
   return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
@@ -170,20 +163,11 @@ export default function LiveMultiplayerGameplay(props: {
   }, [props.performanceDiagnostics, props.diagnosticAudioContext, props.transport, props.runtime]);
 
   useEffect(() => {
-    try {
-      const layout = window.localStorage.getItem(SETTING_KEYS.controlLayout);
-      const camera = window.localStorage.getItem(SETTING_KEYS.cameraPreset);
-      const size = window.localStorage.getItem(SETTING_KEYS.controlSize);
-      const spacing = window.localStorage.getItem(SETTING_KEYS.controlSpacing);
-      if (layout === "space-left" || layout === "dpad-left") setControlLayout(layout);
-      if (camera === "center" || camera === "wide" || camera === "close") setCameraPreset(camera);
-      if (size === "default" || size === "large") setControlSize(size);
-      if (spacing !== null && Number.isFinite(Number(spacing))) {
-        setControlSpacing(Math.min(CONTROL_SPACING_MAX, Math.max(0, Number(spacing))));
-      }
-    } catch {
-      // Restricted/private browser storage does not block gameplay.
-    }
+    const saved = readGamePrefs(gamePrefsStorage());
+    setControlLayout(saved.layout);
+    setCameraPreset(saved.camera);
+    setControlSize(saved.size);
+    setControlSpacing(saved.spacing);
   }, []);
 
   useEffect(() => {
@@ -424,8 +408,12 @@ export default function LiveMultiplayerGameplay(props: {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  const saveSetting = (key: keyof typeof SETTING_KEYS, value: string) => {
-    try { window.localStorage.setItem(SETTING_KEYS[key], value); } catch {}
+  const restoreGameplayPrefs = () => {
+    setControlLayout(GAME_PREFS_DEFAULTS.layout);
+    setCameraPreset(GAME_PREFS_DEFAULTS.camera);
+    setControlSize(GAME_PREFS_DEFAULTS.size);
+    setControlSpacing(GAME_PREFS_DEFAULTS.spacing);
+    return clearGamePrefs(gamePrefsStorage());
   };
   const closeMenu = () => { setExitConfirmOpen(false); setMenuOpen(false); };
 
@@ -677,14 +665,14 @@ export default function LiveMultiplayerGameplay(props: {
               controlSize={controlSize}
               controlSpacing={controlSpacing}
               exitConfirmOpen={exitConfirmOpen}
-              onControlLayoutChange={value => { setControlLayout(value); saveSetting("controlLayout", value); }}
-              onCameraPresetChange={value => { setCameraPreset(value); saveSetting("cameraPreset", value); }}
-              onControlSizeChange={value => { setControlSize(value); saveSetting("controlSize", value); }}
+              onControlLayoutChange={value => { setControlLayout(value); setGamePref(gamePrefsStorage(), "layout", value); }}
+              onCameraPresetChange={value => { setCameraPreset(value); setGamePref(gamePrefsStorage(), "camera", value); }}
+              onControlSizeChange={value => { setControlSize(value); setGamePref(gamePrefsStorage(), "size", value); }}
               onControlSpacingChange={value => {
-                const safe = Math.max(0, Math.min(CONTROL_SPACING_MAX,
-                  Math.round(value / CONTROL_SPACING_STEP) * CONTROL_SPACING_STEP));
-                setControlSpacing(safe); saveSetting("controlSpacing", String(safe));
+                const safe = normalizeControlSpacing(value);
+                setControlSpacing(safe); setGamePref(gamePrefsStorage(), "spacing", safe);
               }}
+              onRestoreGameplayPrefs={restoreGameplayPrefs}
               onRequestExit={() => setExitConfirmOpen(true)}
               onCancelExit={() => setExitConfirmOpen(false)}
               onConfirmExit={() => window.location.assign("/rooms")}

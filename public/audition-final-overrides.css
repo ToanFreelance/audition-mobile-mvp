@@ -144,6 +144,11 @@
   color:#fff;
 }
 .portrait-game-menu header{display:flex;align-items:center;justify-content:space-between;margin-bottom:11px}
+.portrait-game-menu--game-prefs{display:flex;flex-direction:column;overflow:hidden}
+.portrait-game-menu--game-prefs header{flex:none}
+.portrait-game-menu--game-prefs .portrait-game-menu-content{min-height:0;overflow:auto;overscroll-behavior:contain}
+.portrait-game-menu--game-prefs .portrait-range-setting input[type="range"]{height:44px}
+.portrait-prefs-notice:not(:empty){display:block;margin-top:6px;color:#d8d4e3;font-size:12px}
 .portrait-game-menu header span{display:block;color:#ca7cff;font-size:9px;font-weight:800;letter-spacing:.22em}
 .portrait-game-menu h2{margin:2px 0 0;font-size:24px;line-height:1}
 .portrait-menu-x{width:44px;height:44px;border:1px solid rgba(255,255,255,.24);border-radius:50%;background:rgba(15,15,32,.86);color:#fff;font-size:26px}

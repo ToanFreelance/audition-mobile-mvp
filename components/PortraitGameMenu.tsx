@@ -1,8 +1,7 @@
-export type ControlLayout = "space-left" | "dpad-left";
-export type CameraPreset = "center" | "wide" | "close";
-export type ControlSize = "default" | "large";
-export const CONTROL_SPACING_MAX = 28;
-export const CONTROL_SPACING_STEP = 4;
+import { useState } from "react";
+import { CONTROL_SPACING_MAX, CONTROL_SPACING_STEP, type CameraPreset, type ControlLayout, type ControlSize } from "./settings/game-prefs";
+
+export { CONTROL_SPACING_MAX, CONTROL_SPACING_STEP, type CameraPreset, type ControlLayout, type ControlSize } from "./settings/game-prefs";
 
 type Props = {
   controlLayout: ControlLayout;
@@ -14,6 +13,7 @@ type Props = {
   onCameraPresetChange: (value: CameraPreset) => void;
   onControlSizeChange: (value: ControlSize) => void;
   onControlSpacingChange: (value: number) => void;
+  onRestoreGameplayPrefs?: () => boolean;
   onRequestExit: () => void;
   onCancelExit: () => void;
   onConfirmExit: () => void;
@@ -46,15 +46,17 @@ export default function PortraitGameMenu({
   onCameraPresetChange,
   onControlSizeChange,
   onControlSpacingChange,
+  onRestoreGameplayPrefs,
   onRequestExit,
   onCancelExit,
   onConfirmExit,
   onClose,
 }: Props) {
+  const [resetNotice, setResetNotice] = useState("");
   return (
     <div className="portrait-menu-backdrop" role="presentation" onPointerDown={onClose}>
       <section
-        className="portrait-game-menu"
+        className={onRestoreGameplayPrefs ? "portrait-game-menu portrait-game-menu--game-prefs" : "portrait-game-menu"}
         role="dialog"
         aria-modal="true"
         aria-labelledby="portrait-menu-title"
@@ -65,6 +67,7 @@ export default function PortraitGameMenu({
           <button className="portrait-menu-x" type="button" onClick={onClose} aria-label="Đóng menu">×</button>
         </header>
 
+        <div className="portrait-game-menu-content">
         {exitConfirmOpen ? (
           <div className="portrait-exit-confirm">
             <strong>Rời màn chơi?</strong>
@@ -113,10 +116,18 @@ export default function PortraitGameMenu({
                 <span>{controlSpacing === 0 ? "Default" : `+${controlSpacing}px`}</span>
               </div>
             </SettingRow>
+            {onRestoreGameplayPrefs && <>
+            <button className="portrait-menu-action close" type="button" onClick={() => {
+              const persisted = onRestoreGameplayPrefs();
+              setResetNotice(persisted ? "Đã khôi phục cài đặt khi chơi." : "Đã đặt lại cho lượt này. Chưa xác nhận lưu trên thiết bị.");
+            }}>KHÔI PHỤC CÀI ĐẶT KHI CHƠI</button>
+            <span className="portrait-prefs-notice" role="status">{resetNotice}</span>
+            </>}
             <button className="portrait-menu-action danger" type="button" onClick={onRequestExit}>RỜI MÀN CHƠI</button>
             <button className="portrait-menu-action close" type="button" onClick={onClose}>ĐÓNG MENU</button>
           </>
         )}
+        </div>
       </section>
     </div>
   );
