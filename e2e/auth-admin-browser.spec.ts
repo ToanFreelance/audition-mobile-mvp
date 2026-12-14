@@ -7,7 +7,8 @@ test("logged-in M3 owner cannot reopen Creator from a hard-coded URL", async ({ 
   }));
   await page.route("**/api/account/character", route => route.fulfill({
     status: 200, contentType: "application/json",
-    body: JSON.stringify({ ok: true, profile: { characterAssetId: "m3-drophunter" }, revision: 1 }),
+    body: JSON.stringify({ ok: true, ownerId: "11111111-1111-4111-8111-111111111111",
+      profile: { characterAssetId: "m3-drophunter" }, revision: 1 }),
   }));
   await page.route("**/api/multiplayer/room?browse=1", route => route.fulfill({
     status: 200, contentType: "application/json", body: JSON.stringify({ ok: true, rooms: [] }),

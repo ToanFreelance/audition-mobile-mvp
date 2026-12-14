@@ -7,6 +7,7 @@ import {
 import { parseCharacterCreationDraft, type CharacterCreationProfileV1 } from "../../../../components/character/character-profile";
 import { getCharacterCatalogEntry } from "../../../../components/character/character-catalog";
 import { parseM3LobbyAppearance } from "../../../../components/character/m3-lobby-appearance";
+import { isCreatorAccountId } from "../../../../components/character/account-creator-draft";
 
 export const dynamic = "force-dynamic";
 
@@ -53,7 +54,7 @@ export async function GET(request: NextRequest) {
     const session = await resolveAccountSession(request);
     if (!session) return json({ error: "Authentication required" }, 401);
     const row = await getStored(session);
-    return send({ ok: true, profile: row?.profile ?? null,
+    return send({ ok: true, ownerId: session.user.id, profile: row?.profile ?? null,
       revision: row?.revision ?? null, updatedAt: row?.updated_at ?? null }, session);
   } catch {
     return json({ error: "Không tải được nhân vật tài khoản." }, 503);
@@ -65,7 +66,13 @@ export async function POST(request: NextRequest) {
   try {
     const session = await resolveAccountSession(request);
     if (!session) return json({ error: "Authentication required" }, 401);
-    const input = await request.json() as Record<string, unknown>;
+    const input = await request.json() as Record<string, unknown> | null;
+    // A Creator editor belongs to one verified account. This comparison is
+    // a precondition, not identity or authority; storage still uses session.user.id.
+    if (!isCreatorAccountId(input?.expectedOwnerId) || input.expectedOwnerId !== session.user.id) {
+      return send({ code: "CHARACTER_OWNER_MISMATCH",
+        error: "Phiên tài khoản đã thay đổi hoặc không xác minh được. Hãy thử lại." }, session, 409);
+    }
     const profile = parseProfile(input.profile);
     if (!profile) return send({ error: "Nhân vật M3 hoặc diện mạo không hợp lệ." }, session, 400);
     const existing = await getStored(session);
@@ -96,7 +103,7 @@ export async function POST(request: NextRequest) {
     if (!response.ok) return send({ error: "Không lưu được nhân vật trên server (" + response.status + ")." }, session, 502);
     const rows = await response.json() as CharacterRow[];
     if (!rows[0]) return send({ error: "Cập nhật nhân vật không thành công. Hãy tải lại hồ sơ." }, session, 409);
-    return send({ ok: true, profile: rows[0].profile,
+    return send({ ok: true, ownerId: session.user.id, profile: rows[0].profile,
       revision: rows[0].revision, updatedAt: rows[0].updated_at }, session);
   } catch {
     return json({ error: "Có lỗi khi kết nối tài khoản hoặc lưu nhân vật." }, 503);

@@ -66,8 +66,8 @@ async function readProfile(context: BrowserContext) {
   status(res.status(), 200, "read own profile");
   return await res.json() as { profile: CharacterCreationProfileV1 | null; revision: number | null };
 }
-async function save(context: BrowserContext, profile: CharacterCreationProfileV1, expectedRevision: number | null) {
-  return context.request.post(base + "/api/account/character", { headers: origin, data: { profile, expectedRevision } });
+async function save(context: BrowserContext, expectedOwnerId: string, profile: CharacterCreationProfileV1, expectedRevision: number | null) {
+  return context.request.post(base + "/api/account/character", { headers: origin, data: { expectedOwnerId, profile, expectedRevision } });
 }
 async function room(context: BrowserContext, roomId: string): Promise<RoomState> {
   const res = await context.request.get(base + "/api/multiplayer/room?roomId=" + encodeURIComponent(roomId));
@@ -116,13 +116,13 @@ test("@real security: two disposable Auth accounts, guest session, profile CAS a
         await login(context, account);
         expect(await readProfile(context)).toMatchObject({ profile: null, revision: null });
         const profile = profileFor(index);
-        status((await save(context, profile, null)).status(), 200, "create own profile");
+        status((await save(context, account.id, profile, null)).status(), 200, "create own profile");
         expect(await readProfile(context)).toMatchObject({ profile, revision: 1 });
-        status((await save(context, profile, null)).status(), 409, "duplicate creation rejected");
-        status((await save(context, profileFor(1 - index), 1)).status(), 409, "immutable rig");
+        status((await save(context, account.id, profile, null)).status(), 409, "duplicate creation rejected");
+        status((await save(context, account.id, profileFor(1 - index), 1)).status(), 409, "immutable rig");
         const updated = { ...profile, hairColor: index === 0 ? "black" : "syrup" };
-        status((await save(context, updated, 1)).status(), 200, "update profile");
-        status((await save(context, profile, 1)).status(), 409, "stale revision rejected");
+        status((await save(context, account.id, updated, 1)).status(), 200, "update profile");
+        status((await save(context, account.id, profile, 1)).status(), 409, "stale revision rejected");
         expect(await readProfile(context)).toMatchObject({ profile: updated, revision: 2 });
         // Force the normal refresh path by removing only the access cookie.
         await context.clearCookies({ name: "audition_account_access" });

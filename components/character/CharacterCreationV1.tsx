@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { flushSync } from "react-dom";
 import { textFieldFocus } from "../textFieldFocus";
 import CharacterCreationStage3D from "./CharacterCreationStage3D";
 import {
@@ -20,13 +21,21 @@ import {
 import { m3CreatorHairThumbnailUrl, m3CreatorThumbnailUrl } from "./m3-creator-thumbnails";
 import styles from "./CharacterCreationV1.module.css";
 import CreatorIcon from "./CreatorIcon";
+import {
+  clearAccountCreatorDraft, isCreatorAccountId, readAccountCreatorDraft, storeAccountCreatorDraft,
+} from "./account-creator-draft";
 
 type CreatorTab = "hair" | "face" | "body" | "outfit" | "accessory" | "shoes";
 
 const IDENTITY_TIMEOUT_MS = 12_000;
-const ACCOUNT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const SESSION_UNAVAILABLE = "Không xác minh được phiên đăng nhập. Hãy thử lại.";
 const PROFILE_UNAVAILABLE = "Không xác minh được nhân vật của tài khoản. Hãy thử lại.";
+const EMPTY_EDITOR = { ...DEFAULT_CHARACTER_CREATION_PROFILE, name: "" };
+
+function editorFingerprint(profile: CharacterCreationProfileV1) {
+  return JSON.stringify([profile.characterAssetId, profile.name, profile.hairStyle, profile.hairColor,
+    profile.skinTone, profile.face, profile.m3Outfit?.top, profile.m3Outfit?.bottom]);
+}
 
 // The approved sketch contains five visible categories. "Mặt" remains accessible
 // from Tạo hình; unavailable equipment slots retain their honest catalog state.
@@ -117,7 +126,10 @@ export default function CharacterCreationV1() {
   const rootRef = useRef<HTMLElement | null>(null);
   const [saveError, setSaveError] = useState("");
   const [accountState, setAccountState] = useState<"checking" | "account" | "error">("checking");
-  const [identityAttempt, setIdentityAttempt] = useState(0);
+  const [accountOwner, setAccountOwner] = useState<string | null>(null);
+  const verifiedEditor = useRef<{ ownerId: string; persistedFingerprint: string } | null>(null);
+  const verifyAccount = useRef<((explicit?: boolean) => void) | null>(null);
+  const invalidateAccount = useRef<((message: string) => void) | null>(null);
   const [saveBusy, setSaveBusy] = useState(false);
   const [logoutBusy, setLogoutBusy] = useState(false);
   const pendingAction = useRef<"save" | "logout" | null>(null);
@@ -197,70 +209,155 @@ export default function CharacterCreationV1() {
     };
   }, []);
 
+  useLayoutEffect(() => {
+    const editor = verifiedEditor.current;
+    if (!editor || editor.ownerId !== accountOwner) return;
+    const draft = { ...profile, name };
+    const fingerprint = editorFingerprint(draft);
+    if (fingerprint === editor.persistedFingerprint) return;
+    editor.persistedFingerprint = fingerprint;
+    storeAccountCreatorDraft(editor.ownerId, draft);
+  }, [accountOwner, name, profile]);
+
   useEffect(() => {
-    const controller = new AbortController();
-    const timeout = window.setTimeout(() => controller.abort(), IDENTITY_TIMEOUT_MS);
-    const options = { cache: "no-store", credentials: "same-origin", signal: controller.signal } as const;
-    let cancelled = false;
-    let failure = SESSION_UNAVAILABLE;
-    void (async () => {
-      // Strict Mode can tear down the first setup synchronously. Do not
-      // start a session read (which may refresh cookies) for that setup.
-      await Promise.resolve();
-      if (cancelled) return;
-      try {
-        const auth = await fetch("/api/auth", options);
-        if (!auth.ok) throw new Error();
-        const session = await auth.json() as { authenticated?: unknown; user?: { id?: unknown } | null } | null;
-        if (cancelled) return;
-        if (controller.signal.aborted) throw new Error();
-        const accountId = session?.user?.id;
-        if (session?.authenticated === true && typeof accountId === "string"
-          && accountId.length === 36 && ACCOUNT_ID.test(accountId)) {
-          failure = PROFILE_UNAVAILABLE;
-          const response = await fetch("/api/account/character", options);
-          if (!response.ok) throw new Error();
-          const data = await response.json() as {
-            ok?: unknown; profile?: { characterAssetId?: unknown } | null; revision?: unknown;
-          } | null;
-          if (cancelled) return;
-          if (controller.signal.aborted || data?.ok !== true) throw new Error();
-          if (data.profile === null && data.revision === null) {
-            // An account without a character starts from M3 defaults.
-            // Never implicitly import a legacy guest draft from localStorage.
-            setAccountState("account");
-            return;
-          }
-          if (!isCharacterAssetId(data.profile?.characterAssetId) || typeof data.revision !== "number"
-            || !Number.isSafeInteger(data.revision) || data.revision < 1) throw new Error();
-          // One saved character per authenticated account. The Creator is
-          // for initial creation only; future edits belong to Dashboard.
-          window.location.replace("/rooms");
+    let request: AbortController | null = null;
+    let suspended = false;
+    let disposed = false;
+    let redirecting = false;
+
+    const apply = (draft: CharacterCreationProfileV1) => {
+      setName(draft.name);
+      setCharacterAssetId(draft.characterAssetId);
+      setHairStyle(draft.hairStyle);
+      setHairColor(draft.hairColor);
+      setSkinTone(draft.skinTone);
+      setFace(draft.face);
+      setM3Outfit(draft.m3Outfit);
+      setM3PreviewReady(false);
+      setEditingName(false);
+    };
+
+    const revoke = () => {
+      verifiedEditor.current = null;
+      request?.abort();
+      request = null;
+      setAccountOwner(null);
+      apply(EMPTY_EDITOR);
+    };
+    const suspend = () => {
+      if (suspended || disposed || redirecting) return;
+      suspended = true;
+      // Clear the private editor before a pagehide/BFCache snapshot, not
+      // only on the later restore. No other owner's storage is deleted.
+      flushSync(() => {
+        revoke();
+        setAccountState("checking");
+        setSaveError("");
+      });
+    };
+    const fail = (message: string) => {
+      revoke();
+      setAccountState("error");
+      setSaveError(message);
+    };
+
+    const check = (explicit = false) => {
+      // A burst of visibility/focus/pageshow events must not create
+      // overlapping refresh-capable Auth requests in this document.
+      if (disposed || redirecting || request || pendingAction.current || document.hidden
+        || (!explicit && !suspended)) return;
+      suspended = false;
+      const controller = new AbortController();
+      request = controller;
+      setAccountState("checking");
+      if (explicit) setSaveError("");
+      const timeout = window.setTimeout(() => controller.abort(), IDENTITY_TIMEOUT_MS);
+      const current = () => !disposed && request === controller && !document.hidden;
+      const options = { cache: "no-store", credentials: "same-origin", signal: controller.signal } as const;
+      let failure = SESSION_UNAVAILABLE;
+      void (async () => {
+        // Strict Mode can synchronously tear down the first setup.
+        await Promise.resolve();
+        if (!current()) {
+          window.clearTimeout(timeout);
+          if (request === controller) request = null;
           return;
         }
-        if (session?.authenticated !== false || session.user !== null) throw new Error();
-        window.location.replace("/auth");
-      } catch {
-        if (cancelled) return;
-        setAccountState("error");
-        setSaveError(failure);
-      } finally {
-        window.clearTimeout(timeout);
-      }
-    })();
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timeout);
-      controller.abort();
+        try {
+          const auth = await fetch("/api/auth", options);
+          if (!auth.ok) throw new Error();
+          const session = await auth.json() as { authenticated?: unknown; user?: { id?: unknown } | null } | null;
+          if (!current()) return;
+          if (controller.signal.aborted) throw new Error();
+          const ownerId = session?.user?.id;
+          if (session?.authenticated === true && isCreatorAccountId(ownerId)) {
+            failure = PROFILE_UNAVAILABLE;
+            const response = await fetch("/api/account/character", options);
+            if (!response.ok) throw new Error();
+            const data = await response.json() as {
+              ok?: unknown; ownerId?: unknown; profile?: { characterAssetId?: unknown } | null; revision?: unknown;
+            } | null;
+            if (!current()) return;
+            if (controller.signal.aborted || data?.ok !== true || data.ownerId !== ownerId) throw new Error();
+            if (data.profile === null && data.revision === null) {
+              const draft = readAccountCreatorDraft(ownerId) ?? EMPTY_EDITOR;
+              apply(draft);
+              verifiedEditor.current = { ownerId, persistedFingerprint: editorFingerprint(draft) };
+              setAccountOwner(ownerId);
+              setAccountState("account");
+              return;
+            }
+            if (!isCharacterAssetId(data.profile?.characterAssetId) || typeof data.revision !== "number"
+              || !Number.isSafeInteger(data.revision) || data.revision < 1) throw new Error();
+            clearAccountCreatorDraft(ownerId);
+            redirecting = true;
+            window.location.replace("/rooms");
+            return;
+          }
+          if (session?.authenticated !== false || session.user !== null) throw new Error();
+          redirecting = true;
+          window.location.replace("/auth");
+        } catch {
+          if (current()) fail(failure);
+        } finally {
+          window.clearTimeout(timeout);
+          if (request === controller) request = null;
+        }
+      })();
     };
-  }, [identityAttempt]);
+    const visibility = () => document.hidden ? suspend() : check();
+    const focus = () => check();
+    const restore = (event: PageTransitionEvent) => {
+      if (!event.persisted) return;
+      // A BFCache restore must never reuse an old visibility receipt.
+      if (!suspended && !request) suspend();
+      check();
+    };
+    verifyAccount.current = check;
+    invalidateAccount.current = fail;
+    document.addEventListener("visibilitychange", visibility);
+    window.addEventListener("pagehide", suspend);
+    window.addEventListener("pageshow", restore);
+    window.addEventListener("blur", suspend);
+    window.addEventListener("focus", focus);
+    if (document.hidden) suspended = true; else check(true);
+    return () => {
+      disposed = true;
+      request?.abort();
+      verifyAccount.current = null;
+      invalidateAccount.current = null;
+      verifiedEditor.current = null;
+      document.removeEventListener("visibilitychange", visibility);
+      window.removeEventListener("pagehide", suspend);
+      window.removeEventListener("pageshow", restore);
+      window.removeEventListener("blur", suspend);
+      window.removeEventListener("focus", focus);
+    };
+  }, []);
 
-  const retryIdentity = () => {
-    setSaveError("");
-    setAccountState("checking");
-    setIdentityAttempt(previous => previous + 1);
-  };
-  const identityVerified = accountState === "account";
+  const retryIdentity = () => verifyAccount.current?.(true);
+  const identityVerified = accountState === "account" && accountOwner !== null;
+  const editorLocked = !identityVerified || saveBusy || logoutBusy;
 
   const selectCharacter = (assetId: CharacterAssetId) => {
     const next = getCharacterCatalogEntry(assetId);
@@ -301,7 +398,8 @@ export default function CharacterCreationV1() {
   };
 
   const logout = async () => {
-    if (!identityVerified || pendingAction.current) return;
+    const editor = verifiedEditor.current;
+    if (!editor || editor.ownerId !== accountOwner || !identityVerified || pendingAction.current) return;
     pendingAction.current = "logout";
     setLogoutBusy(true);
     setSaveError("");
@@ -317,6 +415,7 @@ export default function CharacterCreationV1() {
       if (controller.signal.aborted || !response.ok || result?.ok !== true) {
         throw new Error("Logout not confirmed");
       }
+      clearAccountCreatorDraft(editor.ownerId);
       window.location.replace("/auth");
     } catch {
       setSaveError(controller.signal.aborted
@@ -324,32 +423,63 @@ export default function CharacterCreationV1() {
         : "Không thể đăng xuất. Hãy thử lại.");
       setLogoutBusy(false);
       pendingAction.current = null;
+      verifyAccount.current?.();
     } finally {
       window.clearTimeout(timeout);
     }
   };
 
   const createCharacter = async () => {
-    if (!valid || pendingAction.current || !identityVerified
-      || (creatorCharacter.m3RigFamily && !m3PreviewReady)) return;
+    const editor = verifiedEditor.current;
+    if (!editor || editor.ownerId !== accountOwner || !valid || pendingAction.current
+      || !identityVerified || (creatorCharacter.m3RigFamily && !m3PreviewReady)) return;
     pendingAction.current = "save";
     setSaveBusy(true);
+    setSaveError("");
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), IDENTITY_TIMEOUT_MS);
+    let confirmed = false;
     try {
       const response = await fetch("/api/account/character", {
-        method: "POST", cache: "no-store",
+        method: "POST", cache: "no-store", credentials: "same-origin", signal: controller.signal,
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ profile, expectedRevision: null }),
+        body: JSON.stringify({ profile, expectedRevision: null, expectedOwnerId: editor.ownerId }),
       });
-      const result = await response.json() as { ok?: boolean; revision?: number; error?: string };
-      if (!response.ok || !result.ok || !Number.isInteger(result.revision)) {
-        throw new Error(result.error ?? "Không lưu được nhân vật vào tài khoản.");
+      const result = await response.json() as {
+        ok?: unknown; ownerId?: unknown; revision?: number; error?: string; code?: unknown;
+      } | null;
+      if (verifiedEditor.current !== editor) return;
+      if (controller.signal.aborted) throw new Error("Chưa xác nhận đã lưu. Hãy thử lại.");
+      if (response.status === 401 || result?.code === "CHARACTER_OWNER_MISMATCH"
+        || (response.ok && result?.ownerId !== editor.ownerId)) {
+        invalidateAccount.current?.(PROFILE_UNAVAILABLE);
+        return;
       }
+      if (!response.ok || result?.ok !== true || !Number.isSafeInteger(result.revision)
+        || (result.revision ?? 0) < 1) {
+        if (response.status >= 500 || response.ok) {
+          // An unavailable or incomplete receipt does not prove the write failed.
+          // Require a new identity/profile read before offering another Save.
+          invalidateAccount.current?.("Chưa xác nhận đã lưu. Hãy thử lại.");
+          return;
+        }
+        setSaveError(result?.error ?? "Không lưu được nhân vật vào tài khoản.");
+        return;
+      }
+      confirmed = true;
+      clearAccountCreatorDraft(editor.ownerId);
       window.location.replace("/rooms");
-    } catch (cause) {
-      setSaveError(cause instanceof Error ? cause.message : "Không lưu được nhân vật.");
+    } catch {
+      if (verifiedEditor.current === editor) {
+        invalidateAccount.current?.("Chưa xác nhận đã lưu. Hãy thử lại.");
+      }
     } finally {
-      pendingAction.current = null;
-      setSaveBusy(false);
+      window.clearTimeout(timeout);
+      if (!confirmed) {
+        pendingAction.current = null;
+        setSaveBusy(false);
+        verifyAccount.current?.();
+      }
     }
   };
 
@@ -357,7 +487,7 @@ export default function CharacterCreationV1() {
   // The legacy GLB creator retains its existing presentation until migration.
 
   const optionsPanel = optionsOpen ? (
-            <section aria-label="Tuỳ chọn tạo nhân vật" className={[styles.optionsOverlay, creatorWardrobe ? styles.creatorControlPanel : ""].filter(Boolean).join(" ")} data-testid="c1-category-options">
+            <section inert={editorLocked} aria-label="Tuỳ chọn tạo nhân vật" className={[styles.optionsOverlay, creatorWardrobe ? styles.creatorControlPanel : ""].filter(Boolean).join(" ")} data-testid="c1-category-options">
               <button aria-label="Đóng tuỳ chọn" className={styles.optionsClose} onClick={() => setOptionsOpen(false)} type="button">×</button>
           <div className={styles.panelTitle}>
             <div><span>M3 · DROPHUNTER + NEUROHACKER</span><strong>{TABS.find(item => item.id === tab)?.label}</strong></div>
@@ -553,7 +683,7 @@ export default function CharacterCreationV1() {
           </button>}
         </header>
 
-        <div className={styles.hero}>
+        <div className={styles.hero} inert={editorLocked}>
           <nav className={[styles.rail, creatorWardrobe ? styles.m3Rail : ""].filter(Boolean).join(" ")} aria-label="Tuỳ chỉnh nhân vật">
             {TABS.filter(item => item.id !== "accessory" || !creatorWardrobe).map(item => (
               <button
@@ -611,6 +741,7 @@ export default function CharacterCreationV1() {
               <input
                 aria-label="Tên nhân vật"
                 ref={nameInputRef}
+                disabled={editorLocked}
                 maxLength={14}
                 onChange={event => { setName(event.target.value); }}
                 onFocus={() => setEditingName(true)}
@@ -619,7 +750,7 @@ export default function CharacterCreationV1() {
                 value={name}
               />
             </div>
-            <button aria-label="Sửa tên nhân vật" className={styles.editName} onClick={() => nameInputRef.current?.focus()} type="button"><CreatorIcon kind="edit" /></button>
+            <button aria-label="Sửa tên nhân vật" disabled={editorLocked} className={styles.editName} onClick={() => nameInputRef.current?.focus()} type="button"><CreatorIcon kind="edit" /></button>
             <small className={styles.nameCounter}>{name.length}/14</small>
           </div>
 

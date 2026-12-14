@@ -63,7 +63,7 @@ test("Confirmed new Creator asks for a name without importing a legacy Guest dra
   } }));
   await page.route(origin + "/api/account/character", route => {
     expect(route.request().method()).toBe("GET");
-    return route.fulfill({ json: { ok: true, profile: null, revision: null } });
+    return route.fulfill({ json: { ok: true, ownerId: "f5e5cc1e-5e39-429a-9f4d-31f14c298053", profile: null, revision: null } });
   });
   await page.addInitScript((key) => localStorage.setItem(key,JSON.stringify({
     version:1,gender:"female",characterAssetId:"c1-casual-grace",hairStyle:"female-long-01",hairColor:"brown",skinTone:"warm",face:"basic-01",name:"InvalidVariant",
@@ -86,7 +86,7 @@ test("M3 chrome has four SVG categories, wardrobe controls and editable name", a
   await page.route("**/api/auth", route => route.fulfill({ json: {
     authenticated: true, user: { id: "f5e5cc1e-5e39-429a-9f4d-31f14c298053" },
   } }));
-  await page.route("**/api/account/character", route => route.fulfill({ json: { ok: true, profile: null, revision: null } }));
+  await page.route("**/api/account/character", route => route.fulfill({ json: { ok: true, ownerId: "f5e5cc1e-5e39-429a-9f4d-31f14c298053", profile: null, revision: null } }));
   await page.setViewportSize({width:390,height:740});
   await page.goto("/character/create");
   const root=page.getByTestId("c2-character-creation"),rail=railOf(page);
@@ -116,7 +116,7 @@ test("Saved account character cannot be replaced by guest draft in Creator",asyn
   const profile={...DEFAULT_CHARACTER_CREATION_PROFILE,name:"ExistingQA",m3Outfit:{top:"lightshirt",bottom:"sportshorts"}};
   await page.unroute("**/api/auth");
   await page.route("**/api/auth",r=>r.fulfill({json:{authenticated:true,user:{id:"00000000-0000-4000-8000-000000000001"}}}));
-  await page.route("**/api/account/character",r=>r.fulfill({json:{ok:true,profile,revision:2}}));
+  await page.route("**/api/account/character",r=>r.fulfill({json:{ok:true,ownerId:"00000000-0000-4000-8000-000000000001",profile,revision:2}}));
   await page.addInitScript(key=>localStorage.setItem(key,"stale guest draft"),profileKey);
   await page.goto("/character/create");
   await expect(page).toHaveURL(/\/rooms$/);
@@ -148,7 +148,7 @@ test("Confirmed logout from Creator restores document scroll ownership",async({p
     }
     return route.fulfill({ json: { authenticated: true, user: { id: "f5e5cc1e-5e39-429a-9f4d-31f14c298053" } } });
   });
-  await page.route("**/api/account/character", route => route.fulfill({ json: { ok: true, profile: null, revision: null } }));
+  await page.route("**/api/account/character", route => route.fulfill({ json: { ok: true, ownerId: "f5e5cc1e-5e39-429a-9f4d-31f14c298053", profile: null, revision: null } }));
   await page.route(origin + "/auth", route => route.fulfill({ contentType: "text/html", body: "<title>Fixture login</title>" }));
   await page.goto("/character/create");
   await expect.poll(()=>page.evaluate(()=>document.documentElement.style.overflow)).toBe("hidden");

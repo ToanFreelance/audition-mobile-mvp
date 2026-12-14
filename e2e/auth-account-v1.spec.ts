@@ -141,6 +141,7 @@ test("authenticated account rejects malicious M3 outfits without creating a row"
   };
   try {
     const source = request("/api/account/character", "POST", {
+      expectedOwnerId: "11111111-1111-4111-8111-111111111111",
       profile: {
         version: 1, gender: "female", characterAssetId: "m3-drophunter", name: "Dancer",
         hairStyle: "short", hairColor: "original", skinTone: "originalskin",
