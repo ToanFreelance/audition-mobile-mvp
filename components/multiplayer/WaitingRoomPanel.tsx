@@ -424,6 +424,12 @@ export default function WaitingRoomPanel({
     if (!panel && dialog?.open) dialog.close();
   }, [goldenEntry, panel, room.status]);
   const [songDraft, setSongDraft] = useState(room.selectedSongId ?? "aloha");
+  const songPendingRef = useRef(false);
+  const songStatusRef = useRef<HTMLParagraphElement>(null);
+  const songCloseRef = useRef<HTMLButtonElement>(null);
+  const [songPending, setSongPending] = useState(false);
+  const [songFeedback, setSongFeedback] = useState<string | null>(null);
+  const [songNeedsRefresh, setSongNeedsRefresh] = useState(false);
   // Draft/confirmation remains local to the legacy lobby QA surface.
   const [stageDraft, setStageDraft] = useState(room.selectedStageId);
   const stagePendingRef = useRef(false);
@@ -2207,11 +2213,85 @@ export default function WaitingRoomPanel({
     setActionNotice(null);
   };
 
+  const refreshSongAuthority = async (roomId: string) => {
+    setSongNeedsRefresh(true);
+    try {
+      const current = await fetchRoomSnapshot(roomId);
+      if (current.revision < roomRef.current.revision) return false;
+      adoptServerSnapshot(current);
+      setSongNeedsRefresh(false);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const canSelectGoldenSong = Boolean(syncOptions) && hostView && room.status === "waiting" && !songNeedsRefresh
+    && canonicalVerified && browserOnline
+    && !frozenMatchManifest && !startIntentPending && !leaveIntentPending && !leftRoom;
+
   const openSongPicker = () => {
-    if (!hostView || frozenMatchManifest) return;
-    setSongDraft(room.selectedSongId ?? "aloha");
+    if (!hostView || frozenMatchManifest || songPendingRef.current) return;
+    if (!goldenEntry) setSongDraft(room.selectedSongId ?? "aloha");
+    setSongFeedback(null);
     setSongSearch("");
     setPanel("song");
+    if (goldenEntry && songNeedsRefresh) {
+      setSongFeedback("Đang kiểm tra lại bài đang chọn…");
+      void refreshSongAuthority(room.roomId).then(verified => {
+        setSongFeedback(verified ? null : "Chưa xác minh được phòng. Đóng và mở lại để kiểm tra.");
+      });
+    }
+  };
+
+  // Keep keyboard focus in the drawer when a pending row becomes disabled.
+  useEffect(() => {
+    if (goldenEntry && panel === "song" && !songPending && songFeedback
+      && document.activeElement === songStatusRef.current) {
+      songCloseRef.current?.focus({ preventScroll: true });
+    }
+  }, [goldenEntry, panel, songPending, songFeedback]);
+
+  const selectGoldenSong = async (songId: string, trigger: HTMLButtonElement) => {
+    const current = roomRef.current;
+    if (!goldenEntry || !canSelectGoldenSong || !syncOptions || songPendingRef.current
+      || navigator.onLine === false || canonicalSyncRef.current?.key !== syncKey
+      || canonicalSyncRef.current?.state !== "verified" || transportRef.current?.status !== "connected"
+      || current.status !== "waiting" || current.matchStart || current.roomId !== syncOptions.roomId
+      || current.hostParticipantId !== syncOptions.participantId || !SONGS.some(song => song.id === songId && song.playable)) return;
+
+    if (songId === current.selectedSongId) {
+      setPanel(active => active === "song" ? null : active);
+      return;
+    }
+
+    // Reserve synchronously: two taps in the same render must not send two writes.
+    songPendingRef.current = true;
+    if (document.activeElement === trigger) songStatusRef.current?.focus({ preventScroll: true });
+    setSongPending(true);
+    setSongFeedback(null);
+    try {
+      const result = await runServerMutation({
+        action: "song",
+        expectedRevision: current.revision,
+        actorParticipantId: current.hostParticipantId,
+        songId,
+      }, "Giữ nguyên trạng thái sẵn sàng.");
+      if (result.conflict || roomRef.current.selectedSongId !== songId) {
+        setSongFeedback("Phòng vừa thay đổi. Kiểm tra lại bài đang chọn.");
+        return;
+      }
+      setPanel(active => active === "song" ? null : active);
+    } catch {
+      // A lost reply is not a denial. Reconcile once, never resend this action.
+      const verified = await refreshSongAuthority(current.roomId);
+      setSongFeedback(verified
+        ? "Không nhận được xác nhận đổi bài. Đã kiểm tra lại bài đang chọn."
+        : "Chưa xác minh được phòng. Đóng và mở lại để kiểm tra.");
+    } finally {
+      songPendingRef.current = false;
+      setSongPending(false);
+    }
   };
 
   const confirmSong = () => {
@@ -2248,7 +2328,8 @@ export default function WaitingRoomPanel({
   };
 
   const closePicker = () => {
-    if (panel !== "stage" || !stagePendingRef.current) setPanel(null);
+    if ((panel === "stage" && stagePendingRef.current) || (panel === "song" && songPendingRef.current)) return;
+    setPanel(null);
   };
 
   const selectStage = async (event: React.MouseEvent<HTMLButtonElement>) => {
@@ -2611,10 +2692,10 @@ export default function WaitingRoomPanel({
   );
   const renderPanel = () => (<>
 {panel === "song" && (
-              <section className={`${styles.sheet} ${styles.songSheet}`}>
+              <section className={`${styles.sheet} ${styles.songSheet}`} aria-busy={goldenEntry && songPending}>
                 <div className={styles.sheetHeader}>
                   <div><small>THƯ VIỆN</small><strong>{goldenEntry ? "Chọn nhạc" : "Song Picker"}</strong></div>
-                  <button onClick={() => setPanel(null)} aria-label="Đóng" type="button">×</button>
+                  <button ref={songCloseRef} onClick={closePicker} disabled={goldenEntry && songPending} aria-label="Đóng" type="button">×</button>
                 </div>
                 <div className={styles.songTabs}>
                   <button className={styles.chipActive} type="button">Tất cả</button>
@@ -2629,12 +2710,14 @@ export default function WaitingRoomPanel({
                 <div className={styles.songList}>
                   {filteredSongs.map(song => (
                     <button
-                      className={songDraft === song.id ? styles.songRowSelected : styles.songRow}
-                      disabled={!song.playable}
+                      className={(goldenEntry ? room.selectedSongId : songDraft) === song.id ? styles.songRowSelected : styles.songRow}
+                      disabled={!song.playable || (goldenEntry && songPending)}
+                      aria-disabled={goldenEntry && song.playable && !canSelectGoldenSong ? true : undefined}
+                      tabIndex={goldenEntry && song.playable && !canSelectGoldenSong ? -1 : undefined}
                       data-testid={`song-option-${song.id}`}
                       key={song.id}
-                      aria-pressed={songDraft === song.id}
-                      onClick={() => setSongDraft(song.id)}
+                      aria-pressed={(goldenEntry ? room.selectedSongId : songDraft) === song.id}
+                      onClick={event => { if (goldenEntry) void selectGoldenSong(song.id, event.currentTarget); else setSongDraft(song.id); }}
                       type="button"
                     >
                       <span className={styles.songThumb}>{song.accent}</span>
@@ -2644,11 +2727,20 @@ export default function WaitingRoomPanel({
                     </button>
                   ))}
                 </div>
-                {goldenEntry && <p className={styles.sheetHint}>Đổi nhạc vẫn giữ nguyên trạng thái sẵn sàng.</p>}
-                <div className={styles.sheetActions}>
-                  <button disabled={goldenEntry} className={styles.randomButton} type="button">⤨ Ngẫu nhiên</button>
-                  <button className={styles.confirmButton} data-testid="song-confirm" disabled={!SONGS.find(song => song.id === songDraft)?.playable} onClick={confirmSong} type="button">✓ Xác nhận</button>
-                </div>
+                {goldenEntry ? (
+                  <>
+                    <p className={styles.sheetHint}>Đổi nhạc vẫn giữ nguyên trạng thái sẵn sàng.</p>
+                    <p ref={songStatusRef} className={styles.sheetHint} role="status" tabIndex={-1} data-testid="song-picker-status">
+                      {songPending ? "Đang xác nhận bài nhạc…" : songFeedback
+                        ?? (canSelectGoldenSong ? "Chạm vào bài nhạc để chọn ngay." : "Chờ kết nối phòng để chọn nhạc.")}
+                    </p>
+                  </>
+                ) : (
+                  <div className={styles.sheetActions}>
+                    <button className={styles.randomButton} type="button">⤨ Ngẫu nhiên</button>
+                    <button className={styles.confirmButton} data-testid="song-confirm" disabled={!SONGS.find(song => song.id === songDraft)?.playable} onClick={confirmSong} type="button">✓ Xác nhận</button>
+                  </div>
+                )}
               </section>
             )}
 
