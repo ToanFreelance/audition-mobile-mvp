@@ -61,6 +61,7 @@ export function claimedRoomActor(body: Record<string, unknown>): string | null {
     case "heartbeat": case "song": case "stage": case "mode":
     case "open-slot": case "close-slot": case "kick": case "start-preload":
     case "preload-loading": case "preload-failed": case "loaded":
+    case "cancel-preload": case "leave-preload":
     case "issue-countdown": case "enter-playing":
       return typeof body.actorParticipantId === "string" ? body.actorParticipantId : null;
     default: return null;

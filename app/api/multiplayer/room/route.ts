@@ -19,6 +19,7 @@ import {
   beginLobbyCountdown,
   beginLobbyPlaying,
   beginCanonicalLobbyPreload,
+  cancelLobbyPreloadBeforeEpoch,
   markLobbyParticipantLoadFailed,
   markLobbyParticipantLoading,
 } from "../../../../multiplayer/lobby-start-handoff";
@@ -86,6 +87,15 @@ type RoomMutationBody =
       actorParticipantId: string;
       startRevision: number;
       manifest: MatchManifest;
+    }
+  | {
+      action: "cancel-preload" | "leave-preload";
+      roomId: string;
+      expectedRevision: number;
+      actorParticipantId: string;
+      matchId: string;
+      roomRevision: number;
+      startRevision: number;
     }
   | {
       action: "preload-loading";
@@ -367,6 +377,9 @@ function mutateRoom(row: StoredRoomRow, body: Exclude<RoomMutationBody, { action
         body.manifest,
         body.startRevision,
       );
+    case "cancel-preload":
+    case "leave-preload":
+      return cancelLobbyPreloadBeforeEpoch(room, body.actorParticipantId, body, body.action);
     case "preload-loading":
       return markLobbyParticipantLoading(
         room,
@@ -539,6 +552,14 @@ function parseBody(value: unknown): RoomMutationBody | null {
   if (body.action === "create") return body as RoomMutationBody;
   if (typeof body.roomId !== "string") return null;
   if (!roomIdIsSafe(body.roomId)) return null;
+  if (body.action === "cancel-preload" || body.action === "leave-preload") {
+    if (typeof body.actorParticipantId !== "string" || !body.actorParticipantId
+      || typeof body.matchId !== "string" || !body.matchId
+      || !Number.isSafeInteger(body.expectedRevision) || (body.expectedRevision as number) < 1
+      || !Number.isSafeInteger(body.roomRevision) || (body.roomRevision as number) < 1
+      || !Number.isSafeInteger(body.startRevision) || (body.startRevision as number) < 1
+      || "participantId" in body || "targetParticipantId" in body) return null;
+  }
   return body as RoomMutationBody;
 }
 

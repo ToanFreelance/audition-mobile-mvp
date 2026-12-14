@@ -149,6 +149,46 @@ function requireActivePreload(
   return restoreRoomMatchStartSession(binding, room.participants);
 }
 
+/** Pure transition. The room route commits it against the same revision as epoch issue. */
+export function cancelLobbyPreloadBeforeEpoch(
+  room: RoomState,
+  actorParticipantId: string,
+  identity: LobbyPreloadIdentity,
+  action: "cancel-preload" | "leave-preload",
+): RoomState {
+  const session = requireActivePreload(room, identity);
+  if (session.phase !== "preloading" || session.startAtServerMs !== null) {
+    throw new Error("Preload cannot be cancelled after shared epoch issue.");
+  }
+
+  const actor = room.participants.find(participant => participant.participantId === actorParticipantId);
+  const isCurrentHost = actor?.kind === "human" && actor.role === "host"
+    && room.hostParticipantId === actorParticipantId;
+  const isHumanGuest = actor?.kind === "human" && actor.role === "guest"
+    && room.hostParticipantId !== actorParticipantId;
+  if ((action === "cancel-preload" && !isCurrentHost)
+    || (action === "leave-preload" && !isHumanGuest)) {
+    throw new Error("Actor cannot perform this preload action.");
+  }
+
+  const departing = action === "leave-preload" ? actorParticipantId : null;
+  const participants: RoomParticipant[] = room.participants
+    .filter(participant => participant.participantId !== departing)
+    .map(participant => {
+      if (participant.kind === "bot") return participant;
+      return participant.role === "guest"
+        ? { ...participant, readyState: "not-ready", loadState: "idle" }
+        : { ...participant, loadState: "idle" };
+    });
+  const slots = departing === null ? room.slots : room.slots.map(slot =>
+    slot.state === "occupied" && slot.participantId === departing
+      ? { slotIndex: slot.slotIndex, state: "open" as const }
+      : slot);
+  return {
+    ...room, status: "waiting", matchStart: null, participants, slots, revision: room.revision + 1,
+  };
+}
+
 export function markLobbyParticipantLoading(
   room: RoomState,
   actorParticipantId: string,

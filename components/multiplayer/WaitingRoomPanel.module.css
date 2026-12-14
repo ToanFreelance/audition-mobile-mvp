@@ -1993,3 +1993,5 @@ button.goldenCard:disabled{opacity:.65}
   color:white;border:1.5px solid currentColor;border-radius:50%;background:var(--wr-selected-glow);
   box-shadow:0 0 4px #fe68ff,inset 0 0 5px #e730ff;
 }
+
+.preloadAudioButton.preparingExitButton { min-height: 44px; max-width: 100%; }

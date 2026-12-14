@@ -338,6 +338,27 @@ function modeLabel(modeId: string) {
   return modeId === "solo-easy-battle" ? "Solo Easy" : modeId === "team-easy" ? "Team Easy" : modeId;
 }
 
+function activePreloadExit(room: RoomState, participantId: string) {
+  const binding = room.matchStart;
+  const actor = room.participants.find(item => item.participantId === participantId);
+  if (room.status !== "preloading" || binding?.phase !== "preloading"
+    || binding.startAtServerMs != null || !actor || actor.kind !== "human"
+    || !binding.manifest.participants.some(item => item.participantId === participantId)) return null;
+  if (actor.role === "host" ? room.hostParticipantId !== participantId : room.hostParticipantId === participantId) return null;
+  return {
+    key: JSON.stringify([room.roomId, binding.matchId, binding.roomRevision, binding.startRevision, participantId]),
+    roomId: room.roomId,
+    actorParticipantId: participantId,
+    action: actor.role === "host" ? "cancel-preload" as const : "leave-preload" as const,
+    matchId: binding.matchId,
+    roomRevision: binding.roomRevision,
+    startRevision: binding.startRevision,
+    expectedRevision: room.revision,
+  };
+}
+type PreloadExitIntent = NonNullable<ReturnType<typeof activePreloadExit>>;
+type PreloadExitNotice = { key: string; message: string; unresolvedRevision?: number };
+
 function roomRevisionReason(action: unknown): "participant" | "song" | "mode" | "slot" | "other" {
   if (action === "join" || action === "ready" || action === "leave"
     || action === "kick" || action === "transfer-host") return "participant";
@@ -496,6 +517,17 @@ export default function WaitingRoomPanel({
   const roomRef = useRef(room);
   const transportRef = useRef<SupabaseRealtimeRoomTransport | null>(null);
   const preloadAttemptRef = useRef<string | null>(null);
+  const preloadExitInFlightRef = useRef<object | null>(null);
+  const preloadExitMountedRef = useRef(false);
+  const [preloadExitPending, setPreloadExitPending] = useState(false);
+  const [preloadExitNotice, setPreloadExitNotice] = useState<PreloadExitNotice | null>(null);
+  useEffect(() => {
+    preloadExitMountedRef.current = true;
+    return () => {
+      preloadExitMountedRef.current = false;
+      preloadExitInFlightRef.current = null;
+    };
+  }, []);
   // Local presentation latency only. Do not persist participant/room IDs
   // or use this monotonic timestamp for gameplay timing.
   const launchObservationRef = useRef<{
@@ -1198,6 +1230,130 @@ export default function WaitingRoomPanel({
     }
     return result;
   };
+
+  const exitPreparingStage = async (readOnly: boolean) => {
+    if (!initialSync?.entryFlow || !syncOptions || !navigator.onLine
+      || canonicalSyncRef.current?.key !== syncKey || canonicalSyncRef.current?.state !== "verified"
+      || transportRef.current?.status !== "connected" || preloadExitInFlightRef.current) return;
+    const intent = activePreloadExit(roomRef.current, syncOptions.participantId);
+    if (!intent) return;
+    const unresolved = preloadExitNotice?.key === intent.key ? preloadExitNotice.unresolvedRevision : undefined;
+    if (readOnly !== (unresolved !== undefined)) return;
+    const operation = {};
+    const current = () => preloadExitMountedRef.current && preloadExitInFlightRef.current === operation;
+    preloadExitInFlightRef.current = operation;
+    setPreloadExitPending(true);
+    setPreloadExitNotice(preloadExitNotice => preloadExitNotice?.key === intent.key ? preloadExitNotice : null);
+
+    const receiptApplied = (snapshot: RoomState, attempted: PreloadExitIntent) => {
+      const included = snapshot.participants.some(item => item.participantId === attempted.actorParticipantId);
+      return snapshot.status === "waiting" && !snapshot.matchStart
+        && (attempted.action === "leave-preload" ? !included : included);
+    };
+    const assertCurrentSnapshot = (snapshot: RoomState) => {
+      if (snapshot.roomId !== intent.roomId || snapshot.revision < roomRef.current.revision) {
+        throw new Error("Stale or different room response.");
+      }
+    };
+    const adopt = (snapshot: RoomState) => {
+      assertCurrentSnapshot(snapshot);
+      adoptServerSnapshot(snapshot);
+    };
+    const finish = async (snapshot: RoomState) => {
+      assertCurrentSnapshot(snapshot);
+      const announce = () => {
+        const transport = transportRef.current;
+        if (transport?.status !== "connected") return;
+        return transport.send({
+          kind: "room-revision", roomRevision: snapshot.revision, reason: "participant",
+        }).catch(() => undefined);
+      };
+      if (intent.action === "cancel-preload") {
+        // The Host stays connected. A dropped discovery hint must not keep
+        // a Host in Preparing after the server has confirmed cancellation.
+        adopt(snapshot);
+        setPreloadExitNotice(null);
+        setSyncDetail("Đã trở lại phòng chờ.");
+        void announce();
+        return;
+      }
+      // REST is the authority. Bounded ACK gives frozen peers a chance to
+      // learn the revision before a departing Guest closes its connection.
+      await announce();
+      if (!current() || roomRef.current.roomId !== intent.roomId) return;
+      if (snapshot.revision >= roomRef.current.revision) adopt(snapshot);
+      const latest = roomRef.current;
+      setPreloadExitNotice(null);
+      // An accepted receipt can be superseded while its hint is in flight.
+      if (latest.participants.some(item => item.participantId === intent.actorParticipantId)) return;
+      setLeftRoom(true);
+      transportRef.current?.disconnect();
+      window.location.assign("/rooms");
+    };
+    const reconcile = async (unresolvedRevision: number | undefined) => {
+      try {
+        const snapshot = await fetchRoomSnapshot(intent.roomId);
+        if (!current()) return;
+        if (receiptApplied(snapshot, intent) && snapshot.revision > intent.expectedRevision) {
+          await finish(snapshot);
+          return;
+        }
+        adopt(snapshot);
+        const sameAttempt = activePreloadExit(snapshot, intent.actorParticipantId)?.key === intent.key;
+        if (!sameAttempt) {
+          setPreloadExitNotice(null);
+          return;
+        }
+        // An unchanged read after a timeout does not prove the old CAS didn't reach
+        // the server. Keep this attempt read-only until a later revision fences it.
+        const stillUnresolved = unresolvedRevision !== undefined && snapshot.revision <= unresolvedRevision;
+        setPreloadExitNotice({
+          key: intent.key,
+          message: stillUnresolved
+            ? "Chưa xác nhận được kết quả. Hãy kiểm tra lại trạng thái phòng."
+            : "Phòng vừa cập nhật. Bạn có thể chọn lại thao tác.",
+          unresolvedRevision: stillUnresolved ? unresolvedRevision : undefined,
+        });
+      } catch {
+        if (current()) setPreloadExitNotice({
+          key: intent.key,
+          message: "Chưa xác minh được trạng thái phòng. Hãy đồng bộ lại.",
+          unresolvedRevision: unresolvedRevision ?? intent.expectedRevision,
+        });
+      }
+    };
+
+    try {
+      if (readOnly) {
+        await reconcile(unresolved);
+        return;
+      }
+      const { action, roomId, actorParticipantId, matchId, roomRevision, startRevision, expectedRevision } = intent;
+      const result = await postRoomMutation({
+        action, roomId, actorParticipantId, matchId, roomRevision, startRevision, expectedRevision,
+      });
+      if (!current()) return;
+      if (result.conflict) {
+        adopt(result.snapshot);
+        await reconcile(undefined);
+        return;
+      }
+      if (result.snapshot.revision !== intent.expectedRevision + 1 || !receiptApplied(result.snapshot, intent)) {
+        throw new Error("Unexpected preparing-stage receipt.");
+      }
+      await finish(result.snapshot);
+    } catch {
+      if (current()) await reconcile(intent.expectedRevision);
+    } finally {
+      if (current()) {
+        preloadExitInFlightRef.current = null;
+        setPreloadExitPending(false);
+      }
+    }
+  };
+  const preparingExit = initialSync?.entryFlow && syncOptions && canonicalVerified && browserOnline && !leftRoom
+    ? activePreloadExit(room, syncOptions.participantId) : null;
+  const preparingExitNotice = preparingExit && preloadExitNotice?.key === preparingExit.key ? preloadExitNotice : null;
 
   const retryClockSynchronization = () => {
     // Explicit owner/user gesture only after a terminal sampling failure.
@@ -3232,6 +3388,25 @@ export default function WaitingRoomPanel({
                     {gameplayHandoffError}
                   </small>
                 )}
+              </div>
+            )}
+            {preparingExit && (
+              <div className={styles.preloadAudioState} data-testid="preparing-exit-controls">
+                {preparingExitNotice && (
+                  <small role="status" className={styles.preloadAudioError}>{preparingExitNotice.message}</small>
+                )}
+                <button
+                  className={`${styles.preloadAudioButton} ${styles.preparingExitButton}`}
+                  data-testid={preparingExitNotice?.unresolvedRevision !== undefined
+                    ? "preparing-exit-readback" : preparingExit.action}
+                  type="button"
+                  disabled={preloadExitPending}
+                  onClick={() => void exitPreparingStage(preparingExitNotice?.unresolvedRevision !== undefined)}
+                >
+                  {preloadExitPending ? "ĐANG XÁC MINH…"
+                    : preparingExitNotice?.unresolvedRevision !== undefined ? "KIỂM TRA TRẠNG THÁI"
+                    : preparingExit.action === "cancel-preload" ? "HỦY BẮT ĐẦU" : "RỜI PHÒNG"}
+                </button>
               </div>
             )}
             {syncOptions && !canonicalVerified && (
