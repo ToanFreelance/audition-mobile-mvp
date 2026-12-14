@@ -13,7 +13,7 @@ import {
   type MatchLoadedAck,
   type MatchStartSession,
 } from "./match-start-protocol";
-import { matchManifestMatchesRoom } from "./lobby-match-freeze";
+import { generateLobbyMatchSeed, matchManifestMatchesRoom } from "./lobby-match-freeze";
 import {
   beginRoomCountdown,
   beginRoomPlaying,
@@ -306,4 +306,21 @@ export function beginLobbyPreload(
   const nextRoom = beginRoomPreloading(room, actorParticipantId, binding);
 
   return { room: nextRoom, session, binding };
+}
+
+/** Only the canonical START mutation calls this, before its existing CAS. */
+export function beginCanonicalLobbyPreload(
+  room: RoomState,
+  actorParticipantId: string,
+  draft: MatchManifest,
+  startRevision: number,
+  drawSeed: () => number = generateLobbyMatchSeed,
+): RoomState {
+  // Preserve all existing host, readiness, revision and manifest validation.
+  const transition = beginLobbyPreload(room, actorParticipantId, draft, startRevision);
+  const gameplay = Object.freeze({ ...transition.binding.manifest.gameplay, seed: drawSeed() });
+  const manifest = Object.freeze({ ...transition.binding.manifest, gameplay });
+  const matchStart = Object.freeze({ ...transition.binding, manifest });
+  // No seed is published until the existing room CAS commits this snapshot.
+  return { ...transition.room, matchStart };
 }

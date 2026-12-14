@@ -4,6 +4,10 @@ import type { MatchManifest, RoomState } from "./types";
 
 export type LobbyMatchFreezeInput = Parameters<typeof createMatchManifest>[1];
 
+export function generateLobbyMatchSeed(): number {
+  return globalThis.crypto.getRandomValues(new Uint32Array(1))[0];
+}
+
 export function freezeLobbyMatch(
   room: RoomState,
   actorParticipantId: string,
