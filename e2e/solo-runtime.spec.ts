@@ -402,3 +402,67 @@ test('Q-G6 solo early incomplete SPACE resolves one MISS, and zone entry with in
   complete.at(zoneEntryMs(valid.targetSpaceMs, complete.chart.bpm) + 1);
   expect(complete.runtime.handleSpace()).toBe('bad');
 });
+
+for (const [bpm, start, edge] of [
+  [101.0504, 10083, 'entry'],
+  [101.0544, 10060, 'exit'],
+] as const) {
+  for (const outside of [false, true]) {
+    test(`complete T3 command at ${bpm} ${edge} (${outside ? 'outside' : 'inclusive'})`, () => {
+      const judgements: Array<{ judgement: string; turn: number }> = [];
+      const f = fixture(277432, false, bpm, start, {
+        onJudgement: (judgement, _streak, meta) => {
+          judgements.push({ judgement, turn: meta.absoluteTurn });
+        },
+      });
+      for (let turn = 0; turn < 3; turn += 1) expect(f.hit()).toBe('perfect');
+      f.show();
+      expect(f.runtime.currentTurn.absoluteTurn).toBe(3);
+      for (const token of f.runtime.arrowCommand) {
+        expect(f.runtime.handleDirection(token.requiredDirection)).toBe(true);
+      }
+
+      const target = f.runtime.currentTurn.targetSpaceMs;
+      const boundary = edge === 'entry' ? zoneEntryMs(target, bpm) : zoneExitMs(target, bpm);
+      // A positive overshoot of the exit is resolved once by advance() before SPACE.
+      const sampledAt = boundary + (outside ? (edge === 'entry' ? -0.001 : 0.001) : 0);
+      f.at(sampledAt);
+      const result = f.runtime.handleSpace();
+      expect(result).toBe(outside ? (edge === 'entry' ? 'miss' : null) : 'bad');
+      expect(judgements.slice(3)).toEqual([{ judgement: outside ? 'miss' : 'bad', turn: 3 }]);
+      expect(f.runtime.stats.bad).toBe(outside ? 0 : 1);
+      expect(f.runtime.stats.miss).toBe(outside ? 1 : 0);
+    });
+  }
+}
+
+test('Q-G14 accepts the nearest representable time inside the early edge', () => {
+  const bpm = 99.76;
+  const f = fixture(277432, false, bpm, 25600);
+  for (let turn = 0; turn < 3; turn += 1) expect(f.hit()).toBe('perfect');
+  f.show();
+  expect(f.runtime.currentTurn.absoluteTurn).toBe(3);
+  f.runtime.arrowCommand.forEach(token => expect(f.runtime.handleDirection(token.requiredDirection)).toBe(true));
+  const entry = zoneEntryMs(f.runtime.currentTurn.targetSpaceMs, bpm);
+  const bits = new DataView(new ArrayBuffer(8));
+  bits.setFloat64(0, entry);
+  bits.setBigUint64(0, bits.getBigUint64(0) + BigInt(1));
+  f.at(bits.getFloat64(0));
+  expect(f.runtime.handleSpace()).toBe('bad');
+  expect(f.runtime.stats.bad).toBe(1);
+});
+
+test('Q-G14 judges the authorized audio sample without reading a later one', () => {
+  const marks: string[] = [];
+  const f = fixture(277432, false, 101.0544, 10060, {
+    onJudgement: judgement => marks.push(judgement),
+  });
+  for (let turn = 0; turn < 3; turn += 1) expect(f.hit()).toBe('perfect');
+  f.show();
+  f.runtime.arrowCommand.forEach(token => expect(f.runtime.handleDirection(token.requiredDirection)).toBe(true));
+  const accepted = zoneExitMs(f.runtime.currentTurn.targetSpaceMs, f.chart.bpm) - 0.01;
+  let reads = 0;
+  f.runtime.setTimeSource(() => ++reads <= 2 ? accepted : accepted + 0.1);
+  expect(f.runtime.handleSpace()).toBe('bad');
+  expect(marks).toEqual(['perfect', 'perfect', 'perfect', 'bad']);
+});

@@ -171,7 +171,15 @@ export class RhythmRuntime {
     if (!this.awaitingSpace || now < entry || now > exit) {
       this.resolve('miss', now); return 'miss';
     }
-    const judgement = this.engine.judgeMove(this.turn.absoluteTurn, this.gaugePercent);
+    // Judge the same admitted audio sample without resampling the clock.
+    // Roundoff in the gauge projection must not reject an in-window timestamp.
+    const { sliderPercent } = getGaugeTiming({
+      bpm: this.chart.bpm,
+      spaceStartMs: this.firstPerfectMs,
+      perfectCenterPercent: PERFECT_CENTER,
+    }, now);
+    const gaugePercent = Math.max(SCORE_ZONE_START, Math.min(SCORE_ZONE_END, sliderPercent));
+    const judgement = this.engine.judgeMove(this.turn.absoluteTurn, gaugePercent);
     if (judgement) this.resolve(judgement, now);
     return judgement;
   }
