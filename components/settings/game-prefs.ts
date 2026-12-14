@@ -60,3 +60,26 @@ export function clearGamePrefs(storage: Pick<Storage,"removeItem"> | null) {
   }
   return success;
 }
+
+export const MUSIC_VOLUME_KEY = "audition.musicVolume";
+export const MUSIC_VOLUME_DEFAULT = 100;
+const isMusicVolume = (value: number) => Number.isInteger(value) && value >= 0 && value <= 100;
+
+export function readMusicVolume(storage: Pick<Storage, "getItem"> | null) {
+  try {
+    const raw = storage?.getItem(MUSIC_VOLUME_KEY);
+    if (!raw || !/^(0|[1-9]\d*)$/.test(raw)) return MUSIC_VOLUME_DEFAULT;
+    const value = Number(raw);
+    return isMusicVolume(value) ? value : MUSIC_VOLUME_DEFAULT;
+  } catch { return MUSIC_VOLUME_DEFAULT; }
+}
+
+export function setMusicVolumePref(storage: Pick<Storage, "setItem"> | null, value: number) {
+  if (!storage || !isMusicVolume(value)) return false;
+  try { storage.setItem(MUSIC_VOLUME_KEY, String(value)); return true; } catch { return false; }
+}
+
+export function clearMusicVolumePref(storage: Pick<Storage, "removeItem"> | null) {
+  if (!storage) return false;
+  try { storage.removeItem(MUSIC_VOLUME_KEY); return true; } catch { return false; }
+}

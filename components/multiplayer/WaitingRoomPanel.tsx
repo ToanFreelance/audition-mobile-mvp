@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { textFieldFocus } from "../textFieldFocus";
 import { getRoomStagePresentation, getStagePickerThumbnail, LEGACY_STAGES } from "./stage-picker-thumbnails";
 import { createWebAudioContext, WebAudioTransport } from "../../game/web-audio-transport";
+import { gamePrefsStorage, readMusicVolume } from "../settings/game-prefs";
 import { RoomMetadataTransportError, isRetryableRoomMetadataError } from "../../multiplayer/room-metadata-retry";
 import {
   shouldAutoRecoverWaitingRoom, waitingRoomSyncIndicatorState, waitingRoomSyncRetryDelay,
@@ -1602,6 +1603,8 @@ export default function WaitingRoomPanel({
         return;
       }
 
+      // Apply device-local output volume before the shared epoch can be scheduled.
+      transport.setMusicVolume(readMusicVolume(gamePrefsStorage()));
       gameplayAudioRef.current = { sessionKey: matchStartSessionKey, transport };
       recordC3StartCheckpoint("gameplay-audio-ready");
       setGameplayAudioReadyKey(matchStartSessionKey);

@@ -13,6 +13,7 @@ type Props = {
   onCameraPresetChange: (value: CameraPreset) => void;
   onControlSizeChange: (value: ControlSize) => void;
   onControlSpacingChange: (value: number) => void;
+  musicVolume?: { value: number; onChange: (value: number) => void };
   onRestoreGameplayPrefs?: () => boolean;
   onRequestExit: () => void;
   onCancelExit: () => void;
@@ -46,6 +47,7 @@ export default function PortraitGameMenu({
   onCameraPresetChange,
   onControlSizeChange,
   onControlSpacingChange,
+  musicVolume,
   onRestoreGameplayPrefs,
   onRequestExit,
   onCancelExit,
@@ -80,6 +82,21 @@ export default function PortraitGameMenu({
         ) : (
           <>
             <div className="portrait-settings-title">CÀI ĐẶT</div>
+            {musicVolume && <SettingRow label="Âm lượng nhạc">
+              <div className="portrait-range-setting">
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={1}
+                  value={musicVolume.value}
+                  aria-label="Âm lượng nhạc"
+                  aria-valuetext={`${musicVolume.value}%`}
+                  onChange={(event) => musicVolume.onChange(event.currentTarget.valueAsNumber)}
+                />
+                <span aria-hidden="true">{musicVolume.value}%</span>
+              </div>
+            </SettingRow>}
             <SettingRow label="Control Layout">
               <div className="portrait-segments portrait-layout-segments">
                 {layoutOptions.map((option) => (

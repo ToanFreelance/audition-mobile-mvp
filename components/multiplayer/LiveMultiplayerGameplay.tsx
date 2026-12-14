@@ -8,7 +8,7 @@ import JudgementLabel from "../JudgementLabel";
 import Stage3D from "../Stage3D";
 import PortraitGameMenu from "../PortraitGameMenu";
 import { clearGamePrefs, GAME_PREFS_DEFAULTS, gamePrefsStorage, normalizeControlSpacing,
-  readGamePrefs, setGamePref, type CameraPreset, type ControlLayout, type ControlSize } from "../settings/game-prefs";
+  readGamePrefs, setGamePref, clearMusicVolumePref, MUSIC_VOLUME_DEFAULT, readMusicVolume, setMusicVolumePref, type CameraPreset, type ControlLayout, type ControlSize } from "../settings/game-prefs";
 import { SCORE_ZONE_END, SCORE_ZONE_START } from "../../game/runtime";
 import { renderedArrowDirection } from "../../game/solo-easy";
 import type { WebAudioTransport } from "../../game/web-audio-transport";
@@ -138,6 +138,7 @@ export default function LiveMultiplayerGameplay(props: {
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>("center");
   const [controlSize, setControlSize] = useState<ControlSize>("default");
   const [controlSpacing, setControlSpacing] = useState(0);
+  const [musicVolume, setMusicVolume] = useState(MUSIC_VOLUME_DEFAULT);
   const [perfectStreak, setPerfectStreak] = useState(0);
   const lastJudgementTurnRef = useRef<number | null>(null);
   const activeDirectionTimerRef = useRef<number | null>(null);
@@ -163,12 +164,15 @@ export default function LiveMultiplayerGameplay(props: {
   }, [props.performanceDiagnostics, props.diagnosticAudioContext, props.transport, props.runtime]);
 
   useEffect(() => {
-    const saved = readGamePrefs(gamePrefsStorage());
+    const storage = gamePrefsStorage();
+    const saved = readGamePrefs(storage);
     setControlLayout(saved.layout);
     setCameraPreset(saved.camera);
     setControlSize(saved.size);
     setControlSpacing(saved.spacing);
+    setMusicVolume(readMusicVolume(storage));
   }, []);
+
 
   useEffect(() => {
     let raf = 0;
@@ -413,7 +417,11 @@ export default function LiveMultiplayerGameplay(props: {
     setCameraPreset(GAME_PREFS_DEFAULTS.camera);
     setControlSize(GAME_PREFS_DEFAULTS.size);
     setControlSpacing(GAME_PREFS_DEFAULTS.spacing);
-    return clearGamePrefs(gamePrefsStorage());
+    setMusicVolume(MUSIC_VOLUME_DEFAULT);
+    props.transport.setMusicVolume(MUSIC_VOLUME_DEFAULT);
+    const prefs = gamePrefsStorage();
+    const saved = clearGamePrefs(prefs);
+    return clearMusicVolumePref(prefs) && saved;
   };
   const closeMenu = () => { setExitConfirmOpen(false); setMenuOpen(false); };
 
@@ -672,6 +680,12 @@ export default function LiveMultiplayerGameplay(props: {
                 const safe = normalizeControlSpacing(value);
                 setControlSpacing(safe); setGamePref(gamePrefsStorage(), "spacing", safe);
               }}
+              musicVolume={{ value: musicVolume, onChange: value => {
+                if (!Number.isInteger(value) || value < 0 || value > 100) return;
+                setMusicVolume(value);
+                setMusicVolumePref(gamePrefsStorage(), value);
+                props.transport.setMusicVolume(value);
+              } }}
               onRestoreGameplayPrefs={restoreGameplayPrefs}
               onRequestExit={() => setExitConfirmOpen(true)}
               onCancelExit={() => setExitConfirmOpen(false)}

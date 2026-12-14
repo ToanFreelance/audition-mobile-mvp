@@ -58,6 +58,8 @@ export class WebAudioTransport {
   private offsetSeconds = 0;
   private preparing: Promise<void> | null = null;
   private destroyed = false;
+  private musicVolume: number | null = null;
+  private musicGain: GainNode | null = null;
 
   constructor(
     private url: string,
@@ -97,8 +99,36 @@ export class WebAudioTransport {
   private ensureContext() {
     if (this.context && this.context.state !== "closed") return this.context;
     if (!this.ownsContext) throw new Error("Injected AudioContext is no longer available.");
+    this.disconnectMusicGain();
     this.context = createWebAudioContext();
     return this.context;
+  }
+
+  /** Opt in before playback. Later calls only adjust the existing output node. */
+  setMusicVolume(percent: number) {
+    if (!Number.isInteger(percent) || percent < 0 || percent > 100 || this.destroyed) return;
+    if (this.musicVolume === percent && this.musicGain) return;
+    this.musicVolume = percent;
+    const context = this.context;
+    if (!context || context.state === "closed") return;
+    if (this.musicGain) this.musicGain.gain.setValueAtTime(percent / 100, context.currentTime);
+    else this.musicOutput(context);
+  }
+
+  private musicOutput(context: AudioContext): AudioNode {
+    if (this.musicVolume === null) return context.destination;
+    if (!this.musicGain) {
+      const gain = context.createGain();
+      gain.gain.setValueAtTime(this.musicVolume / 100, context.currentTime);
+      gain.connect(context.destination);
+      this.musicGain = gain;
+    }
+    return this.musicGain;
+  }
+
+  private disconnectMusicGain() {
+    this.musicGain?.disconnect();
+    this.musicGain = null;
   }
 
   async unlock() {
@@ -181,7 +211,7 @@ export class WebAudioTransport {
     const offset = Math.min(Math.max(0, this.offsetSeconds), Math.max(0, buffer.duration - 0.001));
     const source = context.createBufferSource();
     source.buffer = buffer;
-    source.connect(context.destination);
+    source.connect(this.musicOutput(context));
     const when = context.currentTime + 0.06;
     this.run = { startContextTime: when, offsetSeconds: offset };
     this.source = source;
@@ -232,7 +262,7 @@ export class WebAudioTransport {
     const offset = Math.min(Math.max(0, offsetMs / 1000), Math.max(0, buffer.duration - 0.001));
     const source = context.createBufferSource();
     source.buffer = buffer;
-    source.connect(context.destination);
+    source.connect(this.musicOutput(context));
     this.run = { startContextTime: startContextTimeSec, offsetSeconds: offset };
     this.source = source;
     source.onended = () => {
@@ -266,6 +296,7 @@ export class WebAudioTransport {
   async destroy() {
     this.destroyed = true;
     this.stopSource();
+    this.disconnectMusicGain();
     this.buffer = null;
     const context = this.context;
     this.context = null;
