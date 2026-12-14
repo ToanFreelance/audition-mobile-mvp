@@ -102,17 +102,23 @@ test.describe("P4.1 room domain", () => {
     expect(canStartRoom(room)).toEqual({ allowed: true, reason: null });
   });
 
-  test("changing song or mode resets human guests but keeps bots ready", () => {
-    let room = addParticipant(roomWithSong(), guest("ready"));
-    room = addParticipant(room, bot(2));
-    room = changeSong(room, "host", "cannon-groove");
+  test("Q-W15: changing song keeps human and bot Ready and invalidates the prior room revision", () => {
+    const room = addParticipant(addParticipant(roomWithSong(), guest("ready")), bot(2));
+    const changed = changeSong(room, "host", "cannon-groove");
 
-    expect(room.participants.find(item => item.participantId === "guest")?.readyState).toBe("not-ready");
-    expect(room.participants.find(item => item.participantId === "bot-2")?.readyState).toBe("ready");
+    expect(changed.selectedSongId).toBe("cannon-groove");
+    expect(changed.revision).toBe(room.revision + 1);
+    expect(changed.participants).toBe(room.participants);
+    expect(changed.participants.find(item => item.participantId === "guest")?.readyState).toBe("ready");
+    expect(changed.participants.find(item => item.participantId === "bot-2")?.readyState).toBe("ready");
+    expect(changeSong(changed, "host", "cannon-groove")).toBe(changed);
+  });
 
-    room = setGuestReady(room, "guest", true);
-    room = changeMode(room, "host", "another-mode");
-    expect(room.participants.find(item => item.participantId === "guest")?.readyState).toBe("not-ready");
+  test("changing mode still resets human guests but keeps bots ready", () => {
+    const room = addParticipant(addParticipant(roomWithSong(), guest("ready")), bot(2));
+    const changed = changeMode(room, "host", "another-mode");
+    expect(changed.participants.find(item => item.participantId === "guest")?.readyState).toBe("not-ready");
+    expect(changed.participants.find(item => item.participantId === "bot-2")?.readyState).toBe("ready");
   });
 
   test("MatchManifest freezes an isolated avatar/content snapshot without freezing room state", () => {

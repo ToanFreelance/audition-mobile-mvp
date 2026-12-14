@@ -273,7 +273,7 @@ test("@real host + guest Ready through one shared epoch into WebAudio multiplaye
   }
 });
 
-test("@real room configuration mutations sync live and reset human Guest Ready without rebuilding the 3D scene", async ({
+test("@real changing song preserves Guest Ready and changing stage resets it without rebuilding the 3D scene", async ({
   browser,
 }, testInfo) => {
   const room = roomId(testInfo, "config");
@@ -296,19 +296,25 @@ test("@real room configuration mutations sync live and reset human Guest Ready w
 
     await expect(host.page.getByTestId("song-title")).toHaveText("Please Tell Me Why");
     await expect(guest.page.getByTestId("song-title")).toHaveText("Please Tell Me Why", { timeout: 20_000 });
-    await expect(host.page.getByTestId("slot-1")).toContainText("NOT READY");
-    await expect(guest.page.getByTestId("ready-button")).toContainText("SẴN SÀNG");
-    await expect(host.page.getByTestId("start-button")).toBeDisabled();
+    await expect(host.page.getByTestId("slot-1")).toContainText("READY");
+    await expect(host.page.getByTestId("slot-1")).not.toContainText("NOT READY");
+    await expect(guest.page.getByTestId("ready-button")).toContainText("ĐÃ SẴN SÀNG");
+    await expect(host.page.getByTestId("start-button")).toBeEnabled();
     expect(await sceneGeneration(host.page)).toBe(generation);
 
+    const startingStage = await host.page.getByTestId("waiting-room-stage").getAttribute("data-stage");
+    const changedStage = startingStage === "neon-stage-v1" ? "bright-stage-v1" : "neon-stage-v1";
     await host.page.getByTestId("change-stage-button").click();
-    await host.page.getByTestId("stage-option-purple-hall").click();
+    await host.page.getByTestId(`stage-option-${changedStage}`).click();
     await host.page.getByTestId("stage-confirm").click();
 
-    await expect(host.page.getByTestId("waiting-room-stage")).toHaveAttribute("data-stage", "purple-hall");
-    await expect(guest.page.getByTestId("waiting-room-stage")).toHaveAttribute("data-stage", "purple-hall", {
+    await expect(host.page.getByTestId("waiting-room-stage")).toHaveAttribute("data-stage", changedStage);
+    await expect(guest.page.getByTestId("waiting-room-stage")).toHaveAttribute("data-stage", changedStage, {
       timeout: 20_000,
     });
+    await expect(host.page.getByTestId("slot-1")).toContainText("NOT READY");
+    await expect(guest.page.getByTestId("ready-button")).not.toContainText("ĐÃ SẴN SÀNG");
+    await expect(host.page.getByTestId("start-button")).toBeDisabled();
     expect(await sceneGeneration(host.page)).toBe(generation);
 
     const hostSlot = host.page.getByTestId("slot-2");

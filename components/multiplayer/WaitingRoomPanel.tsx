@@ -2224,7 +2224,7 @@ export default function WaitingRoomPanel({
         expectedRevision: room.revision,
         actorParticipantId: room.hostParticipantId,
         songId: song.id,
-      }, "Song synced; human guest Ready reset.").then(() => {
+      }, "Giữ nguyên trạng thái sẵn sàng.").then(() => {
         setPanel(null);
       }).catch(error => {
         setSyncDetail(error instanceof Error ? error.message : "Song update failed.");
@@ -2644,7 +2644,7 @@ export default function WaitingRoomPanel({
                     </button>
                   ))}
                 </div>
-                {goldenEntry && <p className={styles.sheetHint}>Đổi nhạc có thể đặt lại trạng thái sẵn sàng.</p>}
+                {goldenEntry && <p className={styles.sheetHint}>Đổi nhạc vẫn giữ nguyên trạng thái sẵn sàng.</p>}
                 <div className={styles.sheetActions}>
                   <button disabled={goldenEntry} className={styles.randomButton} type="button">⤨ Ngẫu nhiên</button>
                   <button className={styles.confirmButton} data-testid="song-confirm" disabled={!SONGS.find(song => song.id === songDraft)?.playable} onClick={confirmSong} type="button">✓ Xác nhận</button>

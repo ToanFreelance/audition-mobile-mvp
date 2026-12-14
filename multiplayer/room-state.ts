@@ -143,7 +143,7 @@ export function changeSong(room: RoomState, hostParticipantId: string, songId: s
   if (hostParticipantId !== room.hostParticipantId) throw new Error("Only the host can change song.");
   if (room.status !== "waiting") throw new Error("Song can only change while waiting.");
   if (room.selectedSongId === songId) return room;
-  return bump(room, { selectedSongId: songId, participants: resetHumanGuests(room.participants) });
+  return bump(room, { selectedSongId: songId });
 }
 
 export function changeStage(room: RoomState, hostParticipantId: string, stageId: string): RoomState {
