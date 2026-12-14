@@ -58,6 +58,7 @@ export class WebAudioTransport {
   private offsetSeconds = 0;
   private preparing: Promise<void> | null = null;
   private destroyed = false;
+  private sourceEndedNaturally = false;
   private musicVolume: number | null = null;
   private musicGain: GainNode | null = null;
 
@@ -83,6 +84,11 @@ export class WebAudioTransport {
 
   get playing() {
     return Boolean(this.source && this.run);
+  }
+
+  /** True only after the current source naturally emits ended, never from its playhead. */
+  get naturallyEnded() {
+    return this.sourceEndedNaturally;
   }
 
   /** Read-only diagnostics, never used to derive or control song time. */
@@ -174,6 +180,7 @@ export class WebAudioTransport {
   }
 
   private stopSource() {
+    this.sourceEndedNaturally = false;
     const source = this.source;
     this.source = null;
     this.run = null;
@@ -217,6 +224,7 @@ export class WebAudioTransport {
     this.source = source;
     source.onended = () => {
       if (this.source !== source) return;
+      this.sourceEndedNaturally = true;
       this.offsetSeconds = buffer.duration;
       this.source = null;
       this.run = null;
@@ -267,6 +275,7 @@ export class WebAudioTransport {
     this.source = source;
     source.onended = () => {
       if (this.source !== source) return;
+      this.sourceEndedNaturally = true;
       this.offsetSeconds = buffer.duration;
       this.source = null;
       this.run = null;

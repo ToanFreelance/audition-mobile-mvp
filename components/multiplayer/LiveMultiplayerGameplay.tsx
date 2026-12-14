@@ -180,10 +180,8 @@ export default function LiveMultiplayerGameplay(props: {
     lastAudioProgressRef.current = { songMs: 0, observedAtMs: 0 };
     const tick = () => {
       if (disposed) return;
-      const durationMs = props.transport.durationMs;
       const songTimeMs = props.transport.getCurrentTimeMs();
-      if (!props.runtime.isAudioEnded && durationMs > 0
-        && !props.transport.playing && songTimeMs >= durationMs - 5) {
+      if (!props.runtime.isAudioEnded && props.transport.naturallyEnded) {
         props.runtime.markAudioEnded();
       }
       const now = performance.now();
