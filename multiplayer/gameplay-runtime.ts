@@ -215,13 +215,18 @@ export class MultiplayerGameplayRuntime {
 
   handleSpace(): Judgement | null {
     this.advance();
-    if (!this.started || this.audioEnded || !this.commandVisible || !this.awaitingSpace) return null;
+    if (!this.started || this.audioEnded || !this.commandVisible) return null;
 
     const now = this.songTimeMs;
     const active = this.activeSharedTurn();
     const entry = zoneEntryMs(active.targetSpaceMs, this.manifest.gameplay.bpmExact);
     const exit = zoneExitMs(active.targetSpaceMs, this.manifest.gameplay.bpmExact);
-    if (now < entry || now > exit) {
+    if (now < entry) {
+      this.resolve("miss", now);
+      return "miss";
+    }
+    if (!this.awaitingSpace) return null;
+    if (now > exit) {
       this.resolve("miss", now);
       return "miss";
     }

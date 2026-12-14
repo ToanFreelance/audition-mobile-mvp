@@ -346,14 +346,6 @@ export default function GameShell() {
     setSpacePressed(true); window.setTimeout(() => setSpacePressed(false), 110); runtime.handleSpace();
   }, [runtime, started]);
 
-  const pressGauge = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
-    if (!started) return;
-    const rect = event.currentTarget.getBoundingClientRect();
-    if (rect.width <= 0) return;
-    const percent = ((event.clientX - rect.left) / rect.width) * 100;
-    if (percent < SCORE_ZONE_START || percent > SCORE_ZONE_END) return;
-    event.preventDefault(); pressSpace();
-  }, [pressSpace, started]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -397,7 +389,7 @@ export default function GameShell() {
           <div className={`command-zone ${showCommandStrip ? "visible" : "pre-intro"}`}>
             <div className={`command-label ${runtime.currentTurn?.isFinish ? "finish" : "normal"}`}><span><span className="command-level-prefix">LEVEL <b>{level}</b></span> {runtime.currentTurn?.isFinish && <strong data-testid="finish-label" style={{color:"#ffde79",textShadow:"0 0 10px #f43"}}>{runtime.currentPhase === "ending" ? "FINAL FINISH" : arrowCommand.length ? "FINISH MOVE" : "GET READY • FINISH"}</strong>}</span><small className="command-progress">{completed} / {arrowCommand.length}</small></div>
             <div className="command-strip">{arrowCommand.map((token, index) => { const isCompleted = index < completed; const direction = renderedArrowDirection(token, isCompleted); const isTarget = index === completed; const isWrong = isTarget && wrongDirection !== null && wrongDirection !== token.requiredDirection; const visualState = isCompleted ? "completed" : token.reverse ? "reverse" : "normal"; return <div data-direction={direction} data-reverse={token.reverse} aria-label={`${token.reverse ? "reverse " : ""}${direction}`} key={`${runtime.currentTurn?.absoluteTurn}-${index}-${direction}`} className={`command-key ${isCompleted ? "done" : ""} ${token.reverse ? "reverse" : ""} ${isTarget ? "target" : ""} ${isWrong ? "wrong" : ""}`}><GameCommandTokenVisual direction={direction} state={visualState} target={isTarget} visualId={`${runtime.currentTurn?.absoluteTurn ?? "idle"}-${index}`} /></div>; })}</div>
-            <AuditionGauge bpm={activeChart.bpm} value={gauge} zoneStart={SCORE_ZONE_START} zoneEnd={SCORE_ZONE_END} perfectStart={79} perfectEnd={81} onPointerDown={pressGauge} />
+            <AuditionGauge bpm={activeChart.bpm} value={gauge} zoneStart={SCORE_ZONE_START} zoneEnd={SCORE_ZONE_END} perfectStart={79} perfectEnd={81} />
             <div className="gauge-readout" style={{ display: debugEnabled ? "flex" : "none", flexWrap: "wrap", justifyContent: "center", gap: "3px 10px", lineHeight: 1.2 }}>
               <span>Δ TARGET {delta >= 0 ? "+" : ""}{delta.toFixed(0)}ms</span>
               <span>WEB {songTime.toFixed(3)}s</span>

@@ -398,15 +398,6 @@ export default function LiveMultiplayerGameplay(props: {
     const result = props.runtime.handleSpace();
     diagnostics?.endInput(result);
   };
-  const pressGauge = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (!snapshot.started || snapshot.audioEnded || menuOpen) return;
-    const rect = event.currentTarget.getBoundingClientRect();
-    if (rect.width <= 0) return;
-    const percent = 100 * (event.clientX - rect.left) / rect.width;
-    if (percent < SCORE_ZONE_START || percent > SCORE_ZONE_END) return;
-    event.preventDefault();
-    pressSpace(event.timeStamp, "pointer");
-  };
 
   keyboardInputRef.current = { pressSpace, pressDirection, menuOpen, diagnostics: Boolean(props.performanceDiagnostics) };
   useEffect(() => {
@@ -643,7 +634,7 @@ export default function LiveMultiplayerGameplay(props: {
                 currentTimeMs={snapshot.songTimeMs}
                 zoneStart={SCORE_ZONE_START}
                 zoneEnd={SCORE_ZONE_END}
-                onPointerDown={pressGauge}
+
               />
             </div>
           </div>

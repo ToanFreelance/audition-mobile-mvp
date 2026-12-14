@@ -165,10 +165,12 @@ export class RhythmRuntime {
       if (judgement) this.resolve(judgement, now);
       return judgement;
     }
-    // Incomplete commands never score. The authored opportunity still expires.
+    // The visible turn owns an early MISS even when the command is incomplete.
+    if (now < zoneEntryMs(this.turn.targetSpaceMs, this.chart.bpm)) {
+      this.resolve('miss', now); return 'miss';
+    }
     if (!this.awaitingSpace) return null;
-    // Judge against this playable target, not a previous scoring-zone pass.
-    if (now < zoneEntryMs(this.turn.targetSpaceMs, this.chart.bpm) || now > zoneExitMs(this.turn.targetSpaceMs, this.chart.bpm)) {
+    if (now > zoneExitMs(this.turn.targetSpaceMs, this.chart.bpm)) {
       this.resolve('miss', now); return 'miss';
     }
     const judgement = this.engine.judgeMove(this.turn.absoluteTurn, this.gaugePercent);

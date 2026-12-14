@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { readFileSync } from "node:fs";
-import { zoneExitMs } from "../game/solo-easy";
+import { zoneEntryMs, zoneExitMs } from "../game/solo-easy";
 import {
   describeSharedTurn,
   firstFinishTurn,
@@ -116,4 +116,28 @@ test("Finish label and red treatment wait for actual command visibility", () => 
   expect(/const finishCommandVisible\s*=\s*snapshot.commandVisible\s*&&\s*active.isFinish;/.test(source)).toBe(true);
   expect(/finishCommandVisible\s*&&\s*<strong data-testid="finish-label"/.test(source)).toBe(true);
   expect(/finishCommandVisible\s*\?\s*"finish"\s*:\s*"normal"/.test(source)).toBe(true);
+});
+
+test('Q-G6 multiplayer early incomplete SPACE is exactly one local MISS without shifting peer timing', () => {
+  const host = actor('human-host'), peer = actor('bot-1');
+  const early = zoneEntryMs(target(0), bpm) - 1;
+  expect(host.at(early)).toMatchObject({ activeCommandTurn: 0, commandVisible: true, awaitingSpace: false });
+  expect(peer.at(early).activeTargetSpaceMs).toBe(target(0));
+  expect(host.runtime.handleSpace()).toBe('miss');
+  expect(host.runtime.handleSpace()).toBeNull();
+  expect(host.events).toMatchObject([{ absoluteTurn: 0, judgement: 'miss', atSongTimeMs: early }]);
+  const entry = zoneEntryMs(target(0), bpm);
+  expect(peer.at(entry).activeTargetSpaceMs).toBe(target(0));
+  expect(peer.runtime.handleSpace()).toBeNull();
+  expect(peer.hit(0)).toBe('perfect');
+  expect(host.at(target(0)).globalAbsoluteTurn).toBe(peer.at(target(0)).globalAbsoluteTurn);
+});
+
+test('Q-G6 Gameplay never binds the visual gauge to pointer input', () => {
+  for (const path of ['components/GameShell.tsx', 'components/multiplayer/LiveMultiplayerGameplay.tsx']) {
+    const source = readFileSync(path, 'utf8');
+    const gauge = source.match(/<AuditionGauge\b[\s\S]*?\/>/u)?.[0];
+    expect(gauge).toBeDefined();
+    expect(gauge).not.toContain('onPointerDown');
+  }
 });

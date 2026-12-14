@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import { RhythmRuntime, type RhythmRuntimeCallbacks } from '../game/runtime';
 import { createChartFromMusicConfig } from '../game/chart';
 import { DEFAULT_MUSIC_CONFIG, isPlayableMusicConfig } from '../game/music-config';
-import { DEFAULT_SOLO_SETTINGS, createArrowCommand, oppositeDirection, planAfterFinish, renderedArrowDirection, repeatCycleTurns, seededRandom, soloCycle, targetSpaceMs, turnDurationMs, zoneExitMs } from '../game/solo-easy';
+import { DEFAULT_SOLO_SETTINGS, createArrowCommand, oppositeDirection, planAfterFinish, renderedArrowDirection, repeatCycleTurns, seededRandom, soloCycle, targetSpaceMs, turnDurationMs, zoneEntryMs, zoneExitMs } from '../game/solo-easy';
 import { getGaugeTiming } from '../game/gauge-timing';
 import { PERFECT_CENTER } from '../game/rhythm';
 
@@ -215,8 +215,8 @@ test('sequence counts are global-turn budgets, command lengths are independent',
   expect(createArrowCommand(9)).toHaveLength(9);
   expect(createArrowCommand(9,false,Math.random,[1,1,1,1,1,1,1,1,3])).toHaveLength(3);
 });
-test('countdown ends at authored Space Start and early incomplete SPACE cannot score', () => {
-  const f=fixture(); f.show();
+test('countdown ends at authored Space Start and intro SPACE is ignored', () => {
+  const f=fixture(); f.at(f.runtime.debug.revealAtMs - 1);
   expect(f.runtime.handleSpace()).toBeNull(); expect(f.runtime.stats.score).toBe(0);
   f.at(10060-500); expect(f.runtime.currentPhase).toBe('countdown');
   f.at(10060); expect(f.runtime.currentPhase).toBe('playing-command');
@@ -370,4 +370,26 @@ test('two players share identical global turns despite different penalties',()=>
     expect(a.runtime.debug.globalAbsoluteTurnIndex).toBe(b.runtime.debug.globalAbsoluteTurnIndex);
     expect(a.runtime.gaugePercent).toBe(b.runtime.gaugePercent);
   }
+});
+
+test('Q-G6 solo early incomplete SPACE resolves one MISS, but zone entry with incomplete arrows waits', () => {
+  const f = fixture();
+  expect(f.hit()).toBe('perfect');
+  const turn = f.runtime.currentTurn;
+  const at = zoneEntryMs(turn.targetSpaceMs, f.chart.bpm) - 1;
+  const before = f.runtime.stats;
+  f.at(at);
+  expect(f.runtime.debug.commandVisible).toBe(true);
+  expect(f.runtime.handleSpace()).toBe('miss');
+  expect(f.runtime.stats).toMatchObject({ miss: before.miss + 1, score: before.score });
+  f.at(turn.targetSpaceMs);
+  expect(f.runtime.handleSpace()).toBeNull();
+  expect(f.runtime.stats.miss).toBe(before.miss + 1);
+
+  const boundary = fixture();
+  expect(boundary.hit()).toBe('perfect');
+  const t = boundary.runtime.currentTurn;
+  boundary.at(zoneEntryMs(t.targetSpaceMs, boundary.chart.bpm));
+  expect(boundary.runtime.handleSpace()).toBeNull();
+  expect(boundary.hit()).toBe('perfect');
 });
