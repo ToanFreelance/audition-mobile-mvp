@@ -64,13 +64,21 @@ test("Creator rejects stale drafts requesting unavailable legacy variants", asyn
   await expect(page.getByTestId("c2-confirm-character")).toHaveText("TẠO NHÂN VẬT");
 });
 
-test("M3 chrome has four SVG categories, wardrobe controls and editable name", async ({ page }) => {
+test("M3 chrome has four SVG categories, wardrobe controls and editable name", async ({ page, baseURL }) => {
+  const origin = new URL(baseURL!).origin;
+  await page.route("**/*", route => new URL(route.request().url()).origin === origin ? route.fallback() : route.abort());
+  await page.unroute("**/api/auth");
+  await page.route("**/api/auth", route => route.fulfill({ json: {
+    authenticated: true, user: { id: "f5e5cc1e-5e39-429a-9f4d-31f14c298053" },
+  } }));
+  await page.route("**/api/account/character", route => route.fulfill({ json: { ok: true, profile: null, revision: null } }));
   await page.setViewportSize({width:390,height:740});
   await page.goto("/character/create");
   const root=page.getByTestId("c2-character-creation"),rail=railOf(page);
   await expect(rail.locator("button")).toHaveCount(4);
   await expect(rail.locator("svg")).toHaveCount(4);
-  await expect(root.getByRole("button",{name:"Ngẫu nhiên"}).locator("svg")).toBeVisible();
+  await expect(root.getByRole("button",{name:"Ngẫu nhiên"})).toHaveCount(0);
+  await expect(root.getByTestId("creator-logout")).toBeVisible();
   await root.getByRole("button",{name:"Sửa tên nhân vật"}).click();
   await expect(nameOf(page)).toBeFocused();
   await nameOf(page).blur();
@@ -113,11 +121,24 @@ test("M3 tablet and desktop stage/sidebar have no document overflow",async({page
   }
 });
 
-test("Leaving Creator restores document scroll/zoom ownership",async({page})=>{
+test("Confirmed logout from Creator restores document scroll ownership",async({page,baseURL})=>{
+  const origin = new URL(baseURL!).origin;
+  await page.route("**/*", route => new URL(route.request().url()).origin === origin ? route.fallback() : route.abort());
+  await page.unroute("**/api/auth");
+  await page.route("**/api/auth", async route => {
+    const request = route.request();
+    if (request.method() === "POST") {
+      expect(request.postDataJSON()).toEqual({ action: "logout" });
+      return route.fulfill({ json: { ok: true } });
+    }
+    return route.fulfill({ json: { authenticated: true, user: { id: "f5e5cc1e-5e39-429a-9f4d-31f14c298053" } } });
+  });
+  await page.route("**/api/account/character", route => route.fulfill({ json: { ok: true, profile: null, revision: null } }));
+  await page.route(origin + "/auth", route => route.fulfill({ contentType: "text/html", body: "<title>Fixture login</title>" }));
   await page.goto("/character/create");
   await expect.poll(()=>page.evaluate(()=>document.documentElement.style.overflow)).toBe("hidden");
-  await page.getByRole("link",{name:"Quay lại"}).click();
-  await expect(page).toHaveURL("/");
+  await page.getByTestId("creator-logout").click();
+  await expect(page).toHaveURL(/\/auth$/);
   await expect.poll(()=>page.evaluate(()=>document.documentElement.style.overflow)).toBe("");
 });
 

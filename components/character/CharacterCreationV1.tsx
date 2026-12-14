@@ -28,8 +28,6 @@ const ACCOUNT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-
 const SESSION_UNAVAILABLE = "Không xác minh được phiên đăng nhập. Hãy thử lại.";
 const PROFILE_UNAVAILABLE = "Không xác minh được nhân vật của tài khoản. Hãy thử lại.";
 
-const NAME_SUGGESTIONS = ["Luna", "Yuna", "Mina", "Ari", "Nari", "Sora"];
-
 // The approved sketch contains five visible categories. "Mặt" remains accessible
 // from Tạo hình; unavailable equipment slots retain their honest catalog state.
 const TABS: Array<{ id: Exclude<CreatorTab, "face">; label: string; locked?: boolean }> = [
@@ -121,6 +119,8 @@ export default function CharacterCreationV1() {
   const [accountState, setAccountState] = useState<"checking" | "account" | "error">("checking");
   const [identityAttempt, setIdentityAttempt] = useState(0);
   const [saveBusy, setSaveBusy] = useState(false);
+  const [logoutBusy, setLogoutBusy] = useState(false);
+  const pendingAction = useRef<"save" | "logout" | null>(null);
   const [yaw, setYaw] = useState(-0.08);
   const [editingName, setEditingName] = useState(false);
   const [name, setName] = useState(DEFAULT_CHARACTER_CREATION_PROFILE.name);
@@ -300,15 +300,39 @@ export default function CharacterCreationV1() {
     event.currentTarget.releasePointerCapture?.(event.pointerId);
   };
 
-  const randomize = () => {
-    const index = Math.abs(Math.floor(Date.now() / 1000)) % NAME_SUGGESTIONS.length;
-    setName(NAME_SUGGESTIONS[index]);
-    setYaw((index % 3 - 1) * 0.18);
+  const logout = async () => {
+    if (!identityVerified || pendingAction.current) return;
+    pendingAction.current = "logout";
+    setLogoutBusy(true);
+    setSaveError("");
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), IDENTITY_TIMEOUT_MS);
+    try {
+      const response = await fetch("/api/auth", {
+        method: "POST", credentials: "same-origin", cache: "no-store", signal: controller.signal,
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "logout" }),
+      });
+      const result = await response.json() as { ok?: unknown } | null;
+      if (controller.signal.aborted || !response.ok || result?.ok !== true) {
+        throw new Error("Logout not confirmed");
+      }
+      window.location.replace("/auth");
+    } catch {
+      setSaveError(controller.signal.aborted
+        ? "Chưa xác nhận đăng xuất. Hãy thử lại."
+        : "Không thể đăng xuất. Hãy thử lại.");
+      setLogoutBusy(false);
+      pendingAction.current = null;
+    } finally {
+      window.clearTimeout(timeout);
+    }
   };
 
   const createCharacter = async () => {
-    if (!valid || saveBusy || !identityVerified
+    if (!valid || pendingAction.current || !identityVerified
       || (creatorCharacter.m3RigFamily && !m3PreviewReady)) return;
+    pendingAction.current = "save";
     setSaveBusy(true);
     try {
       const response = await fetch("/api/account/character", {
@@ -324,6 +348,7 @@ export default function CharacterCreationV1() {
     } catch (cause) {
       setSaveError(cause instanceof Error ? cause.message : "Không lưu được nhân vật.");
     } finally {
+      pendingAction.current = null;
       setSaveBusy(false);
     }
   };
@@ -521,22 +546,11 @@ export default function CharacterCreationV1() {
     >
       <section className={styles.phone}>
         <header className={styles.header}>
-          <a aria-label="Quay lại" className={styles.headerIcon} href="/auth?account=1">
-            <CreatorIcon kind="back" />
-          </a>
-          <span className={styles.headerActions}>
-            <a className={styles.accountIcon} href="/auth?account=1" data-testid="creator-account-link"
-              aria-label={accountState === "account" ? "Quản lý tài khoản" : "Đăng nhập"}>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"
-                strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <circle cx="12" cy="8" r="3.5" />
-                <path d="M5 20v-1.6a7 7 0 0 1 14 0V20H5Z" />
-              </svg>
-            </a>
-            <button aria-label="Ngẫu nhiên" className={styles.headerIcon} onClick={randomize} type="button">
-              <CreatorIcon kind="dice" />
-            </button>
-          </span>
+          {identityVerified && <button type="button" className={styles.logoutButton}
+            aria-busy={logoutBusy} data-testid="creator-logout" onClick={() => void logout()}
+            disabled={saveBusy || logoutBusy}>
+            {logoutBusy ? "Đang đăng xuất…" : "Đăng xuất"}
+          </button>}
         </header>
 
         <div className={styles.hero}>
@@ -615,7 +629,7 @@ export default function CharacterCreationV1() {
             <button
               className={styles.createButton}
               data-testid="c2-confirm-character"
-              disabled={!valid || saveBusy || !identityVerified || Boolean(creatorCharacter.m3RigFamily && !m3PreviewReady)}
+              disabled={!valid || saveBusy || logoutBusy || !identityVerified || Boolean(creatorCharacter.m3RigFamily && !m3PreviewReady)}
               onClick={createCharacter}
               type="button"
             >

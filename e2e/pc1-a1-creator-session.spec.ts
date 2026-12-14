@@ -63,7 +63,7 @@ for (const [label, payload] of [
     expect(profile).toBe(0);
     ready = true;
     await page.getByRole("button", { name: retryName, exact: true }).click();
-    await expect(page.getByTestId("creator-account-link")).toHaveAccessibleName("Quản lý tài khoản");
+    await expect(page.getByTestId("creator-logout")).toHaveAccessibleName("Đăng xuất");
     expect(profile).toBe(1);
     expect(auth).toBe(2);
     expect(await draftEvents(page)).toEqual([]);
@@ -110,7 +110,7 @@ for (const endpoint of ["/api/auth", "/api/account/character"] as const) {
     await expectClosed(page);
     await aborted;
     await page.getByRole("button", { name: retryName, exact: true }).click();
-    await expect(page.getByTestId("creator-account-link")).toHaveAccessibleName("Quản lý tài khoản");
+    await expect(page.getByTestId("creator-logout")).toHaveAccessibleName("Đăng xuất");
     expect(calls).toBe(2);
     expect(await draftEvents(page)).toEqual([]);
   });
