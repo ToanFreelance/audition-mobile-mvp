@@ -54,14 +54,29 @@ test("M3 Creator resolves the real starter, drag, focus, name validation and per
   await expect(page).toHaveURL(/\/rooms$/);
 });
 
-test("Creator rejects stale drafts requesting unavailable legacy variants", async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem("audition.characterCreationDraft.v1",JSON.stringify({
+test("Confirmed new Creator asks for a name without importing a legacy Guest draft", async ({ page, baseURL }) => {
+  const origin = new URL(baseURL!).origin;
+  await page.route("**/*", route => new URL(route.request().url()).origin === origin ? route.fallback() : route.abort());
+  await page.unroute("**/api/auth");
+  await page.route(origin + "/api/auth", route => route.fulfill({ json: {
+    authenticated: true, user: { id: "f5e5cc1e-5e39-429a-9f4d-31f14c298053" },
+  } }));
+  await page.route(origin + "/api/account/character", route => {
+    expect(route.request().method()).toBe("GET");
+    return route.fulfill({ json: { ok: true, profile: null, revision: null } });
+  });
+  await page.addInitScript((key) => localStorage.setItem(key,JSON.stringify({
     version:1,gender:"female",characterAssetId:"c1-casual-grace",hairStyle:"female-long-01",hairColor:"brown",skinTone:"warm",face:"basic-01",name:"InvalidVariant",
-  })));
+  })), profileKey);
   await page.goto("/character/create");
-  await expect(nameOf(page)).toHaveValue("Luna");
+  await expect(page.getByTestId("creator-logout")).toBeVisible();
+  await expect(nameOf(page)).toHaveValue("");
+  await expect(nameOf(page)).toHaveAttribute("maxlength","14");
   await expect(page.getByTestId("c2-character-creation")).toHaveAttribute("data-character-asset","m3-drophunter");
   await expect(page.getByTestId("c2-confirm-character")).toHaveText("TẠO NHÂN VẬT");
+  await expect(page.getByTestId("c2-confirm-character")).toBeDisabled();
+  await nameOf(page).pressSequentially("12345678901234567");
+  await expect(nameOf(page)).toHaveValue("12345678901234");
 });
 
 test("M3 chrome has four SVG categories, wardrobe controls and editable name", async ({ page, baseURL }) => {

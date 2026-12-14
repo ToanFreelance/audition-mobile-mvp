@@ -123,7 +123,7 @@ export default function CharacterCreationV1() {
   const pendingAction = useRef<"save" | "logout" | null>(null);
   const [yaw, setYaw] = useState(-0.08);
   const [editingName, setEditingName] = useState(false);
-  const [name, setName] = useState(DEFAULT_CHARACTER_CREATION_PROFILE.name);
+  const [name, setName] = useState("");
   const [characterAssetId, setCharacterAssetId] = useState<CharacterAssetId>(DEFAULT_CHARACTER_CREATION_PROFILE.characterAssetId);
   const [hairStyle, setHairStyle] = useState(DEFAULT_CHARACTER_CREATION_PROFILE.hairStyle);
   const [hairColor, setHairColor] = useState(DEFAULT_CHARACTER_CREATION_PROFILE.hairColor);
