@@ -70,6 +70,10 @@ export default function LiveMultiplayerGameplay(props: {
   loadedParticipantIds?: readonly string[];
 }) {
   const [snapshot, setSnapshot] = useState<MultiplayerGameplaySnapshot>(() => props.runtime.snapshot());
+  const resultsHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  useEffect(() => {
+    if (snapshot.audioEnded) resultsHeadingRef.current?.focus({ preventScroll: true });
+  }, [snapshot.audioEnded]);
   const [stagePresentationReady, setStagePresentationReady] = useState(false);
   const [stagePresentationError, setStagePresentationError] = useState<string | null>(null);
   const [entryCurtainVisible, setEntryCurtainVisible] = useState(true);
@@ -148,8 +152,9 @@ export default function LiveMultiplayerGameplay(props: {
     pressSpace: (eventTimeStamp?: number, kind?: "keyboard" | "pointer", handlerEntryMs?: number) => void;
     pressDirection: (direction: Direction) => void;
     menuOpen: boolean;
+    audioEnded: boolean;
     diagnostics: boolean;
-  }>({ pressSpace: () => undefined, pressDirection: () => undefined, menuOpen: false, diagnostics: false });
+  }>({ pressSpace: () => undefined, pressDirection: () => undefined, menuOpen: false, audioEnded: false, diagnostics: false });
 
   useEffect(() => { props.performanceDiagnostics?.hudCommitted(); });
   useEffect(() => {
@@ -385,13 +390,16 @@ export default function LiveMultiplayerGameplay(props: {
     diagnostics?.endInput(result);
   };
 
-  keyboardInputRef.current = { pressSpace, pressDirection, menuOpen, diagnostics: Boolean(props.performanceDiagnostics) };
+  keyboardInputRef.current = {
+    pressSpace, pressDirection, menuOpen, audioEnded: snapshot.audioEnded,
+    diagnostics: Boolean(props.performanceDiagnostics),
+  };
   useEffect(() => {
     // Runtime snapshots may render every RAF. Never rebind a global listener
     // each frame just because HUD numbers/gauge changed.
     const onKey = (event: KeyboardEvent) => {
       const handlerEntryMs = keyboardInputRef.current.diagnostics ? performance.now() : undefined;
-      if (event.repeat || keyboardInputRef.current.menuOpen) return;
+      if (event.repeat || keyboardInputRef.current.menuOpen || keyboardInputRef.current.audioEnded) return;
       if (event.code === "Space") {
         event.preventDefault();
         keyboardInputRef.current.pressSpace(event.timeStamp, "keyboard", handlerEntryMs);
@@ -463,10 +471,10 @@ export default function LiveMultiplayerGameplay(props: {
           />
         </div>
         <div
-          className={`${transitionStyles.entryCurtain} ${entryCurtainVisible ? "" : transitionStyles.entryCurtainHidden}`}
+          className={`${transitionStyles.entryCurtain} ${entryCurtainVisible && !snapshot.audioEnded ? "" : transitionStyles.entryCurtainHidden}`}
           ref={curtainRef}
           data-testid="gameplay-entry-curtain"
-          data-visible={entryCurtainVisible ? "1" : "0"}
+          data-visible={entryCurtainVisible && !snapshot.audioEnded ? "1" : "0"}
           data-stage-ready={stagePresentationReady ? "1" : "0"}
           data-stage-error={stagePresentationError ? "1" : "0"}
           data-epoch-handoff-health={epochHandoffHealth}
@@ -516,7 +524,7 @@ export default function LiveMultiplayerGameplay(props: {
             )}
           </PreparingStagePanel>
         </div>
-        <div className="audition-hud">
+        {!snapshot.audioEnded && <div className="audition-hud">
           {/* Same GameShell song widget, not the discarded custom multiplayer HUD. */}
           <div className="hud-song">
             <div className="song-cover">♫</div>
@@ -691,6 +699,7 @@ export default function LiveMultiplayerGameplay(props: {
               onClose={closeMenu}
             />
           )}
+        </div>}
           {/* Legacy P5.5 E2E probes stay readable but are not a visible HUD element. */}
           <div style={{ position: "absolute", left: 0, bottom: 0, opacity: 0, pointerEvents: "none", fontSize: 1 }}>
             <span data-testid="gameplay-global-level">{snapshot.globalLevel ?? "READY"}</span>
@@ -699,17 +708,17 @@ export default function LiveMultiplayerGameplay(props: {
             <span data-testid="gameplay-start-at-server-ms">{props.startAtServerMs}</span>
             <span data-testid="gameplay-local-player">{localParticipant?.displayName}</span>
           </div>
-          {snapshot.audioEnded && (
-            <div className="start-overlay" data-testid="gameplay-audio-ended">
-              <div className="ready-card results-card">
-                <span>DANCE COMPLETE · AUDIO END</span>
-                <h1>{snapshot.stats.score.toLocaleString()}</h1>
-                <p>P {snapshot.stats.perfect} · G {snapshot.stats.great} · C {snapshot.stats.cool} · B {snapshot.stats.bad} · M {snapshot.stats.miss}</p>
-                <button onClick={() => window.location.assign("/rooms")}>VỀ DANH SÁCH PHÒNG</button>
-              </div>
+        {snapshot.audioEnded && (
+          <section className={transitionStyles.resultsOverlay} aria-label="Kết quả của bạn" data-testid="gameplay-audio-ended">
+            <div className={transitionStyles.resultsPanel}>
+              <span>DANCE COMPLETE · AUDIO END</span>
+              <h1 ref={resultsHeadingRef} tabIndex={-1}>{snapshot.stats.score.toLocaleString()}</h1>
+              <p>P {snapshot.stats.perfect} · G {snapshot.stats.great} · C {snapshot.stats.cool} · B {snapshot.stats.bad} · M {snapshot.stats.miss}</p>
+              <small>Chưa thể trở về cùng phòng chờ.</small>
+              <button type="button" onClick={() => window.location.assign("/rooms")}>Thoát ra danh sách phòng</button>
             </div>
-          )}
-        </div>
+          </section>
+        )}
       </section>
     </main>
   );
