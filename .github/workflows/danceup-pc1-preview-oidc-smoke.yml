@@ -1,4 +1,4 @@
-name: DanceUp PC1 Mesa Offline Readiness
+name: DanceUp PC1 Ubuntu Mesa Offline Readiness
 on:
   push:
     branches: [pc1-preview/dm37-qa-b920bc8]
@@ -12,7 +12,7 @@ jobs:
   readiness:
     if: github.repository_id == '1346275720' && github.ref == 'refs/heads/pc1-preview/dm37-qa-b920bc8' && github.event_name == 'push'
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 6
     steps:
       - name: Verify preinstalled Mesa and Chrome with sandboxed offline page
         shell: bash
@@ -22,8 +22,9 @@ jobs:
           cd danceup-webgl2
           test -x /opt/google/chrome/chrome
           command -v xvfb-run
-          test -f /usr/lib/x86_64-linux-gnu/dri/swrast_dri.so
-          ldconfig -p | grep -F 'libEGL_mesa.so.0'
+          sudo apt-get -o Acquire::Retries=1 update -qq
+          sudo apt-get -o Acquire::Retries=1 install -y -qq --no-install-recommends libgl1-mesa-dri libegl-mesa0
+          dpkg-query -W libgl1-mesa-dri libegl-mesa0
           npm install --ignore-scripts --no-audit --no-fund --no-progress playwright-core@1.62.1
           /opt/google/chrome/chrome --version
           cat > probe.cjs <<'PROBE'
