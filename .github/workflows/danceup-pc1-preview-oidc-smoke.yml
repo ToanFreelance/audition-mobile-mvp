@@ -1,0 +1,90 @@
+name: DanceUp PC1 Preview OIDC Diagnostic
+on:
+  push:
+    branches: [pc1-preview/dm37-qa-b920bc8]
+    paths:
+      - '.github/workflows/danceup-pc1-preview-oidc-smoke.yml'
+permissions: {}
+concurrency:
+  group: danceup-pc1-preview-oidc-smoke
+  cancel-in-progress: false
+jobs:
+  preview:
+    if: github.repository_id == '1346275720' && github.ref == 'refs/heads/pc1-preview/dm37-qa-b920bc8' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: Check protected Preview
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import base64, json, os, sys, time, urllib.parse, urllib.request, urllib.error
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  return None
+          opener = urllib.request.build_opener(NoRedirect())
+          url = "https://audition-mobile-50h28mcir-toan-freelances-projects.vercel.app/auth"
+          def request(url, headers, limit):
+              try:
+                  with opener.open(urllib.request.Request(url, headers=headers), timeout=20) as response:
+                      return response.status, response.headers, response.read(limit)
+              except urllib.error.HTTPError as exc:
+                  return exc.code, exc.headers, exc.read(limit)
+          def redirect_class(status, headers):
+              raw = headers.get("Location")
+              if not (300 <= status < 400 and raw):
+                  return "NONE"
+              parsed = urllib.parse.urlsplit(urllib.parse.urljoin(url, raw))
+              if parsed.scheme == "https" and parsed.hostname == "vercel.com" and "/sso" in parsed.path:
+                  return "VERCEL_SSO"
+              if (parsed.scheme, parsed.netloc) == ("https", urllib.parse.urlsplit(url).netloc):
+                  return "SAME_PREVIEW"
+              return "OTHER"
+          try:
+              unauth, headers, body = request(url, {}, 65536)
+              location = urllib.parse.urlsplit(headers.get("Location", ""))
+              protected = (unauth == 401 and b"Authentication Required" in body) or (unauth in (301,302,307,308) and location.scheme == "https" and location.hostname == "vercel.com" and "/sso" in location.path)
+              print(f"anonymous_status={unauth} protection_detected={protected} redirect_class={redirect_class(unauth, headers)}", flush=True)
+              if not protected:
+                  sys.exit(2)
+              issuer = urllib.parse.urlsplit(os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"])
+              if issuer.scheme != "https" or not issuer.hostname or not issuer.hostname.endswith(".actions.githubusercontent.com"):
+                  print("unexpected_oidc_endpoint")
+                  sys.exit(3)
+              query = [(k, v) for k, v in urllib.parse.parse_qsl(issuer.query, keep_blank_values=True) if k != "audience"]
+              query.append(("audience","https://github.com/ToanFreelance"))
+              token_url = issuer._replace(query=urllib.parse.urlencode(query)).geturl()
+              status, _, raw = request(token_url, {"Authorization": "Bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]}, 65536)
+              if status != 200:
+                  print(f"oidc_mint_status={status}")
+                  sys.exit(4)
+              jwt = json.loads(raw)["value"]
+              payload = jwt.split(".")[1]
+              claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+              expected = {
+                  "iss": "https://token.actions.githubusercontent.com",
+                  "aud": "https://github.com/ToanFreelance",
+                  "sub": "repo:ToanFreelance@80197261/audition-mobile-mvp@1346275720:ref:refs/heads/pc1-preview/dm37-qa-b920bc8",
+                  "repository_id": "1346275720",
+                  "ref": "refs/heads/pc1-preview/dm37-qa-b920bc8",
+                  "workflow_ref": "ToanFreelance/audition-mobile-mvp/.github/workflows/danceup-pc1-preview-oidc-smoke.yml@refs/heads/pc1-preview/dm37-qa-b920bc8",
+                  "workflow_sha": os.environ["GITHUB_SHA"],
+                  "event_name": "push",
+              }
+              checks = {k: claims.get(k) == v for k,v in expected.items()}
+              checks["valid_now"] = claims.get("nbf", 0) <= time.time() < claims.get("exp", 0)
+              print("claim_checks=" + json.dumps(checks, sort_keys=True), flush=True)
+              if not all(checks.values()):
+                  print("authorized_request_sent=False")
+                  sys.exit(7)
+              code, auth_headers, body = request(url, {"x-vercel-trusted-oidc-idp-token": jwt}, 786432)
+              is_app = b'DanceUp' in body and b'/_next/' in body and b'Authentication Required' not in body
+              print(f"authorized_status={code} app_marker={is_app} redirect_class={redirect_class(code, auth_headers)}")
+              sys.exit(0 if code == 200 and is_app else 5)
+          except Exception as e:
+              print("probe_error_type=" + type(e).__name__)
+              sys.exit(6)
+          PY
