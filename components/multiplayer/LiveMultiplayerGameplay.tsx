@@ -538,7 +538,7 @@ export default function LiveMultiplayerGameplay(props: {
           {/* Opponent score/leaderboard in the solo mock are not authoritative.
               Never copy the placeholder numeric opponents into multiplayer. */}
           <div className="top-actions portrait-top-actions">
-            <button type="button" onClick={() => setMenuOpen(true)} aria-label="Mở menu">
+            <button type="button" disabled={entryCurtainVisible} onClick={() => setMenuOpen(true)} aria-label="Mở menu">
               <span aria-hidden="true">Ⅱ</span><small>MENU</small>
             </button>
           </div>
@@ -643,6 +643,7 @@ export default function LiveMultiplayerGameplay(props: {
 
           <div
             className="mobile-controls"
+            inert={entryCurtainVisible}
             data-control-layout={controlLayout}
             data-control-size={controlSize}
             data-control-spacing={controlSpacing}
