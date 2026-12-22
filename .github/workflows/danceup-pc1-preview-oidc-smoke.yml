@@ -36,8 +36,8 @@ jobs:
           const g=(await ctl.send('SystemInfo.getInfo')).gpu;
           const d=await b.newPage({offline:true});
           await d.goto('chrome://sandbox',{waitUntil:'domcontentloaded',timeout:8000});
-          await d.waitForFunction(()=>document.body.innerText.includes('processId'),{},{timeout:6500});
-          const rows=await d.evaluate(()=>{const raw=document.body.innerText;const found=[];for(const e of document.querySelectorAll('pre, textarea, code')){try{found.push(JSON.parse(e.value||e.textContent));}catch{}}if(!found.length){const a=raw.indexOf('['),b=raw.lastIndexOf(']');if(a>=0&&b>a)try{found.push(JSON.parse(raw.slice(a,b+1)));}catch{}}const out=[];const walk=o=>{if(!o||typeof o!=='object')return;if('processId' in o&&'lockdownLevel' in o)out.push({id:String(o.processId),lockdown:String(o.lockdownLevel),job:String(o.jobLevel??'')});for(const v of Object.values(o))walk(v)};for(const o of found)walk(o);return out;});
+          await d.waitForFunction(()=>document.getElementById('raw-info')?.textContent?.includes('\npolicies: '),{},{timeout:6500});
+          const rows=await d.evaluate(()=>{const raw=document.getElementById('raw-info')?.textContent??'';const key='\npolicies: ';const i=raw.indexOf(key);if(i<0)return [];const policies=JSON.parse(raw.slice(i+key.length));if(!Array.isArray(policies))return [];return policies.filter(p=>p&&Number.isInteger(p.processId)&&typeof p.lockdownLevel==='string').map(p=>({id:String(p.processId),lockdown:p.lockdownLevel,job:String(p.jobLevel??'')}));});
           const processes=(await ctl.send('SystemInfo.getProcessInfo')).processInfo;
           const targets=processes.filter(x=>/^(gpu|renderer)$/i.test(x.type));
           const evidence=targets.map(x=>({type:x.type,...rows.find(y=>y.id===String(x.id))}));
