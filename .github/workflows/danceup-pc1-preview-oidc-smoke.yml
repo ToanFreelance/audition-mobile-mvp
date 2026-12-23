@@ -68,6 +68,29 @@ jobs:
           '@ | Set-Content -Encoding utf8 'warp.cjs'
           node warp.cjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          @'
+          'use strict';
+          const {chromium}=require('playwright-core'),http=require('node:http');
+          const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+          (async()=>{let s,b;const stats={postHits:0,clockHits:0,paused:0,failed:0,alreadyCanceled:0,invalidNonterminal:0,unknown:0,terminal:0};
+          try{
+           s=http.createServer((q,r)=>{if(q.method==='POST'&&q.url==='/api/multiplayer/clock'){let body='';q.on('data',x=>body+=x);q.on('end',()=>{if(body){stats.postHits++;r.writeHead(400).end();return;}stats.clockHits++;const now=Date.now();r.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({protocolVersion:1,serverReceiveMs:now,serverSendMs:Date.now()}));});return;}if(q.method==='POST'){stats.postHits++;r.end('forbidden');return;}r.end('<!doctype html><title>abort fixture</title>');});
+           await new Promise((ok,fail)=>s.once('error',fail).listen(0,'127.0.0.1',ok));const base='http://127.0.0.1:'+s.address().port;
+           b=await chromium.launch({executablePath:process.argv[2],headless:true,chromiumSandbox:true,ignoreDefaultArgs:['--enable-unsafe-swiftshader'],args:['--enable-automation','--use-gl=angle','--use-angle=d3d11-warp'],timeout:12000});
+           const c=await b.newContext({serviceWorkers:'block'}),p=await c.newPage(),cd=await c.newCDPSession(p),terminal=new Set(),pending=[];
+           await p.goto(base+'/');await cd.send('Network.enable');
+           cd.on('Network.loadingFailed',e=>{if(e.canceled===true||e.errorText==='net::ERR_ABORTED'){terminal.add(e.requestId);stats.terminal++;}});
+           cd.on('Fetch.requestPaused',e=>{const u=new URL(e.request.url),h=Object.fromEntries(Object.entries(e.request.headers).map(([k,v])=>[k.toLowerCase(),v]));if(e.request.method==='POST'&&u.origin===base&&u.pathname==='/api/multiplayer/clock'&&!u.search&&!u.hash&&['XHR','Fetch'].includes(e.resourceType)&&!e.request.hasPostData&&!e.request.postData&&(!h['content-length']||h['content-length']==='0')&&h['origin']===base&&!h['content-type']){void cd.send('Fetch.continueRequest',{requestId:e.requestId});return;}if(e.request.method!=='POST'){void cd.send('Fetch.failRequest',{requestId:e.requestId,errorReason:'BlockedByClient'});return;}
+           stats.paused++;const op=(async()=>{if(e.request.url.endsWith('/abort'))await sleep(150);try{await cd.send('Fetch.failRequest',{requestId:e.requestId,errorReason:'BlockedByClient'});stats.failed++;}catch(err){const known=/Invalid InterceptionId|Invalid interception id|Invalid requestId|Invalid request id/i.test(String(err?.message??''));for(let i=0;!terminal.has(e.networkId)&&i<10;i++)await sleep(10);if(known&&e.networkId&&terminal.has(e.networkId))stats.alreadyCanceled++;else if(known)stats.invalidNonterminal++;else stats.unknown++;}})();pending.push(op);});
+           await cd.send('Fetch.enable',{patterns:[{urlPattern:base+'/*',requestStage:'Request'}]});
+           const results=await p.evaluate(async()=>{const out=[];try{const r=await fetch('/api/multiplayer/clock',{method:'POST',cache:'no-store'});const j=await r.json();out.push(r.ok&&j.protocolVersion===1&&Number.isFinite(j.serverReceiveMs)&&Number.isFinite(j.serverSendMs));}catch{out.push(false);}for(const [url,body] of [['/api/multiplayer/clock','bad'],['/api/multiplayer/clock?x=1',undefined]])try{await fetch(url,{method:'POST',body});out.push(false);}catch{out.push(true);}try{await fetch('/denied/normal',{method:'POST',body:'synthetic'});out.push(false);}catch{out.push(true);}
+           const a=new AbortController();setTimeout(()=>a.abort(),40);try{await fetch('/denied/abort',{method:'POST',body:'synthetic',signal:a.signal});out.push(false);}catch{out.push(true);}return out;});
+           await Promise.race([Promise.all(pending),sleep(1500)]);const alive=await p.evaluate(()=>document.title==='abort fixture');const pass=results.every(Boolean)&&alive&&stats.postHits===0&&stats.clockHits===1&&stats.paused===4&&stats.failed>=3&&stats.alreadyCanceled===1&&stats.invalidNonterminal===0&&stats.unknown===0;console.log(JSON.stringify({pass,alive,results,...stats}));if(!pass)process.exitCode=1;await c.close();
+          }catch(e){console.log(JSON.stringify({pass:false,errorClass:e?.name??'Error',...stats}));process.exitCode=1;}finally{if(b)await b.close();if(s){s.closeAllConnections();await new Promise(ok=>s.close(ok));}}})();
+          '@ | Set-Content -Encoding utf8 'clock-deny-canary.cjs'
+          $exe = Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'
+          node clock-deny-canary.cjs $exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Write-Output 'Shared exact Windows containment prerequisite: run 51295496146 job 158457078580 PASS (native-room guard, peer/credential zero). Per-actor WARP attestation executed above.'
       - name: Exact immutable Preview and native signed gameplay
         shell: pwsh
@@ -83,7 +106,7 @@ jobs:
           const {createHash}=require('node:crypto');
           const {monitorEventLoopDelay}=require('node:perf_hooks');
           const seenRequests=new WeakMap();let requestCount=0;const requestSequence=r=>{if(!seenRequests.has(r))seenRequests.set(r,++requestCount);return seenRequests.get(r);};
-          const origin='https://audition-mobile-pphw1cpwz-toan-freelances-projects.vercel.app';
+          const origin='https://audition-mobile-mvp-git-pc1-pre-daf2fc-toan-freelances-projects.vercel.app';
           const room='mvp-1bd58d02-2bf';
           const eq=(v)=>{if(!v)throw Error('SCOPE_OR_WITNESS');};
           module.exports=async ({page:p,actor,report,checkActor})=>{
@@ -253,7 +276,7 @@ jobs:
           const { chromium }=require('playwright-core');
           const { createHash }=require('node:crypto');
           const path=require('node:path');
-          const origin='https://audition-mobile-pphw1cpwz-toan-freelances-projects.vercel.app', room='mvp-1bd58d02-2bf';
+          const origin='https://audition-mobile-mvp-git-pc1-pre-daf2fc-toan-freelances-projects.vercel.app', room='mvp-1bd58d02-2bf';
           const hostId='15516b53-2cd0-4853-8ecf-deeced22cd7f',guestId='09d60f92-62e8-46ab-ae77-e891f03394d5';
           const hash=x=>typeof x==='string'?createHash('sha256').update(x).digest('hex'):null;
           const checked=(x,code)=>{if(!x)throw Error(code)};
@@ -332,12 +355,12 @@ jobs:
              childClosures.push(ctl.send('Target.closeTarget',{targetId:e.targetInfo.targetId}).then(r=>{if(!r.success)handlerFatal=true;else stats.childClosed++;},()=>{handlerFatal=true}));
             });
             await ctl.send('Target.setAutoAttach',{autoAttach:true,waitForDebuggerOnStart:true,flatten:true,filter:[{type:'page'},{type:'iframe'},{type:'worker'},{type:'shared_worker'},{type:'service_worker'},{exclude:true}]});
-            await cd.send('Network.enable');await cd.send('Network.setCookieControls',{enableThirdPartyCookieRestriction:true});
+            const terminalCanceled=new Set();await cd.send('Network.enable');cd.on('Network.loadingFailed',e=>{if(e.canceled===true||e.errorText==='net::ERR_ABORTED'){terminalCanceled.add(e.requestId);if(terminalCanceled.size>1024)terminalCanceled.delete(terminalCanceled.values().next().value);}});await cd.send('Network.setCookieControls',{enableThirdPartyCookieRestriction:true});
             const allowedRead=new Set(['/api/auth','/api/account/character','/api/multiplayer/room','/api/multiplayer/clock','/api/multiplayer/realtime-config','/api/music-config','/api/stage-runtime','/api/qa/published-animation']);const STATIC=/\.(?:css|js|woff2?|ttf|wasm|svg|png|webp|avif|ico|jpg|jpeg|mp3|ogg|wav|glb|gltf|vrm|ktx2|bin|b64|json)$/i;
             const postSeen=new Set();
-            cd.on('Fetch.requestPaused',e=>{let checkpoint='begin',category='other',method=['GET','HEAD','POST'].includes(e.request.method)?e.request.method:'other',phase=e.responseStatusCode!==undefined||e.responseErrorReason?'response':'request';(async()=>{
+            cd.on('Fetch.requestPaused',e=>{let checkpoint='begin',didContinue=false,category='other',method=['GET','HEAD','POST'].includes(e.request.method)?e.request.method:'other',phase=e.responseStatusCode!==undefined||e.responseErrorReason?'response':'request';(async()=>{
              const deny=()=>{checkpoint='deny';stats.blocked++;return cd.send('Fetch.failRequest',{requestId:e.requestId,errorReason:'BlockedByClient'});};
-             const u=new URL(e.request.url),m=e.request.method,p=u.pathname;category=u.origin===origin?(p==='/api/music-config'?'music_config':p==='/api/stage-runtime'?'stage_runtime':p==='/api/multiplayer/room'?'room':p==='/api/multiplayer/realtime-config'?'realtime_config':p==='/api/auth'?'auth':p.startsWith('/_next/static/')?'next_static':p.startsWith('/api/')?'other_api':'app_page_asset'):(u.origin===TEST?'test_asset':u.origin==='https://raw.githubusercontent.com'||u.origin==='https://cdn.jsdelivr.net'?'public_asset':'other_origin');
+             const u=new URL(e.request.url),m=e.request.method,p=u.pathname;category=u.origin===origin?(p==='/api/music-config'?'music_config':p==='/api/stage-runtime'?'stage_runtime':p==='/api/multiplayer/room'?'room':p==='/api/multiplayer/realtime-config'?'realtime_config':p==='/api/multiplayer/clock'?'clock_sample':p==='/api/auth'?'auth':p.startsWith('/_next/static/')?'next_static':p.startsWith('/api/')?'other_api':'app_page_asset'):(u.origin===TEST?'test_asset':u.origin==='https://raw.githubusercontent.com'||u.origin==='https://cdn.jsdelivr.net'?'public_asset':'other_origin');
              const h=Object.fromEntries(Object.entries(e.request.headers).map(([k,v])=>[k.toLowerCase(),v]));
              if(handlerFatal||u.protocol!=='https:'||!cleanURL(u)||e.redirectedRequestId)return deny();
              if(e.responseStatusCode!==undefined||e.responseErrorReason){
@@ -354,11 +377,13 @@ jobs:
              if(u.origin!==origin){
               checkpoint='external_cookie_witness';if(!['GET','HEAD'].includes(m)||!external(u)||h.cookie||(await ctx.cookies(u.origin)).length){stats.peerDenied++;return deny();}
               if(u.origin===TEST&&u.pathname.startsWith('/storage/v1/object/public/audio/')&&!audioRuntime.has(u.href))return deny();
-              checkpoint='external_request_continue';return cd.send('Fetch.continueRequest',{requestId:e.requestId,interceptResponse:true});
+              checkpoint='external_request_continue';didContinue=true;return cd.send('Fetch.continueRequest',{requestId:e.requestId,interceptResponse:true});
              }
              if(['GET','HEAD'].includes(m)){
               const allowed=p==='/auth'&&(u.search===''||u.search==='?account=1')||p==='/rooms'&&!u.search||p==='/rooms/'+room&&!u.search||p.startsWith('/_next/static/')||p==='/_next/image'||(!p.startsWith('/api/')&&!p.startsWith('/tools/')&&STATIC.test(p))||allowedRead.has(p)&&(p==='/api/multiplayer/room'?u.search===''||u.search==='?roomId='+room:p==='/api/qa/published-animation'?u.search==='?manifest=1'||/^\?release=[1-9][0-9]{0,9}$/.test(u.search):!u.search);
               if(!allowed)return deny();
+             }else if(m==='POST'&&p==='/api/multiplayer/clock'){
+              if(!authWitness||u.search||h.origin!==origin||!['XHR','Fetch'].includes(e.resourceType)||e.request.hasPostData===true||!!e.request.postData||(h['content-length']!==undefined&&h['content-length']!=='0')||h['content-type'])return deny();
              }else if(m==='POST'){
               if(u.search||h.origin!==origin||!/^application\/json(?:;|$)/i.test(h['content-type']??''))return deny();
               let data;try{data=JSON.parse(e.request.postData??'');}catch{return deny();}
@@ -372,8 +397,8 @@ jobs:
           
               }else return deny();
              }else return deny();
-             stats.allowed++;checkpoint='app_request_continue';const nativeRoomRead=m==='GET'&&p==='/api/multiplayer/room';return cd.send('Fetch.continueRequest',{requestId:e.requestId,...(nativeRoomRead?{}:{interceptResponse:true})});
-            })().catch(err=>{const msg=String(err?.message??'');const errorClass=/Invalid InterceptionId|Invalid interception id|Invalid requestId|Invalid request id/i.test(msg)?'invalid_interception':/No resource with given identifier|No resource with given id/i.test(msg)?'no_resource':/Target page, context or browser has been closed|Session closed|Target closed/i.test(msg)?'target_closed':/SyntaxError|JSON/i.test(msg)?'parse':/Protocol error/i.test(msg)?'other_protocol':'other';log({guardFatal:true,role,source:'fetch_handler',checkpoint,category,method,phase,errorClass});handlerFatal=true;void ctx.close().catch(()=>{});});});
+             stats.allowed++;checkpoint='app_request_continue';didContinue=true;const nativeRead=m==='GET'&&p==='/api/multiplayer/room'||m==='POST'&&p==='/api/multiplayer/clock';return cd.send('Fetch.continueRequest',{requestId:e.requestId,...(nativeRead?{}:{interceptResponse:true})});
+            })().catch(async err=>{const msg=String(err?.message??'');const errorClass=/Invalid InterceptionId|Invalid interception id|Invalid requestId|Invalid request id/i.test(msg)?'invalid_interception':/No resource with given identifier|No resource with given id/i.test(msg)?'no_resource':/Target page, context or browser has been closed|Session closed|Target closed/i.test(msg)?'target_closed':/SyntaxError|JSON/i.test(msg)?'parse':/Protocol error/i.test(msg)?'other_protocol':'other';if(checkpoint==='deny'&&phase==='request'&&!didContinue&&errorClass==='invalid_interception'&&e.networkId){for(let i=0;!terminalCanceled.has(e.networkId)&&i<10;i++)await new Promise(r=>setTimeout(r,10));if(terminalCanceled.has(e.networkId)){log({guardCanceledBeforeContinue:true,role,category,method,phase});return;}}log({guardFatal:true,role,source:'fetch_handler',checkpoint,category,method,phase,errorClass});handlerFatal=true;void ctx.close().catch(()=>{});});});
             await cd.send('Fetch.enable',{patterns:[{urlPattern:'*',requestStage:'Request'}]});
             const auth=()=>page.evaluate(async()=>{try{const r=await fetch('/api/auth',{credentials:'same-origin',cache:'no-store',redirect:'error'});if(!r.ok)return null;const j=await r.json();return {id:j.user?.id??null,authenticated:j.authenticated===true};}catch{return null;}});
             const roomRead=()=>page.evaluate(async(id)=>{try{const r=await fetch('/api/multiplayer/room?roomId='+id,{credentials:'same-origin',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(15000)});const j=await r.json();return r.ok&&j.ok?j.snapshot:null;}catch{return null;}},room);
