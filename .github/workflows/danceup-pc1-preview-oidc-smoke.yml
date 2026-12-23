@@ -1,4 +1,4 @@
-name: DanceUp PC1 stage dependency scope correction QA
+name: DanceUp PC1 actual M3 isolated dependency QA
 on:
   push:
     branches: [pc1-preview/dm37-qa-b920bc8]
@@ -49,7 +49,7 @@ jobs:
           const {createHash}=require('node:crypto');
           const {monitorEventLoopDelay}=require('node:perf_hooks');
           const {requestSequence,attachNativeReads}=require('./transport.cjs');
-          const origin='https://audition-mobile-5vleapsml-toan-freelances-projects.vercel.app';
+          const origin='https://audition-mobile-gouvngufs-toan-freelances-projects.vercel.app';
           const room='mvp-1bd58d02-2bf';
           const eq=(v)=>{if(!v)throw Error('SCOPE_OR_WITNESS');};
           module.exports=async ({page:p,actor,report,mint})=>{
@@ -114,12 +114,12 @@ jobs:
               const initialObservation=await Promise.race([p.evaluate(()=>({synced:document.querySelector('[data-testid="room-sync-indicator"]')?.getAttribute('data-sync-state')==='synced',stagePresent:!!document.querySelector('[data-testid="waiting-room-stage"]')})).catch(()=>null),new Promise(ok=>setTimeout(()=>ok(null),1500))]);
               report({stageMountObservation:true,role,sample:initialObservation});
               stage='room_sync';await p.locator('[data-testid="room-sync-indicator"][data-sync-state="synced"]').waitFor({state:'visible',timeout:85000});mark('room_synced');await beat('room_synced');
-              stage='real_stage_ready';const scene=p.locator('[data-testid="waiting-room-stage"][data-stage-ready="1"]');
+              stage='real_stage_ready';const scene=p.locator('[data-testid="waiting-room-stage"][data-stage-ready="1"][data-actor-count="2"][data-m3-idle-count="2"]');
               await stageState('after_sync');
               await scene.waitFor({state:'visible',timeout:60000});mark('stage_flag_ready');
               stage='real_canvas_visible';await scene.locator('canvas').waitFor({state:'visible',timeout:10000});mark('canvas_visible');
               stage='real_3d_badge';await scene.getByText('3D READY',{exact:true}).waitFor({state:'attached',timeout:10000});
-              report({milestone:'real_waiting_room_3d_ready',role,scene:true});await beat('real_waiting_room_3d_ready');
+              report({milestone:'real_waiting_room_3d_ready',role,scene:true,actorCount:2,m3IdleCount:2});await beat('real_waiting_room_3d_ready');
               if(role==='guest'){
                 stage='guest_ready';const ready=p.getByTestId('ready-button');
                 eq((await ready.textContent({timeout:12000})).trim()==='✓ SẴN SÀNG');
@@ -153,7 +153,7 @@ jobs:
           '@ | Set-Content -Encoding utf8 'gameplay.cjs'
           @'
           'use strict';
-          const PREVIEW='https://audition-mobile-5vleapsml-toan-freelances-projects.vercel.app';
+          const PREVIEW='https://audition-mobile-gouvngufs-toan-freelances-projects.vercel.app';
           const TEST='https://uaosdkrfxidiwqljmelg.supabase.co';
           const ROOM='/api/multiplayer/room';
           const READ=new Set(['/api/auth','/api/account/character',ROOM,'/api/multiplayer/clock','/api/multiplayer/realtime-config','/api/music-config','/api/stage-runtime']);
@@ -337,7 +337,7 @@ jobs:
           const pass=warp&&g?.auxAttributes?.sandboxed===true&&g?.auxAttributes?.inProcessGpu===false&&gpuOk&&rendererOk&&String(result.pixel)==='255,0,0,255'&&!result.error&&!result.lost&&pcm;
           console.log(JSON.stringify({chrome:b.version(),warp,cpuAdapter:g?.devices?.some(x=>x.vendorId===0x1414&&x.deviceId===0x008c),gpuSandbox:g?.auxAttributes?.sandboxed===true,outOfProcess:g?.auxAttributes?.inProcessGpu===false,gpuPolicy:gpuOk,rendererPolicy:rendererOk,policyRecords:rows.length,rendererCount:rendererEx.length,pixel:result.pixel,glError:result.error,contextLost:result.lost,wavDecode:pcm,pass}));
           if(!pass){process.exitCode=5;return;}
-          const url=new URL('https://audition-mobile-5vleapsml-toan-freelances-projects.vercel.app/auth');
+          const url=new URL('https://audition-mobile-gouvngufs-toan-freelances-projects.vercel.app/auth');
           const neg=await fetch(url,{redirect:'manual',signal:AbortSignal.timeout(15000)});
           const loc=new URL(neg.headers.get('location')||url.href,url);
           const denied=(neg.status===302&&loc.origin==='https://vercel.com'&&loc.pathname.includes('/sso'))||neg.status===401;
