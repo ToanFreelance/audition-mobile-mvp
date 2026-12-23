@@ -1,4 +1,4 @@
-name: DanceUp PC1 bounded Mixamo clip loading QA
+name: DanceUp PC1 QA projection and C3 START
 on:
   push:
     branches: [pc1-preview/dm37-qa-b920bc8]
@@ -49,7 +49,7 @@ jobs:
           const {createHash}=require('node:crypto');
           const {monitorEventLoopDelay}=require('node:perf_hooks');
           const {requestSequence,attachNativeReads}=require('./transport.cjs');
-          const origin='https://audition-mobile-jvw5sb89f-toan-freelances-projects.vercel.app';
+          const origin='https://audition-mobile-i2yqbozns-toan-freelances-projects.vercel.app';
           const room='mvp-1bd58d02-2bf';
           const eq=(v)=>{if(!v)throw Error('SCOPE_OR_WITNESS');};
           module.exports=async ({page:p,actor,report,mint})=>{
@@ -87,6 +87,21 @@ jobs:
             });
             const readAuth=async()=>p.evaluate(async()=>{const r=await fetch('/api/auth',{cache:'no-store',credentials:'same-origin',redirect:'error'});if(!r.ok)return null;const j=await r.json();return {id:j.user?.id??null,authenticated:j.authenticated===true};});
             const mark=milestone=>report({milestone,role});
+            const readC3=()=>Promise.race([p.evaluate(()=>{
+              const allow=new Set(['frozen-match-observed','preloading-assets-begin','preloading-assets-ready','preloading-assets-error','preloading-loaded-ack-request','preloading-loaded-ack-confirmed','shared-clock-begin','shared-clock-probe-begin','shared-clock-probe-end','shared-clock-warmup-reused','shared-clock-full-sampling-begin','shared-clock-full-sampling-end','shared-clock-ready','shared-epoch-cas-request','shared-epoch-cas-conflict','shared-epoch-cas-response','gameplay-audio-warmup-reused','gameplay-audio-ready','shared-epoch-audio-scheduled','start-intent','start-canonical-fetch','start-animation-metadata-fetch','start-canonical-read-complete','start-metadata-resolved','start-canonical-confirmed','start-preload-cas-request','start-preloading-confirmed','start-error']);
+              try{const list=JSON.parse(localStorage.getItem('audition.c3-start-checkpoints.v1')||'[]');if(!Array.isArray(list))return null;return list.slice(-40).filter(x=>x&&allow.has(x.step)&&typeof x.at==='string'&&Number.isFinite(Date.parse(x.at))).map(x=>({step:x.step,at:x.at}));}catch{return null;}
+            }).catch(()=>null),new Promise(ok=>setTimeout(()=>ok(null),1500))]);
+            let c3Baseline=null;
+            const captureC3=async phase=>{const list=await readC3();if(!list||!c3Baseline){report({c3Witness:true,role,phase,unavailable:true});return;}const seen=new Set(c3Baseline.map(x=>x.at+'|'+x.step));report({c3Witness:true,role,phase,steps:list.filter(x=>!seen.has(x.at+'|'+x.step)).map(x=>x.step)});};
+            let actionBudget=36,actionSequence=0;const c3Requests=new WeakMap();
+            p.on('request',req=>{try{const u=new URL(req.url());if(actionBudget<=0||u.origin!==origin||u.pathname!=='/api/multiplayer/room'||req.method()!=='POST')return;const b=req.postDataJSON();if(b?.roomId!==room||!['start-preload','preload-loading','loaded','preload-failed','issue-countdown','enter-playing','cancel-preload','leave-preload'].includes(b.action))return;const rec={action:b.action,seq:++actionSequence};c3Requests.set(req,rec);actionBudget--;report({c3Action:true,role,...rec,event:'request'});}catch{}});
+            p.on('response',r=>{const rec=c3Requests.get(r.request());if(!rec||actionBudget--<=0)return;report({c3Action:true,role,...rec,event:'response',status:r.status()});});
+            p.on('requestfailed',req=>{const rec=c3Requests.get(req);if(!rec||actionBudget--<=0)return;const v=req.failure()?.errorText?.match(/net::(ERR_[A-Z0-9_]+)/)?.[1];report({c3Action:true,role,...rec,event:'failed',error:errors.has(v)?v:'OTHER',teardown:closing});});
+            const pr=new WeakMap();let projectionBudget=20;
+            p.on('request',r=>{try{const u=new URL(r.url());if(r.method()!=='GET'||u.origin!==origin||u.pathname!=='/api/qa/published-animation')return;const kind=u.search==='?manifest=1'?'manifest':/^\?release=[1-9][0-9]{0,9}$/.test(u.search)?'bundle':null;if(kind)pr.set(r,{kind,at:performance.now()});}catch{}});
+            const recordPr=(event,r,status)=>{const rec=pr.get(r);if(!rec||projectionBudget--<=0)return;report({projectionWitness:true,role,kind:rec.kind,event,status,ms:Math.round(performance.now()-rec.at)});};
+            p.on('response',r=>recordPr('headers',r.request(),r.status()));
+            p.on('requestfinished',r=>recordPr('finished',r,null));p.on('requestfailed',r=>recordPr('failed',r,null));
             const stageState=async phase=>{
               let sample=null;
               try{sample=await Promise.race([p.evaluate(()=>{
@@ -109,6 +124,7 @@ jobs:
               await p.getByTestId('auth-password').fill(actor.password,{timeout:15000});
               await Promise.all([p.waitForURL(origin+'/rooms',{timeout:25000}),p.getByTestId('auth-submit').click({timeout:15000})]);actor.password='';
               const who=await readAuth();eq(who?.authenticated&&who.id===actor.id);mark('identity_verified');
+              if(role==='guest'){c3Baseline=await readC3();eq(c3Baseline!==null);report({milestone:'c3_baseline',role,count:c3Baseline.length});}
               stage='room_navigation';await p.goto(origin+'/rooms/'+room,{waitUntil:'domcontentloaded',timeout:25000});mark('room_domcontentloaded');
               stage='room_mount';await p.getByTestId('lobby-root').waitFor({state:'visible',timeout:25000});mark('room_lobby_visible');
               stage='room_witness';eq((await p.getByTestId('room-summary').textContent({timeout:5000})).includes(room));mark('room_identity_verified');
@@ -122,20 +138,23 @@ jobs:
               stage='real_3d_badge';await scene.getByText('3D READY',{exact:true}).waitFor({state:'attached',timeout:10000});
               report({milestone:'real_waiting_room_3d_ready',role,scene:true,actorCount:2,m3IdleCount:2});await beat('real_waiting_room_3d_ready');
               if(role==='guest'){
-                stage='guest_ready';const ready=p.getByTestId('ready-button');
-                eq((await ready.textContent({timeout:12000})).trim()==='✓ SẴN SÀNG');
-                await ready.click({timeout:12000});
-                await p.waitForFunction(()=>document.querySelector('[data-testid="ready-button"]')?.textContent?.includes('ĐÃ SẴN SÀNG'),undefined,{timeout:18000});mark('guest_ready_visible');
+                stage='guest_ready_reuse';const ready=p.getByTestId('ready-button');
+                await p.waitForFunction(()=>document.querySelector('[data-testid="ready-button"]')?.textContent?.trim()==='✓ ĐÃ SẴN SÀNG',undefined,{timeout:18000});
+                eq((await ready.textContent({timeout:12000})).trim()==='✓ ĐÃ SẴN SÀNG');mark('guest_ready_reused');
               }else{
                 stage='host_wait_real_guest';const strip=p.getByTestId('waiting-room-avatar-strip');
                 await strip.getByRole('button',{name:/, Sẵn sàng$/}).waitFor({state:'visible',timeout:180000});
                 await p.locator('[data-testid="room-sync-indicator"][data-sync-state="synced"]').waitFor({state:'visible',timeout:10000});
-                stage='host_start';await p.getByTestId('start-button').click({timeout:18000});mark('host_start_clicked');
+                stage='host_start';const start=p.getByTestId('start-button');
+                eq(await start.isEnabled({timeout:10000}));
+                c3Baseline=await readC3();eq(c3Baseline!==null);report({milestone:'c3_baseline',role,count:c3Baseline.length});
+                eq(!c3Baseline.some(x=>x.step==='start-intent'));
+                await start.click({timeout:18000});mark('host_start_clicked');
               }
               stage='play';const playing=p.locator('[data-testid="multiplayer-gameplay-live"][data-room-status="playing"][data-audio-ended="0"]');
               await playing.waitFor({state:'visible',timeout:180000});const id=await playing.getAttribute('data-match-id');
               const epoch=Number(await p.getByTestId('gameplay-start-at-server-ms').textContent({timeout:8000}));eq(id&&Number.isFinite(epoch)&&epoch>0);
-              const matchHash=createHash('sha256').update(id).digest('hex');report({milestone:'playing',role,matchHash,epoch});
+              const matchHash=createHash('sha256').update(id).digest('hex');report({milestone:'playing',role,matchHash,epoch});await captureC3('playing');
               await p.getByTestId('gameplay-entry-curtain').waitFor({state:'hidden',timeout:20000});await p.keyboard.press('ArrowLeft');await p.keyboard.press('Space');await beat('gameplay_3d_active');
               stage='natural_results';const results=p.getByTestId('gameplay-audio-ended');await results.getByText('DANCE COMPLETE · AUDIO END',{exact:true}).waitFor({state:'visible',timeout:230000});
               const score=await results.getByRole('heading',{level:1}).textContent({timeout:5000});
@@ -143,7 +162,7 @@ jobs:
             }catch(e){
               failure={stage,kind:e?.name==='TimeoutError'?'timeout':e?.message==='SCOPE_OR_WITNESS'?'scope_or_witness':'other'};await stageState('failure_'+stage);await beat('failure_'+stage);await observe('failure');
             }finally{
-              actor.password='';closing=true;loop.disable();
+              await captureC3('before_logout');actor.password='';closing=true;loop.disable();
               try{await p.goto(origin+'/auth?account=1',{waitUntil:'domcontentloaded',timeout:15000});
                 const who=await readAuth();if(who?.authenticated){await p.getByTestId('auth-logout').click({timeout:9000});await p.getByTestId('auth-email').waitFor({state:'visible',timeout:9000});}
                 const final=await readAuth();out.logout=!!final&&!final.authenticated&&final.id===null;
@@ -154,10 +173,10 @@ jobs:
           '@ | Set-Content -Encoding utf8 'gameplay.cjs'
           @'
           'use strict';
-          const PREVIEW='https://audition-mobile-jvw5sb89f-toan-freelances-projects.vercel.app';
+          const PREVIEW='https://audition-mobile-i2yqbozns-toan-freelances-projects.vercel.app';
           const TEST='https://uaosdkrfxidiwqljmelg.supabase.co';
           const ROOM='/api/multiplayer/room';
-          const READ=new Set(['/api/auth','/api/account/character',ROOM,'/api/multiplayer/clock','/api/multiplayer/realtime-config','/api/music-config','/api/stage-runtime']);
+          const READ=new Set(['/api/auth','/api/account/character',ROOM,'/api/multiplayer/clock','/api/multiplayer/realtime-config','/api/music-config','/api/stage-runtime','/api/qa/published-animation']);
           const MUT=new Set(['join','ready','start-preload','preload-loading','loaded','preload-failed','issue-countdown','enter-playing','heartbeat','leave','host-leave','cancel-preload','leave-preload']);
           const APP_COOKIE=new Set(['audition_account_access','audition_account_refresh']);
           const STATIC=/\.(?:css|js|woff2?|ttf|wasm|svg|png|webp|avif|ico|jpg|jpeg|mp3|ogg|wav|glb|gltf|vrm|ktx2|bin|b64|json)$/i;
@@ -256,6 +275,7 @@ jobs:
                  await route.fulfill({status:x.status,headers:out,body:Buffer.from(await x.arrayBuffer())});stats.asset++;tally(dep,x.ok||x.status===304?'ok':'non2xx',performance.now()-start);return;
                }
                const p=u.pathname,api=p.startsWith('/api/');let action=null,createTitle=null;
+               if(p==='/api/qa/published-animation'&&(m!=='GET'||!(u.search==='?manifest=1'||/^\?release=[1-9][0-9]{0,9}$/.test(u.search))))return deny();
                if(m==='POST'){
                  if(u.search||headers.origin!==PREVIEW||!/^application\/json(?:;|$)/i.test(headers['content-type']??''))return deny();
                  const b=req.postDataJSON();if(!b||typeof b!=='object')return deny();action=b.action;
@@ -338,7 +358,7 @@ jobs:
           const pass=warp&&g?.auxAttributes?.sandboxed===true&&g?.auxAttributes?.inProcessGpu===false&&gpuOk&&rendererOk&&String(result.pixel)==='255,0,0,255'&&!result.error&&!result.lost&&pcm;
           console.log(JSON.stringify({chrome:b.version(),warp,cpuAdapter:g?.devices?.some(x=>x.vendorId===0x1414&&x.deviceId===0x008c),gpuSandbox:g?.auxAttributes?.sandboxed===true,outOfProcess:g?.auxAttributes?.inProcessGpu===false,gpuPolicy:gpuOk,rendererPolicy:rendererOk,policyRecords:rows.length,rendererCount:rendererEx.length,pixel:result.pixel,glError:result.error,contextLost:result.lost,wavDecode:pcm,pass}));
           if(!pass){process.exitCode=5;return;}
-          const url=new URL('https://audition-mobile-jvw5sb89f-toan-freelances-projects.vercel.app/auth');
+          const url=new URL('https://audition-mobile-i2yqbozns-toan-freelances-projects.vercel.app/auth');
           const neg=await fetch(url,{redirect:'manual',signal:AbortSignal.timeout(15000)});
           const loc=new URL(neg.headers.get('location')||url.href,url);
           const denied=(neg.status===302&&loc.origin==='https://vercel.com'&&loc.pathname.includes('/sso'))||neg.status===401;
@@ -457,6 +477,18 @@ jobs:
             await actorPage.getByTestId('auth-email').waitFor({state:'visible',timeout:10000});
             const anon=await actorPage.evaluate(async()=>{const r=await fetch('/api/auth',{credentials:'same-origin',cache:'no-store',redirect:'error'});if(!r.ok)return false;const x=await r.json();return x?.authenticated===false&&x.user===null;});
             if(!anon)throw Error('CONTEXT_NOT_ANONYMOUS');
+            const projectionPreflight=await actorPage.evaluate(async(role)=>{
+              const get=async(q,ms)=>{const t=performance.now();try{const r=await fetch('/api/qa/published-animation'+q,{method:'GET',credentials:'omit',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(ms),headers:{Accept:'application/json'}});if(!r.ok)return {ok:false,status:r.status,ms:Math.round(performance.now()-t)};const j=await r.json();const dt=Math.round(performance.now()-t);return {ok:dt<=ms,status:r.status,ms:dt,j};}catch{return {ok:false,status:null,ms:Math.round(performance.now()-t)};}};
+              const m=await get('?manifest=1',8000),j=m.j,ids=x=>Array.isArray(x)&&x.every(y=>typeof y==='string')&&new Set(x).size===x.length;
+              const valid=m.ok&&j?.schemaVersion===1&&j.poolId==='solo-easy-dance-pool'&&j.poolVersion===1&&j.sourceVersion==='mixamo-p3.7-2026-09-15'&&j.releaseVersion===4&&j.clipCount===19&&ids(j.normalIds)&&j.normalIds.length>0&&ids(j.finalIds)&&ids(j.idleIds)&&ids(j.approvedIds)&&new Set([...j.normalIds,...j.finalIds,...j.idleIds]).size===j.clipCount&&[...j.normalIds,...j.finalIds,...j.idleIds].every(x=>j.approvedIds.includes(x));
+              const summary={manifest:{status:m.status,ms:m.ms,valid:!!valid},bundle:null,pass:!!valid};
+              if(!valid||role!=='host')return summary;
+              const b=await get('?release='+j.releaseVersion,16000),v=b.j;
+              const match=b.ok&&v?.schemaVersion===1&&v.kind==='audition-runtime-animation-bundle'&&v.status==='published'&&v.releaseVersion===j.releaseVersion&&v.poolId===j.poolId&&v.poolVersion===j.poolVersion&&v.sourceVersion===j.sourceVersion&&v.clipCount===j.clipCount&&Array.isArray(v.clips)&&v.clips.length===j.clipCount&&JSON.stringify(v.normalIds)===JSON.stringify(j.normalIds)&&JSON.stringify(v.finalIds)===JSON.stringify(j.finalIds)&&JSON.stringify(v.idleIds)===JSON.stringify(j.idleIds);
+              summary.bundle={status:b.status,ms:b.ms,valid:!!match};summary.pass=!!match;return summary;
+            },role);
+            console.log(JSON.stringify({projectionPreflight:true,role,...projectionPreflight}));
+            if(!projectionPreflight.pass)throw Error('PROJECTION_PREFLIGHT');
             const m1=await sample(),m2=await sample();
             if(!m1.gpuSandbox||!m2.gpuSandbox||m1.st.verdict!=='PASS'||m2.st.verdict!=='PASS'||m1.signature!==m2.signature||trn().cookiePairs<1)throw Error('SIGNED_CONTEXT_GATE');
             await d.close();
