@@ -1,4 +1,4 @@
-name: DanceUp PC1 actual M3 isolated dependency QA
+name: DanceUp PC1 bounded Mixamo clip loading QA
 on:
   push:
     branches: [pc1-preview/dm37-qa-b920bc8]
@@ -49,7 +49,7 @@ jobs:
           const {createHash}=require('node:crypto');
           const {monitorEventLoopDelay}=require('node:perf_hooks');
           const {requestSequence,attachNativeReads}=require('./transport.cjs');
-          const origin='https://audition-mobile-gouvngufs-toan-freelances-projects.vercel.app';
+          const origin='https://audition-mobile-jvw5sb89f-toan-freelances-projects.vercel.app';
           const room='mvp-1bd58d02-2bf';
           const eq=(v)=>{if(!v)throw Error('SCOPE_OR_WITNESS');};
           module.exports=async ({page:p,actor,report,mint})=>{
@@ -99,7 +99,8 @@ jobs:
               report({stageState:true,role,phase,sample});
             };
             const warnCounts={canonical:0,idleManifest:0,idleBundle:0,idleFallback:0,m3Mixamo:0,m3Avatar:0,legacyCatalog:0};
-            p.on('console',m=>{const t=m.text();const k=t.includes('[waiting-room] canonical animation source failed')?'canonical':t.includes('[waiting-room] idle manifest unavailable')?'idleManifest':t.includes('[waiting-room] published Idle bundle unavailable')?'idleBundle':t.includes('[waiting-room] built-in Idle fallback unavailable')?'idleFallback':t.includes('[waiting-room] M3 Mixamo V15 load failed')?'m3Mixamo':t.includes('[waiting-room] M3 avatar cannot load')?'m3Avatar':t.includes('[waiting-room] catalog asset')?'legacyCatalog':null;if(k)warnCounts[k]++;});
+            const mixamoErrorTypes={chunk:0,decode:0,greeting:0,network:0,other:0};
+            p.on('console',m=>{const t=m.text();const k=t.includes('[waiting-room] canonical animation source failed')?'canonical':t.includes('[waiting-room] idle manifest unavailable')?'idleManifest':t.includes('[waiting-room] published Idle bundle unavailable')?'idleBundle':t.includes('[waiting-room] built-in Idle fallback unavailable')?'idleFallback':t.includes('[waiting-room] M3 Mixamo V15 load failed')?'m3Mixamo':t.includes('[waiting-room] M3 avatar cannot load')?'m3Avatar':t.includes('[waiting-room] catalog asset')?'legacyCatalog':null;if(k)warnCounts[k]++;if(k==='m3Mixamo'){const cause=/ChunkLoadError|Loading chunk|dynamically imported module|importing a module script/i.test(t)?'chunk':/standing.greeting|greeting.*source/i.test(t)?'greeting':/decompression|gzip|corrupt packed|non-finite sample|decode/i.test(t)?'decode':/fetch|network|http|timeout/i.test(t)?'network':'other';mixamoErrorTypes[cause]++;}});
             const observe=async label=>{try{const b=await p.screenshot({timeout:3500,animations:'allow'});report({localScreenshot:label,role,sha256:createHash('sha256').update(b).digest('hex'),bytes:b.length});}catch{report({localScreenshot:label,role,unavailable:true});}};
             try{
               eq(p.url()===origin+'/auth');const before=await readAuth();eq(before&&before.id===null&&!before.authenticated);
@@ -148,12 +149,12 @@ jobs:
                 const final=await readAuth();out.logout=!!final&&!final.authenticated&&final.id===null;
               }catch{}
             }
-            return {...out,ok:!!out.round?.naturalResults&&out.round?.scoreRendered&&!failure,failure,stageWarnings:warnCounts};
+            return {...out,ok:!!out.round?.naturalResults&&out.round?.scoreRendered&&!failure,failure,stageWarnings:warnCounts,mixamoErrorTypes};
           };
           '@ | Set-Content -Encoding utf8 'gameplay.cjs'
           @'
           'use strict';
-          const PREVIEW='https://audition-mobile-gouvngufs-toan-freelances-projects.vercel.app';
+          const PREVIEW='https://audition-mobile-jvw5sb89f-toan-freelances-projects.vercel.app';
           const TEST='https://uaosdkrfxidiwqljmelg.supabase.co';
           const ROOM='/api/multiplayer/room';
           const READ=new Set(['/api/auth','/api/account/character',ROOM,'/api/multiplayer/clock','/api/multiplayer/realtime-config','/api/music-config','/api/stage-runtime']);
@@ -337,7 +338,7 @@ jobs:
           const pass=warp&&g?.auxAttributes?.sandboxed===true&&g?.auxAttributes?.inProcessGpu===false&&gpuOk&&rendererOk&&String(result.pixel)==='255,0,0,255'&&!result.error&&!result.lost&&pcm;
           console.log(JSON.stringify({chrome:b.version(),warp,cpuAdapter:g?.devices?.some(x=>x.vendorId===0x1414&&x.deviceId===0x008c),gpuSandbox:g?.auxAttributes?.sandboxed===true,outOfProcess:g?.auxAttributes?.inProcessGpu===false,gpuPolicy:gpuOk,rendererPolicy:rendererOk,policyRecords:rows.length,rendererCount:rendererEx.length,pixel:result.pixel,glError:result.error,contextLost:result.lost,wavDecode:pcm,pass}));
           if(!pass){process.exitCode=5;return;}
-          const url=new URL('https://audition-mobile-gouvngufs-toan-freelances-projects.vercel.app/auth');
+          const url=new URL('https://audition-mobile-jvw5sb89f-toan-freelances-projects.vercel.app/auth');
           const neg=await fetch(url,{redirect:'manual',signal:AbortSignal.timeout(15000)});
           const loc=new URL(neg.headers.get('location')||url.href,url);
           const denied=(neg.status===302&&loc.origin==='https://vercel.com'&&loc.pathname.includes('/sso'))||neg.status===401;
