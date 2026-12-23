@@ -46,7 +46,7 @@ export type LoadedRuntimeAnimationBundle = {
 };
 
 export function loadRuntimeAnimationBundle(input: unknown): LoadedRuntimeAnimationBundle {
-  const manifest = validateBundle(input);
+  const manifest = validateRuntimeAnimationBundle(input);
   const clipsByAssetId = new Map<string, THREE.AnimationClip>();
   const clipsByRuntimeName = new Map<string, THREE.AnimationClip>();
 
@@ -80,7 +80,7 @@ export function loadRuntimeAnimationBundle(input: unknown): LoadedRuntimeAnimati
   return { manifest, clipsByAssetId, clipsByRuntimeName };
 }
 
-function validateBundle(input: unknown): RuntimeAnimationBundleJson {
+export function validateRuntimeAnimationBundle(input: unknown): RuntimeAnimationBundleJson {
   if (!isRecord(input)) throw new Error("Runtime animation bundle must be an object");
   if (input.schemaVersion !== 1) throw new Error("Unsupported runtime animation bundle schemaVersion");
   if (input.kind !== "audition-runtime-animation-bundle") throw new Error("Invalid runtime animation bundle kind");

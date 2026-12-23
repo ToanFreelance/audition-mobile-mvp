@@ -4,8 +4,13 @@ import { fetchPersistentAsset } from "../../lib/persistent-asset-cache";
 import { fetchPublishedAnimationJson, PublishedAnimationTransportError } from "./published-animation-transport";
 import { P37_DANCE_POOL_ID, P37_DANCE_POOL_VERSION, P37_DANCE_POOL_SOURCE_VERSION } from "./animation-pool";
 
-export const PUBLISHED_DANCE_BUNDLE_URL =
-  "https://uaosdkrfxidiwqljmelg.supabase.co/functions/v1/p37-animation-publish";
+const USE_QA_ANIMATION_PROJECTION =
+  process.env.NEXT_PUBLIC_VERCEL_ENV === "preview"
+  && process.env.NEXT_PUBLIC_VERCEL_GIT_COMMIT_REF === "pc1-preview/dm37-qa-b920bc8"
+  && process.env.NEXT_PUBLIC_VERCEL_GIT_REPO_ID === "1346275720";
+export const PUBLISHED_DANCE_BUNDLE_URL = USE_QA_ANIMATION_PROJECTION
+  ? "/api/qa/published-animation"
+  : "https://uaosdkrfxidiwqljmelg.supabase.co/functions/v1/p37-animation-publish";
 export const PUBLISHED_DANCE_MANIFEST_URL = PUBLISHED_DANCE_BUNDLE_URL + "?manifest=1";
 
 const PUBLISHED_DANCE_MANIFEST_TIMEOUT_MS = 8000;
@@ -68,7 +73,7 @@ export async function loadPublishedDanceReleaseIdentity(): Promise<{
   } catch (error) {
     // Explicit 404 means no published release: retain the existing built-in
     // v0 identity. Transient errors must not silently change frozen content.
-    if (error instanceof PublishedAnimationTransportError
+    if (!USE_QA_ANIMATION_PROJECTION && error instanceof PublishedAnimationTransportError
       && error.message.includes("HTTP 404")) return null;
     throw error;
   }
@@ -119,7 +124,7 @@ async function fetchVersionedDanceBundle(releaseVersion: number, forceRefresh: b
     (signal, attempt) => fetchPersistentAsset(
       PUBLISHED_DANCE_BUNDLE_URL + "?release=" + releaseVersion,
       {
-        cacheKey: "animation-full-release:" + releaseVersion,
+        cacheKey: (USE_QA_ANIMATION_PROJECTION ? "qa-animation-full-release:" : "animation-full-release:") + releaseVersion,
         forceRefresh: forceRefresh || attempt > 0,
         request: { headers: { Accept: "application/json" }, signal },
       },
@@ -173,6 +178,7 @@ export async function loadPublishedDanceRelease(
         }
         expectedReleaseVersion = releaseVersion;
       } catch (manifestError) {
+        if (USE_QA_ANIMATION_PROJECTION) throw manifestError;
         console.warn(
           "[character] lightweight animation manifest unavailable; falling back to legacy bundle endpoint",
           manifestError,
@@ -245,7 +251,7 @@ export async function loadPublishedDanceRelease(
   } catch (error) {
     // A frozen match cannot silently substitute built-in clips/release 0.
     // The immutable hash/version check remains authoritative after delivery.
-    if (frozenReleaseVersion !== undefined) throw error;
+    if (USE_QA_ANIMATION_PROJECTION || frozenReleaseVersion !== undefined) throw error;
     console.warn(
       "[character] published animation release unavailable; keeping built-in presentation fallback",
       error,
