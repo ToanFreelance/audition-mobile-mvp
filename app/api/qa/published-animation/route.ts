@@ -9,6 +9,7 @@ export const dynamic = "force-dynamic";
 const PATH = "/api/qa/published-animation";
 const UPSTREAM = "https://uaosdkrfxidiwqljmelg.supabase.co/functions/v1/p37-animation-publish";
 const QA_REF = "pc1-preview/dm37-qa-b920bc8";
+const QA_BRANCH_HOST = "audition-mobile-mvp-git-pc1-pre-daf2fc-toan-freelances-projects.vercel.app";
 const REPO_ID = "1346275720";
 const META_MAX = 128 * 1024;
 const BUNDLE_MAX = 24 * 1024 * 1024;
@@ -96,7 +97,9 @@ export async function GET(request: Request) {
   const url = new URL(request.url);
   if (process.env.VERCEL_ENV !== "preview" || process.env.VERCEL_GIT_COMMIT_REF !== QA_REF
     || process.env.VERCEL_GIT_REPO_ID !== REPO_ID || !process.env.VERCEL_URL
-    || url.origin !== "https://" + process.env.VERCEL_URL || url.pathname !== PATH) return reject(403);
+    || (url.origin !== "https://" + process.env.VERCEL_URL
+      && !(process.env.VERCEL_BRANCH_URL === QA_BRANCH_HOST && url.origin === "https://" + QA_BRANCH_HOST))
+    || url.pathname !== PATH) return reject(403);
   if (request.method !== "GET") return reject(405);
   const isManifest = url.search === "?manifest=1";
   const release = /^\?release=([1-9]\d{0,9})$/.exec(url.search);
