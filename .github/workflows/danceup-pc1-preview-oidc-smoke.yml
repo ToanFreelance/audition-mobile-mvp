@@ -1,4 +1,4 @@
-name: DanceUp Direct Browser real Host Guest gameplay
+name: DanceUp Direct Browser scoped setup and gameplay
 on:
   push:
     branches: [pc1-preview/dm37-qa-b920bc8]
@@ -9,7 +9,215 @@ concurrency:
   group: danceup-pc1-fullqa-20261223
   cancel-in-progress: false
 jobs:
-  direct-canary:
+  setup-room:
+    if: github.repository_id == '1346275720' && github.ref == 'refs/heads/pc1-preview/dm37-qa-b920bc8' && github.event_name == 'push' && github.run_attempt == 1
+    runs-on: windows-2025
+    environment:
+      name: pc1-fullqa-20261223
+      deployment: false
+    timeout-minutes: 8
+    steps:
+      - name: Credential-free WARP and native browser containment
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'du-direct-canary'
+          New-Item -ItemType Directory -Path $root -Force | Out-Null
+          Set-Location $root
+          Remove-Item Env:DEBUG,Env:PWDEBUG,Env:NODE_DEBUG -ErrorAction SilentlyContinue
+          npm install --ignore-scripts --no-audit --no-fund playwright-core@1.62.1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          @'
+          const {chromium}=require('playwright-core');
+          const path=require('node:path');
+          (async()=>{let b;
+          try {
+          const exe=path.join(process.env.ProgramFiles,'Google','Chrome','Application','chrome.exe');
+          b=await chromium.launch({env:Object.fromEntries(Object.entries(process.env).filter(([k,v])=>typeof v==='string'&&!/^(DU_QA_|ACTIONS_ID_TOKEN_REQUEST_)/i.test(k))),executablePath:exe,headless:true,chromiumSandbox:true,ignoreDefaultArgs:['--enable-unsafe-swiftshader'],args:['--enable-automation','--use-gl=angle','--use-angle=d3d11-warp'],timeout:12000});
+          const ctl=await b.newBrowserCDPSession();
+          const av=(await ctl.send('Browser.getBrowserCommandLine')).arguments;
+          if(av.some(x=>/^--(?:no-sandbox|disable-(?:gpu|setuid|namespace|seccomp-filter)-sandbox|enable-unsafe-swiftshader|single-process|in-process-gpu)(?:=|$)/.test(x))) throw Error('unsafe_args');
+          const p=await b.newPage({offline:true});await p.setContent('<canvas width=2 height=2></canvas>');const result=await p.evaluate(async()=>{const gl=document.querySelector('canvas').getContext('webgl2');if(!gl)throw Error('WebGL2 null');const pr=gl.createProgram();for(const [type,code] of [[gl.VERTEX_SHADER,'#version 300 es\nvoid main(){vec2 p[3]=vec2[3](vec2(-1.,-1.),vec2(3.,-1.),vec2(-1.,3.));gl_Position=vec4(p[gl_VertexID],0.,1.);}'],[gl.FRAGMENT_SHADER,'#version 300 es\nprecision highp float;out vec4 pixel;void main(){pixel=vec4(1.,0.,0.,1.);}']]){const s=gl.createShader(type);gl.shaderSource(s,code);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));gl.attachShader(pr,s);}gl.linkProgram(pr);if(!gl.getProgramParameter(pr,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(pr));gl.clearColor(0,1,0,1);gl.clear(gl.COLOR_BUFFER_BIT);gl.useProgram(pr);gl.bindVertexArray(gl.createVertexArray());gl.drawArrays(gl.TRIANGLES,0,3);const pixel=new Uint8Array(4);gl.readPixels(0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,pixel);const ext=gl.getExtension('WEBGL_debug_renderer_info');const wav=new ArrayBuffer(52),v=new DataView(wav);for(const [o,s] of [[0,'RIFF'],[8,'WAVE'],[12,'fmt '],[36,'data']])for(let i=0;i<4;i++)v.setUint8(o+i,s.charCodeAt(i));v.setUint32(4,44,true);v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,8000,true);v.setUint32(28,16000,true);v.setUint16(32,2,true);v.setUint16(34,16,true);v.setUint32(40,8,true);[0,8192,-8192,16384].forEach((x,i)=>v.setInt16(44+2*i,x,true));const ctx=new OfflineAudioContext(1,4,8000);const audio=await ctx.decodeAudioData(wav);return {renderer:ext?gl.getParameter(ext.UNMASKED_RENDERER_WEBGL):null,pixel:[...pixel],error:gl.getError(),lost:gl.isContextLost(),audio:{samples:audio.length,rate:audio.sampleRate,values:[...audio.getChannelData(0)]}};});
+          const g=(await ctl.send('SystemInfo.getInfo')).gpu;
+          const d=await b.newPage({offline:true});
+          await d.goto('chrome://sandbox',{waitUntil:'domcontentloaded',timeout:8000});
+          await d.waitForFunction(()=>document.getElementById('raw-info')?.textContent?.includes('\npolicies: '),{},{timeout:6500});
+          const rows=await d.evaluate(()=>{const raw=document.getElementById('raw-info')?.textContent??'';const key='\npolicies: ';const i=raw.indexOf(key);if(i<0)return [];const policies=JSON.parse(raw.slice(i+key.length));if(!Array.isArray(policies))return [];return policies.filter(p=>p&&Number.isInteger(p.processId)&&typeof p.lockdownLevel==='string').map(p=>({id:String(p.processId),lockdown:p.lockdownLevel,job:String(p.jobLevel??'')}));});
+          const processes=(await ctl.send('SystemInfo.getProcessInfo')).processInfo;
+          const targets=processes.filter(x=>/^(gpu|renderer)$/i.test(x.type));
+          const evidence=targets.map(x=>({type:x.type,...rows.find(y=>y.id===String(x.id))}));
+          const gpuEx=evidence.filter(x=>/^gpu$/i.test(x.type));
+          const rendererEx=evidence.filter(x=>/^renderer$/i.test(x.type));
+          const gpuOk=gpuEx.length===1&&gpuEx.every(e=>/^(lockdown|limited|restricted)$/i.test(e.lockdown||'')&&e.job&&!/none|unprotected|unsandboxed/i.test(e.job));
+          const rendererOk=rendererEx.length>0&&rendererEx.every(e=>/^lockdown$/i.test(e.lockdown||''));
+          const warp=/ANGLE/i.test(result.renderer||'')&&/D3D11|Direct3D11/i.test(result.renderer||'')&&/WARP|Basic Render Driver/i.test(result.renderer||'')&&!/SwiftShader/i.test(result.renderer||'');
+          const pcm=result.audio?.samples===4&&result.audio?.rate===8000&&result.audio.values?.every((x,i)=>Number.isFinite(x)&&Math.abs(x-[0,0.25,-0.25,0.5][i])<=1/32768);
+          const pass=warp&&g?.auxAttributes?.sandboxed===true&&g?.auxAttributes?.inProcessGpu===false&&gpuOk&&rendererOk&&String(result.pixel)==='255,0,0,255'&&!result.error&&!result.lost&&pcm;
+          console.log(JSON.stringify({chrome:b.version(),warp,cpuAdapter:g?.devices?.some(x=>x.vendorId===0x1414&&x.deviceId===0x008c),gpuSandbox:g?.auxAttributes?.sandboxed===true,outOfProcess:g?.auxAttributes?.inProcessGpu===false,gpuPolicy:gpuOk,rendererPolicy:rendererOk,policyRecords:rows.length,rendererCount:rendererEx.length,pixel:result.pixel,glError:result.error,contextLost:result.lost,wavDecode:pcm,pass}));
+          if(!pass){process.exitCode=5;return;}
+          }catch(e){console.log(JSON.stringify({pass:false,stage:'warp',errorClass:e?.name??'Error'}));process.exitCode=5;}finally{if(b)await b.close();}})();
+          '@ | Set-Content -Encoding utf8 'warp.cjs'
+          node warp.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Scoped TEST room setup
+        shell: pwsh
+        env:
+          DU_QA_CONTEXT: ${{ secrets.DU_QA_CONTEXT }}
+          DU_QA_SHARE_LINK: ${{ secrets.DU_QA_SHARE_LINK }}
+          DU_QA_HOST_PASSWORD: ${{ secrets.DU_QA_HOST_PASSWORD }}
+          DU_QA_GUEST_PASSWORD: ${{ secrets.DU_QA_GUEST_PASSWORD }}
+        run: |
+          Set-Location (Join-Path $env:RUNNER_TEMP 'du-direct-canary')
+          Remove-Item Env:DEBUG,Env:PWDEBUG,Env:NODE_DEBUG -ErrorAction SilentlyContinue
+          @'
+          'use strict';
+          const { chromium }=require('playwright-core');
+          const { createHash }=require('node:crypto');
+          const path=require('node:path');
+          const checked=(x,code)=>{if(!x)throw Error(code)};
+          const keyset=(x,list)=>x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).sort().join('|')===list.split(' ').sort().join('|');
+          function loadScope(){
+           let raw=process.env.DU_QA_CONTEXT;
+           delete process.env.DU_QA_CONTEXT;
+           try{
+            const x=JSON.parse(raw||'null');raw='';
+            checked(keyset(x,'origin host guest stage song mode'),'CONFIG_SCOPE');
+            const u=new URL(x.origin);
+            checked(u.protocol==='https:'&&u.origin===x.origin&&u.hostname.endsWith('.vercel.app')&&!u.username&&!u.password,'ORIGIN_SCOPE');
+            const actor=a=>keyset(a,'id email')&&typeof a.id==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(a.id)&&typeof a.email==='string'&&/^[a-z0-9._+-]{8,100}@example\.com$/.test(a.email);
+            checked(actor(x.host)&&actor(x.guest)&&x.host.id!==x.guest.id&&x.host.email!==x.guest.email,'ACTOR_CONFIG_SCOPE');
+            checked([x.stage,x.song,x.mode].every(v=>typeof v==='string'&&/^[a-z0-9-]{1,64}$/.test(v)),'PRODUCT_CONFIG_SCOPE');
+            const run=process.env.GITHUB_RUN_ID;
+            checked(typeof run==='string'&&/^[0-9]{1,18}$/.test(run)&&process.env.GITHUB_RUN_ATTEMPT==='1','RUN_SCOPE');
+            return Object.freeze({origin:u.origin,host:Object.freeze(x.host),guest:Object.freeze(x.guest),stage:x.stage,song:x.song,mode:x.mode,title:'QA '+run});
+           }catch{raw='';throw Error('CONFIG_SCOPE');}
+          }
+          let scope;
+          try{scope=loadScope()}catch{console.log(JSON.stringify({setupPass:false,scopeError:'CONFIG_SCOPE'}));process.exit(1);}
+          const {origin,title}=scope;
+          const roomId=x=>typeof x==='string'&&/^mvp-[a-z0-9-]{3,80}$/.test(x);
+          const hostId=scope.host.id,guestId=scope.guest.id;
+          const log=o=>console.log(JSON.stringify(o));
+          const appCookies=new Set(['audition_account_access','audition_account_refresh']);
+          const hostOwn='player-'+hostId,guestOwn='player-'+guestId;
+          const roomBase=r=>roomId(r?.roomId)&&r.roomName===title&&r.hostParticipantId===hostOwn&&r.status==='waiting'&&!r.matchStart&&r.selectedStageId===scope.stage&&r.selectedSongId===scope.song&&Number.isSafeInteger(r.revision)&&r.revision>=0&&Array.isArray(r.participants);
+          const hostOnly=r=>roomBase(r)&&r.participants.length===1&&r.participants[0].participantId===hostOwn&&r.participants[0].role==='host';
+          const both=r=>roomBase(r)&&r.participants.length===2&&r.participants.some(x=>x.participantId===hostOwn&&x.role==='host')&&r.participants.some(x=>x.participantId===guestOwn&&x.role==='guest'&&x.readyState==='not-ready')&&r.participants.every(x=>x.loadState==='idle');
+          async function runActor(role,pw,share,initialRoom){
+           const actorId=role==='host'?hostId:guestId,actorEmail=scope[role].email,own='player-'+actorId;
+           let room=initialRoom,expected=null,stage='preflight',browser,ctx,page,ctl,bootNames=new Set(),authWitness=false,mutationAllowed=false,admitted=0,handlerFatal=false,closed=false,logout=false,attempted=false,readback=false;
+          const cookieOk=async(mode)=>{
+           const jar=await ctx.cookies();
+           const seen=new Set(jar.map(x=>x.name));
+           const scope=jar.every(c=>c.domain===new URL(origin).hostname&&c.secure&&c.httpOnly&&c.path==='/'&&(bootNames.has(c.name)||appCookies.has(c.name)));
+           const boot=[...bootNames].every(n=>seen.has(n));
+           const appCount=[...appCookies].filter(n=>seen.has(n)).length;
+           return scope&&boot&&(mode==='signed'?appCount===2:appCount===0);
+          };
+           const stats={allowed:0,blocked:0,peer:0,childClosed:0};
+           let cd,childClosures=[];
+           try {
+            checked(!!share&&!!pw&&(role==='host'||roomId(room)),'INPUT_ABSENT');
+            const url=new URL(share);share='';
+            checked(url.origin===origin&&['/','/auth'].includes(url.pathname)&&!url.username&&!url.password&&!url.hash&&url.searchParams.size===1&&url.searchParams.has('_vercel_share')&&!!url.searchParams.get('_vercel_share'),'SHARE_SCOPE');
+            browser=await chromium.launch({env:Object.fromEntries(Object.entries(process.env).filter(([k,v])=>typeof v==='string'&&!/^(DU_QA_|ACTIONS_ID_TOKEN_REQUEST_)/i.test(k))),executablePath:path.join(process.env.ProgramFiles,'Google','Chrome','Application','chrome.exe'),headless:true,chromiumSandbox:true,ignoreDefaultArgs:['--enable-unsafe-swiftshader'],args:['--enable-automation','--use-gl=angle','--use-angle=d3d11-warp'],timeout:12000});
+            ctl=await browser.newBrowserCDPSession();const av=(await ctl.send('Browser.getBrowserCommandLine')).arguments;
+            checked(!av.some(x=>/^--(?:no-sandbox|disable-(?:gpu|setuid|namespace|seccomp-filter)-sandbox|enable-unsafe-swiftshader|single-process|in-process-gpu)(?:=|$)/.test(x)),'UNSAFE_ARGS');
+            stage='anonymous';const anon=await browser.newContext({serviceWorkers:'block',acceptDownloads:false});
+            const ar=await anon.request.get(origin+'/auth',{maxRedirects:0,failOnStatusCode:false,timeout:15000});
+            const loc=new URL(ar.headers().location||origin,origin);const denied=ar.status()===401||(ar.status()===302&&loc.origin==='https://vercel.com'&&loc.pathname.includes('/sso'));
+            await ar.dispose();await anon.close();checked(denied,'ANONYMOUS_NOT_PROTECTED');log({anonymousProtected:true});
+            stage='share_bootstrap';ctx=await browser.newContext({serviceWorkers:'block',acceptDownloads:false});
+            const res=await ctx.request.get(url.href,{maxRedirects:0,failOnStatusCode:false,timeout:20000});
+            const status=res.status(),location=res.headers().location;
+            url.search='';
+            const dest=location?new URL(location,origin):null;
+            const clean=dest&&dest.origin===origin&&!dest.search&&!dest.hash&&!dest.username&&!dest.password&&['/','/auth'].includes(dest.pathname);
+            await res.dispose();
+            const jar=await ctx.cookies();
+            const bootstrapOk=[302,303,307,308].includes(status)&&clean&&jar.length===1&&jar[0].name==='_vercel_jwt'&&jar[0].domain===new URL(origin).hostname&&jar[0].secure&&jar[0].httpOnly&&jar[0].path==='/';
+            log({bootstrapStatus:status,cleanRedirect:!!clean,hostCookieCount:jar.length,bootstrapOk:!!bootstrapOk});
+            checked(bootstrapOk,'BOOTSTRAP_COOKIE_SCOPE');bootNames=new Set(jar.map(c=>c.name));
+            await ctx.routeWebSocket('**/*',ws=>ws.close({code:1008,reason:'recovery scope'}));
+            page=await ctx.newPage();cd=await ctx.newCDPSession(page);
+            const {targetInfo:primary}=await cd.send('Target.getTargetInfo');
+            ctl.on('Target.attachedToTarget',e=>{
+             if(e.targetInfo.targetId===primary.targetId&&!e.waitingForDebugger)return;
+             if(e.targetInfo.browserContextId!==primary.browserContextId){handlerFatal=true;return;}
+             if(!e.waitingForDebugger){handlerFatal=true;return;}
+             childClosures.push(ctl.send('Target.closeTarget',{targetId:e.targetInfo.targetId}).then(r=>{if(!r.success)handlerFatal=true;else stats.childClosed++;},()=>{handlerFatal=true}));
+            });
+            await ctl.send('Target.setAutoAttach',{autoAttach:true,waitForDebuggerOnStart:true,flatten:true,filter:[{type:'page'},{type:'iframe'},{type:'worker'},{type:'shared_worker'},{type:'service_worker'},{exclude:true}]});
+            await cd.send('Network.enable');await cd.send('Network.setCookieControls',{enableThirdPartyCookieRestriction:true});
+            const allowedRead=new Set(['/api/auth','/api/account/character','/api/multiplayer/room','/api/multiplayer/clock','/api/music-config','/api/stage-runtime']);
+            const postSeen=new Set();
+            cd.on('Fetch.requestPaused',e=>{(async()=>{
+             const deny=()=>{stats.blocked++;return cd.send('Fetch.failRequest',{requestId:e.requestId,errorReason:'BlockedByClient'});};
+             const u=new URL(e.request.url),m=e.request.method,p=u.pathname;
+             const h=Object.fromEntries(Object.entries(e.request.headers).map(([k,v])=>[k.toLowerCase(),v]));
+             if(handlerFatal||u.protocol!=='https:'||u.origin!==origin||u.username||u.password||u.hash||/%(?:2f|5c)|\\/i.test(p)||e.redirectedRequestId){if(u.origin!==origin)stats.peer++;return deny();}
+             if(e.responseStatusCode!==undefined||e.responseErrorReason){
+              if(e.responseErrorReason||e.responseStatusCode>=300&&e.responseStatusCode<400&&e.responseStatusCode!==304)return deny();
+              return cd.send('Fetch.continueResponse',{requestId:e.requestId});
+             }
+             if(h.authorization||h['proxy-authorization']||h.apikey||h['x-vercel-trusted-oidc-idp-token']||h['x-vercel-protection-bypass'])return deny();
+             if(['GET','HEAD'].includes(m)){
+              const allowed=p==='/auth'&&(u.search===''||u.search==='?account=1')||p==='/rooms'&&!u.search||p.startsWith('/_next/static/')||p==='/favicon.ico'||allowedRead.has(p)&&(p==='/api/multiplayer/room'?u.search===''||u.search==='?roomId='+room:!u.search);
+              if(!allowed)return deny();
+             }else if(m==='POST'){
+              if(u.search||h.origin!==origin||!/^application\/json(?:;|$)/i.test(h['content-type']??''))return deny();
+              let data;try{data=JSON.parse(e.request.postData??'');}catch{return deny();}
+              if(p==='/api/auth'){
+               if(data.action==='login'){if(postSeen.has('login')||data.email!==actorEmail||!keyset(data,'action email password')||typeof data.password!=='string'||!data.password)return deny();postSeen.add('login');}
+               else if(data.action==='logout'){if(postSeen.has('logout')||!authWitness||!keyset(data,'action'))return deny();postSeen.add('logout');}
+               else return deny();
+              }else if(p==='/api/multiplayer/room'){
+               if(!mutationAllowed||!authWitness||admitted!==0||!expected||JSON.stringify(data)!==JSON.stringify(expected)||data.participantId!==own||data.action!==(role==='host'?'create':'join'))return deny();
+               admitted++;log({role,roomMutationAdmittedOnce:true});
+              }else return deny();
+             }else return deny();
+             stats.allowed++;return cd.send('Fetch.continueRequest',{requestId:e.requestId,...(p==='/api/multiplayer/room'?{}:{interceptResponse:true})});
+            })().catch(()=>{handlerFatal=true;void ctx.close().catch(()=>{});});});
+            await cd.send('Fetch.enable',{patterns:[{urlPattern:'*',requestStage:'Request'}]});
+            const auth=()=>page.evaluate(async()=>{try{const r=await fetch('/api/auth',{credentials:'same-origin',cache:'no-store',redirect:'error'});if(!r.ok)return null;const j=await r.json();return {id:j.user?.id??null,authenticated:j.authenticated===true};}catch{return null;}});
+            const roomRead=()=>page.evaluate(async(id)=>{try{const r=await fetch('/api/multiplayer/room?roomId='+id,{credentials:'same-origin',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(15000)});const j=await r.json();return r.ok&&j.ok?j.snapshot:null;}catch{return null;}},room);
+            const canonical=async()=>{checked(roomId(room),'ROOM_ID_SCOPE');return page.evaluate(async id=>{try{const r=await fetch('/api/multiplayer/room?roomId='+id,{credentials:'same-origin',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(15000)});const j=await r.json();return r.ok&&j.ok?j.snapshot:null;}catch{return null;}},room);};
+            stage='actual_protected_auth';const nav=await page.goto(origin+'/auth',{waitUntil:'domcontentloaded',timeout:25000});const before=await auth();
+            checked(nav.status()===200&&page.url()===origin+'/auth'&&before&&!before.authenticated&&before.id===null&&await cookieOk('anonymous')&&!handlerFatal,'DIRECT_AUTH_GATE');
+            log({directPreviewAuth:true,anonApp:true,cacheNative:true});
+            stage='app_login';await page.getByTestId('auth-email').fill(actorEmail,{timeout:15000});await page.getByTestId('auth-password').fill(pw,{timeout:15000});pw='';
+            await Promise.all([page.waitForURL(origin+'/rooms',{timeout:25000}),page.getByTestId('auth-submit').click({timeout:15000})]);
+            const who=await auth();authWitness=!!(who?.authenticated&&who.id===actorId&&await cookieOk('signed')&&!handlerFatal);log({role,testActorVerified:authWitness});checked(authWitness,'TEST_ACTOR_SCOPE');
+            stage='profile_read';const profile=await page.evaluate(async()=>{const r=await fetch('/api/account/character',{credentials:'same-origin',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(15000)});const j=await r.json();return r.ok&&j.ok?{ownerId:j.ownerId,profile:j.profile}:null;});
+            const profileReceipt=profile;
+            checked(profileReceipt?.ownerId===actorId,'PROFILE_OWNER_SCOPE');
+            const ownProfile=profileReceipt.profile;
+            checked(ownProfile&&typeof ownProfile.name==='string'&&ownProfile.name.length>0&&ownProfile.name.length<=14&&typeof ownProfile.characterAssetId==='string'&&ownProfile.m3Outfit&&typeof ownProfile.m3Outfit.top==='string'&&typeof ownProfile.m3Outfit.bottom==='string'&&typeof ownProfile.hairStyle==='string'&&typeof ownProfile.hairColor==='string'&&typeof ownProfile.skinTone==='string','PROFILE_SCOPE');
+            const look={hairStyle:ownProfile.hairStyle,hairColor:ownProfile.hairColor,skinTone:ownProfile.skinTone,m3Outfit:{top:ownProfile.m3Outfit.top,bottom:ownProfile.m3Outfit.bottom}};
+            if(role==='host'){expected={action:'create',participantId:own,displayName:ownProfile.name,characterAssetId:ownProfile.characterAssetId,m3Appearance:look,roomName:title,modeId:scope.mode};}
+            else {stage='join_preflight';const one=await canonical(),two=await canonical();checked(hostOnly(one)&&hostOnly(two)&&one.revision===two.revision,'JOIN_CANONICAL_SCOPE');const slot=two.slots?.find(x=>x.state==='open');const slotIndex=slot?.slotIndex??slot?.index;checked(Number.isInteger(slotIndex)&&slotIndex>=1&&slotIndex<=4,'SLOT_SCOPE');expected={action:'join',roomId:room,expectedRevision:two.revision,participantId:own,displayName:ownProfile.name,slotIndex,characterId:ownProfile.characterAssetId,characterAssetId:ownProfile.characterAssetId,m3Appearance:look};}
+            const who2=await auth();checked(who2?.authenticated&&who2.id===actorId&&await cookieOk('signed')&&!handlerFatal,'ACTOR_RECHECK');
+            stage='room_mutation_once';mutationAllowed=true;attempted=true;
+            const result=await page.evaluate(async body=>{try{const r=await fetch('/api/multiplayer/room',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',redirect:'error',body:JSON.stringify(body),signal:AbortSignal.timeout(22000)});const j=await r.json().catch(()=>null);return {status:r.status,ok:j?.ok===true,conflict:j?.conflict===true,snapshot:j?.snapshot??null};}catch{return {status:null,ok:false,conflict:false,snapshot:null};}},expected);mutationAllowed=false;
+            log({role,roomReceipt:{status:result.status,ok:result.ok,conflict:result.conflict},admitted});
+            checked(result.status===200&&result.ok===true&&admitted===1&&!handlerFatal,'ROOM_RECEIPT_UNKNOWN');
+            if(role==='host'){checked(hostOnly(result.snapshot),'CREATE_RECEIPT_SCOPE');room=result.snapshot.roomId;}else checked(both(result.snapshot)&&result.snapshot.roomId===room,'JOIN_RECEIPT_SCOPE');
+            stage='canonical_readback';const post=await canonical();readback=(role==='host'?hostOnly(post):both(post))&&post.roomId===room&&post.revision===result.snapshot.revision;log({role,roomReadback:readback,revision:post?.revision??null});checked(readback,'CANONICAL_SCOPE');
+           }catch(e){log({role,failureStage:stage,errorClass:e?.name??'Error',scopeError:typeof e?.message==='string'&&/^[A-Z_]+$/.test(e.message)?e.message:'other'});}
+           finally{
+            pw='';share='';mutationAllowed=false;
+            if(page&&authWitness&&!handlerFatal){try{const before=await auth();if(before?.authenticated&&before.id===actorId){await page.evaluate(async()=>{try{const r=await fetch('/api/auth',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'logout'}),redirect:'error',signal:AbortSignal.timeout(10000)});return r.status;}catch{return null;}});const x=await auth();logout=!!x&&!x.authenticated&&x.id===null&&await cookieOk('anonymous');}}catch{}}
+            try{await Promise.all(childClosures);if(ctx){await ctx.close();closed=true;}if(browser)await browser.close();}catch{}
+            const pass=readback&&admitted===1&&closed&&!handlerFatal;
+            log({role,pass,attempted,admitted,readback,logout,closed,handlerFatal,stats});
+           }
+           return {ok:readback&&admitted===1&&closed&&!handlerFatal,room,logout};
+          }
+          (async()=>{let share=process.env.DU_QA_SHARE_LINK,hostPw=process.env.DU_QA_HOST_PASSWORD,guestPw=process.env.DU_QA_GUEST_PASSWORD;delete process.env.DU_QA_SHARE_LINK;delete process.env.DU_QA_HOST_PASSWORD;delete process.env.DU_QA_GUEST_PASSWORD;try{checked(share&&hostPw&&guestPw,'INPUT_ABSENT');const first=await runActor('host',hostPw,share,null);hostPw='';if(!first.ok){process.exitCode=1;return;}const second=await runActor('guest',guestPw,share,first.room);guestPw='';share='';log({setupPass:second.ok,hostLogout:first.logout,guestLogout:second.logout});if(!second.ok)process.exitCode=1;}catch(e){log({setupPass:false,errorClass:e?.name??'Error'});process.exitCode=1;}finally{share='';hostPw='';guestPw='';}})();
+          '@ | Set-Content -Encoding utf8 'direct-room-generic-setup.cjs'
+          node direct-room-generic-setup.cjs
+          exit $LASTEXITCODE
+  gameplay:
+    needs: setup-room
     if: github.repository_id == '1346275720' && github.ref == 'refs/heads/pc1-preview/dm37-qa-b920bc8' && github.event_name == 'push' && github.run_attempt == 1
     strategy:
       fail-fast: false
@@ -324,7 +532,7 @@ jobs:
           }
           let scope;try{scope=loadScope();console.log(JSON.stringify({scopePreflight:true}));}catch(e){console.log(JSON.stringify({pass:false,scopeError:e.message}));process.exit(1);}
           const {origin}=scope,hostId=scope.host.id,guestId=scope.guest.id;
-          const setupRunId='51329375277';checked(/^[0-9]{1,18}$/.test(setupRunId),'SETUP_RUN_SCOPE');const targetRoomTitle='QA '+setupRunId;let room=null,pendingRoom=null;
+          const setupRunId=process.env.GITHUB_RUN_ID;checked(/^[0-9]{1,18}$/.test(setupRunId),'SETUP_RUN_SCOPE');const targetRoomTitle='QA '+setupRunId;let room=null,pendingRoom=null;
           const verifiedStagePath='/storage/v1/object/sign/asset-sources/stages/audition-original/'+scope.stage+'/runtime/stage.glb';
           const hash=x=>typeof x==='string'?createHash('sha256').update(x).digest('hex'):null;
           const log=o=>console.log(JSON.stringify(o));
