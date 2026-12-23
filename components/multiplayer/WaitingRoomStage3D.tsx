@@ -932,6 +932,7 @@ export default function WaitingRoomStage3D({
     };
     const idleClipsByAssetId = new Map<CharacterAssetId, readonly THREE.AnimationClip[]>();
     let characterAssetsReady = false;
+    let legacyAssetsStarted = false;
 
     const idleRuntimeByParticipant = new Map<string, IdleRuntime>();
     // Waiting Room only: native M3 skeleton motion, no Mixer/gameplay clock.
@@ -2069,8 +2070,18 @@ export default function WaitingRoomStage3D({
     };
 
     const reconcileParticipants = () => {
-      if (disposed || !characterAssetsReady) return;
+      if (disposed) return;
       const activeParticipants = participantsRef.current;
+      const needsLegacyAssets = activeParticipants.some(participant =>
+        !getCharacterCatalogEntry(participantCharacterAssetId(participant))?.m3RigFamily);
+      if (needsLegacyAssets && !characterAssetsReady) {
+        // Mixed/legacy rooms retain the existing asset readiness gate.
+        setLoadState("loading");
+        startLegacyAssets();
+        return;
+      }
+      if (!needsLegacyAssets && !legacyAssetsStarted) setIdleSource("none");
+      // All-M3 rooms load the real wardrobe and V15 motion independently.
       activeParticipants.forEach(ensureM3Source);
       const activeIds = new Set(activeParticipants.map(item => item.participantId));
 
@@ -2154,89 +2165,98 @@ export default function WaitingRoomStage3D({
     };
     reconcileParticipantsRef.current = reconcileParticipants;
 
-    // Load the canonical idle source plus every runtime-ready Character Catalog
-    // entry once per room. Actors then clone from memory; roster changes never
-    // refetch GLBs or rebuild the Three.js scene.
-    const canonicalPromise = loader.loadAsync(HUMAN_CHARACTER_ASSET_URL).catch(error => {
-      console.warn("[waiting-room] canonical animation source failed; catalog actors remain static", error);
-      return null;
-    });
-    const idleLibraryPromise = loadLobbyIdleLibrary();
-    const catalogPromises = CHARACTER_CATALOG_V1
-      // M3 uses its existing wardrobe assembler/cache, not the legacy GLTF warmup.
-      .filter(entry => entry.runtimeReady && !entry.m3RigFamily)
-      .map(async entry => {
-        try {
-          const gltf = await loader.loadAsync(entry.assetUrl);
-          return { entry, gltf };
-        } catch (error) {
-          console.warn(`[waiting-room] catalog asset ${entry.id} failed; fallback actor will be used`, error);
-          return { entry, gltf: null };
-        }
+    // Legacy sources are a per-scene single flight, required only if a
+    // non-M3 participant actually uses them. A later mixed roster enters the
+    // same legacy readiness barrier; completion reconciles the latest roster.
+    function startLegacyAssets() {
+      if (disposed || legacyAssetsStarted) return;
+      legacyAssetsStarted = true;
+      setIdleSource("loading");
+      // Load the canonical idle source plus every runtime-ready Character Catalog
+      // entry once per room. Actors then clone from memory; roster changes never
+      // refetch GLBs or rebuild the Three.js scene.
+      const canonicalPromise = loader.loadAsync(HUMAN_CHARACTER_ASSET_URL).catch(error => {
+        console.warn("[waiting-room] canonical animation source failed; catalog actors remain static", error);
+        return null;
       });
-
-    void Promise.all([canonicalPromise, idleLibraryPromise, Promise.all(catalogPromises)])
-      .then(([canonicalGltf, idleLibrary, catalogResults]) => {
-        if (disposed) {
-          if (canonicalGltf) disposeObject(canonicalGltf.scene);
-          catalogResults.forEach(({ gltf }) => {
-            if (gltf) disposeObject(gltf.scene);
-          });
-          return;
-        }
-
-        idleClips = idleLibrary?.clips ?? [];
-        releaseVersion = idleLibrary?.releaseVersion ?? 0;
-        setIdleSource(idleLibrary?.source ?? "none");
-
-        let canonicalMesh: THREE.SkinnedMesh | null = null;
-        if (canonicalGltf) {
+      const idleLibraryPromise = loadLobbyIdleLibrary();
+      const catalogPromises = CHARACTER_CATALOG_V1
+        // M3 uses its existing wardrobe assembler/cache, not the legacy GLTF warmup.
+        .filter(entry => entry.runtimeReady && !entry.m3RigFamily)
+        .map(async entry => {
           try {
-            canonicalMesh = findPrimarySkinnedMesh(canonicalGltf.scene);
+            const gltf = await loader.loadAsync(entry.assetUrl);
+            return { entry, gltf };
           } catch (error) {
-            console.warn("[waiting-room] canonical source has no compatible skeleton", error);
+            console.warn(`[waiting-room] catalog asset ${entry.id} failed; fallback actor will be used`, error);
+            return { entry, gltf: null };
           }
-        }
+        });
 
-        for (const { entry, gltf } of catalogResults) {
-          if (!gltf) continue;
-          const source = gltf.scene;
-          normalizeModel(source);
-          actorSources.set(entry.id, source);
-          disposableSources.push(source);
+      void Promise.all([canonicalPromise, idleLibraryPromise, Promise.all(catalogPromises)])
+        .then(([canonicalGltf, idleLibrary, catalogResults]) => {
+          if (disposed) {
+            if (canonicalGltf) disposeObject(canonicalGltf.scene);
+            catalogResults.forEach(({ gltf }) => {
+              if (gltf) disposeObject(gltf.scene);
+            });
+            return;
+          }
 
-          if (idleClips.length === 0) continue;
-          if (entry.animationProfile === "mixamo-c1" && canonicalGltf && canonicalMesh) {
+          idleClips = idleLibrary?.clips ?? [];
+          releaseVersion = idleLibrary?.releaseVersion ?? 0;
+          setIdleSource(idleLibrary?.source ?? "none");
+
+          let canonicalMesh: THREE.SkinnedMesh | null = null;
+          if (canonicalGltf) {
             try {
-              const targetMesh = findPrimarySkinnedMesh(source);
-              idleClipsByAssetId.set(
-                entry.id,
-                retargetQuaterniusClipsToMixamo(
-                  canonicalGltf.scene,
-                  canonicalMesh.skeleton,
-                  targetMesh.skeleton,
-                  idleClips,
-                ),
-              );
+              canonicalMesh = findPrimarySkinnedMesh(canonicalGltf.scene);
             } catch (error) {
-              console.warn(`[waiting-room] idle retarget failed for ${entry.id}`, error);
+              console.warn("[waiting-room] canonical source has no compatible skeleton", error);
             }
-          } else {
-            idleClipsByAssetId.set(entry.id, idleClips);
           }
-        }
 
-        if (canonicalGltf) disposeObject(canonicalGltf.scene);
-        characterAssetsReady = true;
-        reconcileParticipants();
-      })
-      .catch(error => {
-        if (disposed) return;
-        console.warn("[waiting-room] character initialization failed", error);
-        setIdleSource("none");
-        characterAssetsReady = true;
-        reconcileParticipants();
-      });
+          for (const { entry, gltf } of catalogResults) {
+            if (!gltf) continue;
+            const source = gltf.scene;
+            normalizeModel(source);
+            actorSources.set(entry.id, source);
+            disposableSources.push(source);
+
+            if (idleClips.length === 0) continue;
+            if (entry.animationProfile === "mixamo-c1" && canonicalGltf && canonicalMesh) {
+              try {
+                const targetMesh = findPrimarySkinnedMesh(source);
+                idleClipsByAssetId.set(
+                  entry.id,
+                  retargetQuaterniusClipsToMixamo(
+                    canonicalGltf.scene,
+                    canonicalMesh.skeleton,
+                    targetMesh.skeleton,
+                    idleClips,
+                  ),
+                );
+              } catch (error) {
+                console.warn(`[waiting-room] idle retarget failed for ${entry.id}`, error);
+              }
+            } else {
+              idleClipsByAssetId.set(entry.id, idleClips);
+            }
+          }
+
+          if (canonicalGltf) disposeObject(canonicalGltf.scene);
+          characterAssetsReady = true;
+          reconcileParticipants();
+        })
+        .catch(error => {
+          if (disposed) return;
+          console.warn("[waiting-room] character initialization failed", error);
+          setIdleSource("none");
+          characterAssetsReady = true;
+          reconcileParticipants();
+        });
+    }
+    reconcileParticipants();
 
     const observer = new ResizeObserver(render);
     observer.observe(mount);
