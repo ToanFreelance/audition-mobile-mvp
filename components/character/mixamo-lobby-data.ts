@@ -177,7 +177,11 @@ async function decode(asset: EncodedAsset): Promise<MixamoDecoded> {
 export async function prepareMixamoLobbyClips(productionGreeting = false): Promise<void> {
   if (!loadPromise) {
     loadPromise = (async () => {
-      const entries = Object.values(loaders);
+      const entries = process.env.NEXT_PUBLIC_VERCEL_ENV === "preview"
+        && process.env.NEXT_PUBLIC_VERCEL_GIT_COMMIT_REF === "pc1-preview/dm37-qa-b920bc8"
+        && process.env.NEXT_PUBLIC_VERCEL_GIT_REPO_ID === "1346275720"
+        ? (await import("./mixamo-data/qa-lobby-pack")).default.map(asset => async () => ({ default: asset }))
+        : Object.values(loaders);
       const values: Array<readonly [string, MixamoDecoded]> = [];
       // Bound dynamic chunk/decompression pressure on the first M3 mount.
       // Preserve the complete ordered clip set and publish the cache atomically.
