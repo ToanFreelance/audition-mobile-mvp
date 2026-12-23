@@ -4,7 +4,7 @@ import { getCharacterCatalogEntry, type CharacterAssetId, type M3RigFamily } fro
 import { getM3CreatorWardrobeForFamily, type M3CreatorOutfit } from "./m3-creator-outfits";
 import { applyM3CreatorNeutralPose } from "./m3-creator-neutral-pose";
 import {
-  M3_FAMILIES, M3_ASSET_SOURCE, loadM3AssetBytes, m3SkinFiles,
+  M3_FAMILIES, M3_ASSET_SOURCE, loadM3AssetBytes, m3SkinFiles, m3SelectedAssetFiles,
 } from "./m3-asset-cache";
 
 /** Shared M3 actor assembly. Does not own renderer, AnimationMixer or gameplay clock. */
@@ -18,7 +18,29 @@ type Slot = "eyes" | "top" | "bottom" | "shoes" | "hair";
 type CreatorLoadOptions = {
   signal?: AbortSignal;
   onProgress?: (file: string, phase: "download" | "decode") => void;
+  /** Waiting Room QA preview only; prefetch immutable bytes, never decoded scenes. */
+  initialByteLookahead?: M3InitialByteQueue;
 };
+/** Stage-scoped cap for immutable QA byte requests, never decode work. */
+export class M3InitialByteQueue {
+  private active = 0;
+  private readonly waiting: Array<() => void> = [];
+  run(task: () => Promise<ArrayBuffer>): Promise<ArrayBuffer> {
+    return new Promise((resolve, reject) => {
+      this.waiting.push(() => {
+        this.active++;
+        void Promise.resolve().then(task).then(resolve, reject).then(() => {
+          this.active--;
+          this.drain();
+        });
+      });
+      this.drain();
+    });
+  }
+  private drain(): void {
+    while (this.active < 2 && this.waiting.length > 0) this.waiting.shift()!();
+  }
+}
 type LoadedPart = { scene: THREE.Group; meshes: THREE.SkinnedMesh[] };
 type SkinLayer = "body" | "face" | "mouth";
 type SkinTarget = { material: THREE.MeshStandardMaterial; originalMap: THREE.Texture | null; layer: SkinLayer };
@@ -78,15 +100,25 @@ export class M3CharacterAssembler {
   private appearanceVersion = 0;
   private updateQueue: Promise<void> = Promise.resolve();
   private disposed = false;
+  private initialByteCursor = 0;
+  private pendingInitialBytes: { file: string; task: Promise<ArrayBuffer> } | null = null;
 
-  private constructor(family: M3RigFamily, private readonly onProgress?: CreatorLoadOptions["onProgress"]) {
+  private constructor(family: M3RigFamily, private readonly onProgress?: CreatorLoadOptions["onProgress"],
+    private readonly initialByteFiles: readonly string[] = [],
+    private readonly initialByteQueue?: M3InitialByteQueue) {
     this.family = family;
     this.root.name = "M3Actor:" + family;
   }
   static async create(assetId: CharacterAssetId, appearance: M3Appearance, options: CreatorLoadOptions = {}): Promise<M3CharacterAssembler> {
     const entry = getCharacterCatalogEntry(assetId);
     if (!entry?.m3RigFamily || !entry.creatorReady) throw new Error("M3 creator-only asset not enabled");
-    const actor = new M3CharacterAssembler(entry.m3RigFamily, options.onProgress);
+    let initialByteFiles: readonly string[] = [];
+    if (options.initialByteLookahead) {
+      // Invalid appearances must keep the existing authoritative validation path.
+      try { initialByteFiles = m3SelectedAssetFiles(assetId, appearance).filter(item => item.type === "vrm").map(item => item.file); }
+      catch { /* No speculative requests for invalid looks. */ }
+    }
+    const actor = new M3CharacterAssembler(entry.m3RigFamily, options.onProgress, initialByteFiles, options.initialByteLookahead);
     const abort = () => actor.dispose();
     if (options.signal?.aborted) { abort(); throw new Error("M3 actor cancelled"); }
     options.signal?.addEventListener("abort", abort, { once: true });
@@ -97,13 +129,38 @@ export class M3CharacterAssembler {
     } catch (error) { actor.dispose(); throw error; }
     finally { options.signal?.removeEventListener("abort", abort); }
   }
+  private async loadInitialPartBytes(file: string): Promise<ArrayBuffer> {
+    const queue = this.initialByteQueue!;
+    const schedule = (path: string) => queue.run(() => {
+      if (this.disposed) throw new Error("M3 actor disposed");
+      return loadM3AssetBytes(this.family, path);
+    });
+    if (this.disposed) throw new Error("M3 actor disposed");
+    const pending = this.pendingInitialBytes;
+    if (pending?.file === file) this.pendingInitialBytes = null;
+    const current = pending?.file === file ? pending.task : schedule(file);
+    // One byte lookahead per assembler: current + next, with a shared
+    // stage-wide cap of two active requests even for distinct actor looks.
+    if (this.initialByteFiles[this.initialByteCursor] === file) {
+      const next = this.initialByteFiles[++this.initialByteCursor];
+      if (next) {
+        const task = schedule(next);
+        void task.catch(() => {}); // Retain original failure for authoritative consumption.
+        this.pendingInitialBytes = { file: next, task };
+      }
+    }
+    return current;
+  }
   private async loadPart(file: string): Promise<LoadedPart> {
+    if (this.initialByteQueue && this.disposed) throw new Error("M3 actor disposed");
     const cached = this.sources.get(file);
     if (cached) return cached;
     // Use the same persisted, cache-first GLB bytes as profile warm-up.
     // parseAsync creates a fresh independent scene/skeleton for every actor.
     this.onProgress?.(file, "download");
-    const bytes = await loadM3AssetBytes(this.family, file);
+    const bytes = this.initialByteCursor < this.initialByteFiles.length
+      ? await this.loadInitialPartBytes(file)
+      : await loadM3AssetBytes(this.family, file);
     if (this.disposed) throw new Error("M3 actor disposed");
     this.onProgress?.(file, "decode");
     const scene = (await this.loader.parseAsync(
@@ -259,6 +316,7 @@ export class M3CharacterAssembler {
     });
   }
   private async loadTexture(file: string): Promise<THREE.Texture> {
+    if (this.initialByteQueue && this.disposed) throw new Error("M3 actor disposed");
     const old = this.textures.get(file);
     if (old) return old;
     this.onProgress?.(file, "download");
@@ -321,6 +379,7 @@ export class M3CharacterAssembler {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.pendingInitialBytes = null;
     this.appearanceVersion++;
     for (const meshes of this.equipped.values()) {
       for (const mesh of meshes) {

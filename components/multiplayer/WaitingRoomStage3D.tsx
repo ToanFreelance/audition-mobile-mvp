@@ -13,7 +13,7 @@ import {
   type CharacterAssetId,
 } from "../character/character-catalog";
 import { HUMAN_CHARACTER_ASSET_URL } from "../character/human-animation-library";
-import { M3CharacterAssembler } from "../character/m3-character-assembler";
+import { M3CharacterAssembler, M3InitialByteQueue } from "../character/m3-character-assembler";
 import { applyM3WaitingRoomFacialF } from "../character/m3-lobby-face-f";
 import type { MixamoLobbyIdle } from "../character/mixamo-lobby-player";
 import { parseM3LobbyAppearance } from "../character/m3-lobby-appearance";
@@ -940,6 +940,8 @@ export default function WaitingRoomStage3D({
     // metadata/READY updates do not cause base reloads or mixer recreation.
     const m3Sources = new Map<string, M3CharacterAssembler>();
     const m3Pending = new Set<string>();
+    const initialByteQueue = QA_STAGE_PHASE_TRACE ? new M3InitialByteQueue() : undefined;
+    const initialByteAbort = QA_STAGE_PHASE_TRACE ? new AbortController() : undefined;
     const m3Failed = new Set<string>();
     // The Mixamo catalog is lazy: legacy C1/C4 rooms do not download M3 clips.
     let mixamoModule: typeof import("../character/mixamo-lobby-player") | null = null;
@@ -2010,6 +2012,8 @@ export default function WaitingRoomStage3D({
       m3Pending.add(key);
       if (QA_STAGE_PHASE_TRACE) notePhase("assembler_start", ++assemblerStarts);
       void M3CharacterAssembler.create(id, look, QA_STAGE_PHASE_TRACE ? {
+        initialByteLookahead: initialByteQueue,
+        signal: initialByteAbort?.signal,
         onProgress: (_file, phase) => {
           if (phase === "download") notePhase("assembler_download", ++assemblerDownloads);
           else if (phase === "decode") notePhase("assembler_decode", ++assemblerDecodes);
@@ -2340,6 +2344,7 @@ export default function WaitingRoomStage3D({
       sketchFloorTexture?.dispose();
       disposeObject(scene);
       disposableSources.forEach(disposeObject);
+      initialByteAbort?.abort();
       m3Sources.forEach(assembly => assembly.dispose());
       m3Sources.clear();
       m3Pending.clear();
