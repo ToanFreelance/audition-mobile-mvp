@@ -25,6 +25,7 @@ import type {
   MultiplayerGameplaySnapshot,
 } from "../../multiplayer/gameplay-runtime";
 import type { MatchManifest } from "../../multiplayer/types";
+import { localResultsAtEnd, rememberNaturalResultsEnd, sameLocalResultsScope, type LocalResults } from "../../multiplayer/local-results-presentation";
 import {
   assessEpochHandoffHealth, epochHandoffHealthMessage,
   type EpochHandoffHealth, type EpochAudioClockProbe,
@@ -50,6 +51,7 @@ const formatTime = (timeMs: number) => {
  */
 export default function LiveMultiplayerGameplay(props: {
   manifest: MatchManifest;
+  resultsTrack?: { songId: string; title?: string };
   participantId: string;
   stageId: string;
   presentationJudgement?: MultiplayerGameplayJudgementEvent | null;
@@ -71,9 +73,51 @@ export default function LiveMultiplayerGameplay(props: {
 }) {
   const [snapshot, setSnapshot] = useState<MultiplayerGameplaySnapshot>(() => props.runtime.snapshot());
   const resultsHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  const [revealedResults, setRevealedResults] = useState<LocalResults | null>(null);
+  const resultsScope = useMemo(() => ({
+    runtime: props.runtime, transport: props.transport,
+    matchId: props.manifest.matchId, startRevision: props.startRevision,
+  }), [props.runtime, props.transport, props.manifest.matchId, props.startRevision]);
+  const naturalEndObserved = snapshot.audioEnded && snapshot.matchId === resultsScope.matchId
+    && props.runtime.isAudioEnded;
+  const visibleResults = naturalEndObserved && revealedResults
+    && sameLocalResultsScope(revealedResults.scope, resultsScope) ? revealedResults : null;
   useEffect(() => {
-    if (snapshot.audioEnded) resultsHeadingRef.current?.focus({ preventScroll: true });
-  }, [snapshot.audioEnded]);
+    // Use the first observed natural end. The timeout controls only this local panel.
+    if (!naturalEndObserved && props.runtime.isAudioEnded) {
+      setRevealedResults(null);
+      return;
+    }
+    const results = localResultsAtEnd(
+      resultsScope, naturalEndObserved,
+    );
+    if (!results) {
+      setRevealedResults(null);
+      return;
+    }
+    let cancelled = false;
+    let timer: number | undefined;
+    const reveal = () => {
+      if (cancelled || !props.runtime.isAudioEnded) return;
+      const remaining = results.showAtMs - performance.now();
+      if (remaining > 0) timer = window.setTimeout(reveal, Math.ceil(remaining));
+      else setRevealedResults(results);
+    };
+    reveal();
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [naturalEndObserved, props.runtime, resultsScope]);
+  useEffect(() => {
+    if (visibleResults) resultsHeadingRef.current?.focus({ preventScroll: true });
+  }, [visibleResults]);
+  const frozenSongId = props.manifest.content.songId;
+  const frozenModeId = props.manifest.gameplay.modeId;
+  const resultsTrackTitle = (props.resultsTrack?.songId === frozenSongId && props.resultsTrack.title)
+    || "Chưa xác nhận tên bài";
+  const resultsModeLabel = frozenModeId === "solo-easy-battle" ? "Solo Easy"
+    : frozenModeId === "team-easy" ? "Team Easy" : "Chưa xác nhận chế độ";
   const [stagePresentationReady, setStagePresentationReady] = useState(false);
   const [stagePresentationError, setStagePresentationError] = useState<string | null>(null);
   const [entryCurtainVisible, setEntryCurtainVisible] = useState(true);
@@ -188,6 +232,9 @@ export default function LiveMultiplayerGameplay(props: {
       const songTimeMs = props.transport.getCurrentTimeMs();
       if (!props.runtime.isAudioEnded && props.transport.naturallyEnded) {
         props.runtime.markAudioEnded();
+        if (props.runtime.isAudioEnded) {
+          rememberNaturalResultsEnd(resultsScope, performance.now(), props.runtime.stats);
+        }
       }
       const now = performance.now();
       const progress = lastAudioProgressRef.current;
@@ -218,7 +265,7 @@ export default function LiveMultiplayerGameplay(props: {
     };
     raf = requestAnimationFrame(tick);
     return () => { disposed = true; cancelAnimationFrame(raf); };
-  }, [props.runtime, props.transport, props.estimatedServerOffsetMs, props.startAtServerMs]);
+  }, [props.runtime, props.transport, props.estimatedServerOffsetMs, props.startAtServerMs, resultsScope]);
 
   useEffect(() => () => {
     if (activeDirectionTimerRef.current !== null) window.clearTimeout(activeDirectionTimerRef.current);
@@ -709,12 +756,21 @@ export default function LiveMultiplayerGameplay(props: {
             <span data-testid="gameplay-start-at-server-ms">{props.startAtServerMs}</span>
             <span data-testid="gameplay-local-player">{localParticipant?.displayName}</span>
           </div>
-        {snapshot.audioEnded && (
+        {visibleResults && (
           <section className={transitionStyles.resultsOverlay} aria-label="Kết quả của bạn" data-testid="gameplay-audio-ended">
             <div className={transitionStyles.resultsPanel}>
-              <span>DANCE COMPLETE · AUDIO END</span>
-              <h1 ref={resultsHeadingRef} tabIndex={-1}>{snapshot.stats.score.toLocaleString()}</h1>
-              <p>P {snapshot.stats.perfect} · G {snapshot.stats.great} · C {snapshot.stats.cool} · B {snapshot.stats.bad} · M {snapshot.stats.miss}</p>
+              <h1 ref={resultsHeadingRef} tabIndex={-1}>Kết quả</h1>
+              <p className={transitionStyles.resultsTrack} data-testid="results-track">{resultsTrackTitle} · {resultsModeLabel}</p>
+              <p className={transitionStyles.resultsScore}>Điểm của bạn <strong data-testid="results-local-score">{visibleResults.stats.score.toLocaleString("vi-VN")}</strong></p>
+              <h2 className={transitionStyles.resultsStatsHeading}>Thống kê của bạn</h2>
+              <dl className={transitionStyles.resultsJudgments} aria-label="Thống kê lượt nhảy">
+                <div><dt>Perfect</dt><dd>{visibleResults.stats.perfect}</dd></div>
+                <div><dt>Great</dt><dd>{visibleResults.stats.great}</dd></div>
+                <div><dt>Cool</dt><dd>{visibleResults.stats.cool}</dd></div>
+                <div><dt>Bad</dt><dd>{visibleResults.stats.bad}</dd></div>
+                <div><dt>Miss</dt><dd>{visibleResults.stats.miss}</dd></div>
+              </dl>
+              <p className={transitionStyles.resultsCombo}>Combo cao nhất <strong>{visibleResults.stats.maxCombo}</strong></p>
               <small>Chưa thể trở về cùng phòng chờ.</small>
               <button type="button" onClick={() => window.location.assign("/rooms")}>Thoát ra danh sách phòng</button>
             </div>

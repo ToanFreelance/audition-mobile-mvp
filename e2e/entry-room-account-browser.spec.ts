@@ -43,7 +43,7 @@ test("account host opens Waiting Room after Create, with no Creator redirect", a
     }),
   }));
   await page.route("**/api/account/character", route => route.fulfill({
-    status: 200, contentType: "application/json", body: JSON.stringify({ ok: true, profile }),
+    status: 200, contentType: "application/json", body: JSON.stringify({ ok: true, ownerId: uid, profile }),
   }));
   await page.route("**/api/multiplayer/room?browse=1", route => route.fulfill({
     status: 200, contentType: "application/json", body: JSON.stringify({ ok: true, rooms: [] }),

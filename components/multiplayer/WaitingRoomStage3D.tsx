@@ -288,14 +288,6 @@ function statusClass(participant: RoomParticipant) {
   return statusLabel(participant) === "READY" ? styles.ready : styles.notReady;
 }
 
-function levelFor(participant: RoomParticipant) {
-  if (participant.role === "host") return 25;
-  if (participant.participantId === "p51-guest") return 18;
-  if (participant.participantId === "p56-minh") return 20;
-  if (participant.participantId === "p56-mai") return 17;
-  return participant.kind === "bot" ? 16 : 12;
-}
-
 function centerPosition(index: number, total: number, pageSize: number) {
   const pageStart = Math.floor(index / pageSize) * pageSize;
   const localIndex = index - pageStart;
@@ -2793,7 +2785,6 @@ export default function WaitingRoomStage3D({
             >
               {participant.role === "host" ? <span className={styles.crown}>♛</span> : null}
               <strong>{participant.displayName}</strong>
-              <small>Lv. {levelFor(participant)}</small>
               {participant.role !== "host" ? (
                 <b className={statusClass(participant)}>{statusLabel(participant)}</b>
               ) : null}

@@ -333,12 +333,6 @@ function statusLabel(participant: RoomParticipant) {
   return participant.readyState === "ready" ? "READY" : "NOT READY";
 }
 
-function levelFor(participant: RoomParticipant) {
-  if (participant.role === "host") return 25;
-  if (participant.participantId === "p51-guest") return 18;
-  return participant.kind === "bot" ? 16 : 12;
-}
-
 function modeLabel(modeId: string) {
   return modeId === "solo-easy-battle" ? "Solo Easy" : modeId === "team-easy" ? "Team Easy" : modeId;
 }
@@ -2688,9 +2682,13 @@ export default function WaitingRoomPanel({
   // Mount the gameplay scene as soon as WebAudio is scheduled, during the
   // shared COUNTDOWN rather than waiting until its epoch. The existing React
   // stage/actor can warm underneath the banner and survives the epoch.
-  if (gameplaySchedule && matchStartSession) {
+  if (gameplaySchedule && matchStartSession
+    && gameplaySchedule.sessionKey === matchStartSessionKey) {
+    const { content } = matchStartSession.manifest;
+    const frozenSong = SONGS.find(song => song.id === content.songId);
     return (
       <LiveMultiplayerGameplay
+        resultsTrack={{ songId: content.songId, title: frozenSong?.title }}
         manifest={matchStartSession.manifest}
         participantId={syncOptions?.participantId ?? viewer.participantId}
         stageId={room.selectedStageId}
@@ -3042,7 +3040,7 @@ export default function WaitingRoomPanel({
                   <span className={styles.playerAvatar}>{initials(selectedParticipant.displayName)}</span>
                   <div>
                     <strong>{selectedParticipant.displayName}</strong>
-                    <span>Lv. {levelFor(selectedParticipant)} · {statusLabel(selectedParticipant)}</span>
+                    <span>{statusLabel(selectedParticipant)}</span>
                   </div>
                 </div>
                 <div className={styles.playerActions}>

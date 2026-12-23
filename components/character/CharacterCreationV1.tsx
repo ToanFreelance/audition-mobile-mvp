@@ -457,6 +457,12 @@ export default function CharacterCreationV1() {
       }
       if (!response.ok || result?.ok !== true || !Number.isSafeInteger(result.revision)
         || (result.revision ?? 0) < 1) {
+        if (response.status === 409) {
+          // A competing create or CAS conflict may already have an official profile.
+          // Require a new identity/profile read; never offer a stale create retry.
+          invalidateAccount.current?.(result?.error ?? "Hồ sơ nhân vật đã thay đổi. Hãy thử lại để xác minh.");
+          return;
+        }
         if (response.status >= 500 || response.ok) {
           // An unavailable or incomplete receipt does not prove the write failed.
           // Require a new identity/profile read before offering another Save.

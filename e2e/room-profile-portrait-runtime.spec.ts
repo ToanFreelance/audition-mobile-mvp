@@ -19,7 +19,7 @@ for (const initial of profiles) {
     await page.route("**/api/auth", route => route.fulfill({ json: {
       authenticated: true, user: { id: "11111111-1111-4111-8111-111111111111" },
     } }));
-    await page.route("**/api/account/character", route => route.fulfill({ json: { ok: true, profile } }));
+    await page.route("**/api/account/character", route => route.fulfill({ json: { ok: true, ownerId: "11111111-1111-4111-8111-111111111111", profile } }));
     await page.route("**/api/multiplayer/room?browse=1", route => route.fulfill({ json: { ok: true, rooms: [] } }));
     await page.addInitScript(() => {
       const original = HTMLCanvasElement.prototype.getContext;

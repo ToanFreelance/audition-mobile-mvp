@@ -212,9 +212,10 @@ export default function RoomBrowser() {
         if (auth?.authenticated === true && typeof auth.user?.id === "string" && ACCOUNT_ID.test(auth.user.id)) {
           const saved = await fetch("/api/account/character", { cache: "no-store" });
           if (!saved.ok) throw new Error("Không tải được nhân vật tài khoản.");
-          const data = await saved.json() as { ok?: boolean; profile?: EntryIdentity["profile"] | null } | null;
+          const data = await saved.json() as { ok?: boolean; ownerId?: unknown; profile?: EntryIdentity["profile"] | null } | null;
           if (cancelled) return;
-          if (data?.ok !== true || (data.profile !== null &&
+          // The profile receipt belongs to the same verified account or fails closed.
+          if (data?.ok !== true || data.ownerId !== auth.user.id || (data.profile !== null &&
               (typeof data.profile?.characterAssetId !== "string" ||
                 !getCharacterCatalogEntry(data.profile.characterAssetId)?.m3RigFamily))) {
             throw new Error("Không xác minh được nhân vật tài khoản.");
@@ -266,6 +267,7 @@ export default function RoomBrowser() {
         }
       } catch (cause) {
         if (cancelled) return;
+        setIdentity(null);
         setAccountState("error");
         setError(cause instanceof Error ? cause.message : "Không xác minh được tài khoản.");
       } finally {

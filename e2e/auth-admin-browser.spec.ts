@@ -122,7 +122,7 @@ test("Room Browser exposes logout for an authenticated M3 character", async ({ p
   });
   await page.route("**/api/account/character", route => route.fulfill({
     status: 200, contentType: "application/json",
-    body: JSON.stringify({ ok: true, profile: {
+    body: JSON.stringify({ ok: true, ownerId: "11111111-1111-4111-8111-111111111111", profile: {
       version: 1, characterAssetId: "m3-drophunter",
       gender: "female", name: "QA Dancer", hairStyle: "default",
       hairColor: "default", skinTone: "default", face: "default",
@@ -278,7 +278,7 @@ test("M3 male profile never uses the hard-coded female demo avatar in Room Brows
   }));
   await page.route("**/api/account/character", route => route.fulfill({
     status: 200, contentType: "application/json",
-    body: JSON.stringify({ ok: true, profile: {
+    body: JSON.stringify({ ok: true, ownerId: "11111111-1111-4111-8111-111111111111", profile: {
       characterAssetId: "m3-neurohacker", gender: "male", name: "QA Male",
       hairStyle: "short", hairColor: "original", skinTone: "originalskin",
     } }),

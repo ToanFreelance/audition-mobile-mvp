@@ -32,7 +32,7 @@ test("initial identity shows shared loading; background room refresh does not", 
     if (route.request().method() === "GET") await identity.wait;
     await route.fulfill({json:{authenticated:true,user:{id:"00000000-0000-4000-8000-000000000017"}}});
   });
-  await page.route("**/api/account/character", route => route.fulfill({json:{ok:true,profile}}));
+  await page.route("**/api/account/character", route => route.fulfill({json:{ok:true,ownerId:"00000000-0000-4000-8000-000000000017",profile}}));
   await page.route("**/api/multiplayer/room?browse=1", async route => {
     if (holdRefresh) { refreshRequested.release(); await refresh.wait; }
     await route.fulfill({json:{ok:true,rooms:[]}});
