@@ -846,11 +846,13 @@ export default function WaitingRoomPanel({
         setSyncStatus("connecting");
         setSyncDetail("Connecting authoritative room…");
 
+        const waitingRoomLoadTimeoutMs = 60_000;
+
         // Parallelize only independent reads; keep post-subscription
         // canonical refresh and the existing verified gate unchanged.
         const configTask = (async () => {
           const controller = new AbortController();
-          const timer = window.setTimeout(() => controller.abort(), 8000);
+          const timer = window.setTimeout(() => controller.abort(), waitingRoomLoadTimeoutMs);
           try {
             const configResponse = await fetch("/api/multiplayer/realtime-config", { cache: "no-store", signal: controller.signal });
             if (!configResponse.ok) throw new Error(`Realtime config failed (${configResponse.status}).`);
@@ -859,7 +861,7 @@ export default function WaitingRoomPanel({
         })();
         const [config, entrySnapshot] = await Promise.all([
           configTask,
-          initialSync?.entryFlow ? fetchRoomSnapshot(syncOptions.roomId) : Promise.resolve(null),
+          initialSync?.entryFlow ? fetchRoomSnapshot(syncOptions.roomId, waitingRoomLoadTimeoutMs) : Promise.resolve(null),
         ]);
         if (disposed) return;
 
