@@ -56,6 +56,7 @@ jobs:
             const out = {hostCreator:false,guestCreator:false,distinctAccounts:false,
               rounds:[],sameRoomReplayShown:false,logoutHost:false,logoutGuest:false};
             let phase = 'prerequisites', observedRoom=null, failure=null, waitingWitness=null;
+            const rtWire={host:null,guest:null};
             const reusedProfiles={host:false,guest:false};
             const creatorDiag = {host:null,guest:null};
             const band = n => Number.isInteger(n) && n>=100 && n<=599 ? (Math.floor(n/100)+'xx') : 'unknown';
@@ -173,6 +174,40 @@ jobs:
               }
             }
           
+            // Observe the actual browser network; never replace route handlers or log wire data.
+            async function observeRealtime(context,page){
+              const counts={created:0,upgrade101:0,upgradeOther:0,error:0,closed:0,joinSent:0,joinOk:0,joinRejected:0,trackSent:0,trackOk:0,trackRejected:0,config2xx:0,configOther:0,room2xx:0,roomOther:0,room2xxAfterTrack:0};
+              const socketRefs=new Map();
+              const d=await context.newCDPSession(page);
+              const safeInc=k=>{if(counts[k]<255)counts[k]++;};
+              d.on('Network.webSocketCreated',x=>{try{const u=new URL(x.url);if(u.origin==='wss://uaosdkrfxidiwqljmelg.supabase.co'&&u.pathname==='/realtime/v1/websocket'&&socketRefs.size<32){socketRefs.set(x.requestId,new Map());safeInc('created');}}catch{}});
+              d.on('Network.webSocketHandshakeResponseReceived',x=>{if(socketRefs.has(x.requestId))safeInc(x.response.status===101?'upgrade101':'upgradeOther');});
+              d.on('Network.webSocketFrameError',x=>{if(socketRefs.has(x.requestId))safeInc('error');});
+              d.on('Network.webSocketClosed',x=>{if(socketRefs.delete(x.requestId))safeInc('closed');});
+              function parse(x){const s=x.response?.payloadData;if(x.response?.opcode!==1||typeof s!=='string'||s.length>8192)return null;try{return JSON.parse(s);}catch{return null;}}
+              d.on('Network.webSocketFrameSent',x=>{
+                const refs=socketRefs.get(x.requestId);if(!refs||refs.size>=16)return;
+                const f=parse(x);if(!f||typeof f.ref!=='string'||!/^\d{1,12}$/.test(f.ref))return;
+                const kind=f.event==='phx_join'?'join':f.event==='presence'&&f.payload?.event==='track'?'track':null;
+                if(kind){refs.set(f.ref,kind);safeInc(kind+'Sent');}
+              });
+              d.on('Network.webSocketFrameReceived',x=>{
+                const refs=socketRefs.get(x.requestId);if(!refs)return;
+                const f=parse(x);if(f?.event!=='phx_reply')return;
+                const kind=refs.get(f.ref);if(!kind)return;refs.delete(f.ref);
+                safeInc(kind+(f.payload?.status==='ok'?'Ok':'Rejected'));
+              });
+              page.on('response',r=>{try{
+                const u=new URL(r.url());if(u.origin!==PREVIEW||r.request().method()!=='GET')return;
+                if(u.pathname==='/api/multiplayer/realtime-config')safeInc(r.ok()?'config2xx':'configOther');
+                if(u.pathname===ROOM&&observedRoom&&u.searchParams.get('roomId')===observedRoom){
+                  safeInc(r.ok()?'room2xx':'roomOther');if(r.ok()&&counts.trackOk)safeInc('room2xxAfterTrack');
+                }
+              }catch{}});
+              await d.send('Network.enable');
+              return counts;
+            }
+
             async function round(i) {
               phase = 'round'+i+'_create_open';
               await host.getByTestId('entry-open-create-room').click({timeout:T});
@@ -292,6 +327,7 @@ jobs:
               assert(actors?.length===2 && actors[0]?.email!==actors[1]?.email);
               assert(actors.every(a=>typeof a.password==='string' && a.password.length>=16 && typeof a.email==='string'));
               host=await hostContext.newPage();guest=await guestContext.newPage();
+              [rtWire.host,rtWire.guest]=await Promise.all([observeRealtime(hostContext,host),observeRealtime(guestContext,guest)]);
               phase='host_profile_reuse';await creator(host,actors[0],'H','host',hostContext);
               phase='guest_profile_reuse';await creator(guest,actors[1],'G','guest',guestContext);
               out.distinctAccounts=ids.size===2;
@@ -326,7 +362,7 @@ jobs:
               }
             }
             return {...out,ok,failedAt,distinctRooms:roomIds.size,distinctMatches:matchIds.size,distinctEpochs:epochs.size,
-              sameRoomReplayVerified:false,creatorDiag,reusedProfiles,failure,waitingWitness};
+              sameRoomReplayVerified:false,creatorDiag,reusedProfiles,failure,waitingWitness,rtWire};
           };
           
           '@ | Set-Content -Encoding utf8 'gameplay.cjs'
@@ -554,7 +590,7 @@ jobs:
           if(!ok){process.exitCode=10;return;}
           const {installTransport}=require('./transport.cjs');
           const runGameplay=require('./gameplay.cjs');
-          const runTag='7fa4c21e', roomTag='4d6a910b';
+          const runTag='7fa4c21e', roomTag='ce435a79';
           const ownedRooms=new Set();
           const make=()=>b.newContext({serviceWorkers:'block',acceptDownloads:false});
           const hc=await make(),gc=await make();
