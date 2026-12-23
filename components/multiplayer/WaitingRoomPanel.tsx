@@ -595,16 +595,10 @@ export default function WaitingRoomPanel({
     offline: "○ OFFLINE",
   }[roomSyncVisual];
 
-  // EntryWaitingRoom has already read the actual server snapshot and checked
-  // membership + saved avatar. It is sufficient for presentation only.
-  // Do NOT set canonicalVerified here: START and warmup still require sync.
-  const [hasVerifiedRoomOnce, setHasVerifiedRoomOnce] = useState(() =>
-    !initialSync?.entryFlow || Boolean(initialRoom
-      && initialRoom.roomId === initialSync.roomId && initialRoom.status === "waiting"
-      && isCanonicalRoomSnapshot(initialRoom)
-      && initialRoom.participants.some(member => member.kind === "human"
-        && member.participantId === initialParticipantId && member.role === initialSync.role)),
-  );
+  // QA control: retain the Entry snapshot for roster/backdrop presentation,
+  // but defer expensive WebGL stage creation until canonical sync completes.
+  // After the first verified sync, retain the existing stage/recovery behavior.
+  const [hasVerifiedRoomOnce, setHasVerifiedRoomOnce] = useState(() => !initialSync?.entryFlow);
   useEffect(() => {
     if (canonicalVerified) setHasVerifiedRoomOnce(true);
   }, [canonicalVerified]);
