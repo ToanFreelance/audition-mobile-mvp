@@ -1,4 +1,4 @@
-name: DanceUp PC1 stage defer A-B separated actor QA
+name: DanceUp PC1 stage dependency scope correction QA
 on:
   push:
     branches: [pc1-preview/dm37-qa-b920bc8]
@@ -87,6 +87,19 @@ jobs:
             });
             const readAuth=async()=>p.evaluate(async()=>{const r=await fetch('/api/auth',{cache:'no-store',credentials:'same-origin',redirect:'error'});if(!r.ok)return null;const j=await r.json();return {id:j.user?.id??null,authenticated:j.authenticated===true};});
             const mark=milestone=>report({milestone,role});
+            const stageState=async phase=>{
+              let sample=null;
+              try{sample=await Promise.race([p.evaluate(()=>{
+                const el=document.querySelector('[data-testid="waiting-room-stage"]');if(!el)return {mounted:false};
+                const badge=el.textContent??'',raw=el.querySelector('[data-m3-idle-error]')?.getAttribute('data-m3-idle-error')??'';
+                const num=name=>{const n=Number(el.getAttribute(name));return Number.isInteger(n)&&n>=0&&n<=1000?n:null;};
+                const idle=el.getAttribute('data-idle-source');
+                return {mounted:true,stageReady:el.getAttribute('data-stage-ready')==='1',canvas:!!el.querySelector('canvas'),actors:num('data-actor-count'),m3Idle:num('data-m3-idle-count'),idle:num('data-idle-count'),idleSource:['loading','published','builtin','none'].includes(idle)?idle:'other',badge:badge.includes('3D FALLBACK')?'fallback':badge.includes('3D READY')?'ready':badge.includes('LOADING 3D')?'loading':'other',m3Error:!raw?'none':/retarget unavailable/i.test(raw)?'retarget':/fetch|network|load failed|http/i.test(raw)?'network':/decode|corrupt|sample/i.test(raw)?'decode':'other'};
+              }),new Promise(ok=>setTimeout(()=>ok(null),1500))]);}catch{}
+              report({stageState:true,role,phase,sample});
+            };
+            const warnCounts={canonical:0,idleManifest:0,idleBundle:0,idleFallback:0,m3Mixamo:0,m3Avatar:0,legacyCatalog:0};
+            p.on('console',m=>{const t=m.text();const k=t.includes('[waiting-room] canonical animation source failed')?'canonical':t.includes('[waiting-room] idle manifest unavailable')?'idleManifest':t.includes('[waiting-room] published Idle bundle unavailable')?'idleBundle':t.includes('[waiting-room] built-in Idle fallback unavailable')?'idleFallback':t.includes('[waiting-room] M3 Mixamo V15 load failed')?'m3Mixamo':t.includes('[waiting-room] M3 avatar cannot load')?'m3Avatar':t.includes('[waiting-room] catalog asset')?'legacyCatalog':null;if(k)warnCounts[k]++;});
             const observe=async label=>{try{const b=await p.screenshot({timeout:3500,animations:'allow'});report({localScreenshot:label,role,sha256:createHash('sha256').update(b).digest('hex'),bytes:b.length});}catch{report({localScreenshot:label,role,unavailable:true});}};
             try{
               eq(p.url()===origin+'/auth');const before=await readAuth();eq(before&&before.id===null&&!before.authenticated);
@@ -102,9 +115,10 @@ jobs:
               report({stageMountObservation:true,role,sample:initialObservation});
               stage='room_sync';await p.locator('[data-testid="room-sync-indicator"][data-sync-state="synced"]').waitFor({state:'visible',timeout:85000});mark('room_synced');await beat('room_synced');
               stage='real_stage_ready';const scene=p.locator('[data-testid="waiting-room-stage"][data-stage-ready="1"]');
-              await scene.waitFor({state:'visible',timeout:60000});
-              await scene.locator('canvas').waitFor({state:'visible',timeout:10000});
-              await scene.getByText('3D READY',{exact:true}).waitFor({state:'attached',timeout:10000});
+              await stageState('after_sync');
+              await scene.waitFor({state:'visible',timeout:60000});mark('stage_flag_ready');
+              stage='real_canvas_visible';await scene.locator('canvas').waitFor({state:'visible',timeout:10000});mark('canvas_visible');
+              stage='real_3d_badge';await scene.getByText('3D READY',{exact:true}).waitFor({state:'attached',timeout:10000});
               report({milestone:'real_waiting_room_3d_ready',role,scene:true});await beat('real_waiting_room_3d_ready');
               if(role==='guest'){
                 stage='guest_ready';const ready=p.getByTestId('ready-button');
@@ -126,7 +140,7 @@ jobs:
               const score=await results.getByRole('heading',{level:1}).textContent({timeout:5000});
               out.round={matchHash,epoch,naturalResults:true,scoreRendered:/^[0-9.,]+$/.test(score?.trim()??'')};await observe('results');
             }catch(e){
-              failure={stage,kind:e?.name==='TimeoutError'?'timeout':e?.message==='SCOPE_OR_WITNESS'?'scope_or_witness':'other'};await beat('failure_'+stage);await observe('failure');
+              failure={stage,kind:e?.name==='TimeoutError'?'timeout':e?.message==='SCOPE_OR_WITNESS'?'scope_or_witness':'other'};await stageState('failure_'+stage);await beat('failure_'+stage);await observe('failure');
             }finally{
               actor.password='';closing=true;loop.disable();
               try{await p.goto(origin+'/auth?account=1',{waitUntil:'domcontentloaded',timeout:15000});
@@ -134,7 +148,7 @@ jobs:
                 const final=await readAuth();out.logout=!!final&&!final.authenticated&&final.id===null;
               }catch{}
             }
-            return {...out,ok:!!out.round?.naturalResults&&out.round?.scoreRendered&&!failure,failure};
+            return {...out,ok:!!out.round?.naturalResults&&out.round?.scoreRendered&&!failure,failure,stageWarnings:warnCounts};
           };
           '@ | Set-Content -Encoding utf8 'gameplay.cjs'
           @'
@@ -151,7 +165,7 @@ jobs:
           function external(u,runtime){
            if(u.origin==='https://raw.githubusercontent.com'&&u.pathname.startsWith('/memelotsqui/character-assets/main/')&&!u.search)return true;
            if(u.origin==='https://cdn.jsdelivr.net'&&(/^\/gh\/memelotsqui\/character-assets@main\//.test(u.pathname)||u.pathname.startsWith('/gh/Ashen-Skool/Aot-Fable-5.1@122378c422148390c781adc6d7019eda7b5d07f3/assets/staged/anim/'))&&!u.search)return true;
-           if(u.origin===TEST&&u.pathname==='/functions/v1/p37-animation-publish')return /^$|^\?manifest=1$|^\?release=[1-9]\d{0,9}$/.test(u.search);
+           if(u.origin===TEST&&(u.pathname==='/functions/v1/p37-animation-publish'||u.pathname==='/functions/v1/p37-animation-publish-idle'))return /^$|^\?manifest=1$|^\?release=[1-9]\d{0,9}$/.test(u.search);
            return u.origin===TEST&&runtime.has(u.href);
           }
           function pub(k){if(/^sb_publishable_[A-Za-z0-9_-]+$/.test(k??''))return true;try{return /^ey[^.]+\.[^.]+\.[^.]+$/.test(k??'')&&JSON.parse(Buffer.from(k.split('.')[1],'base64url')).role==='anon';}catch{return false;}}
@@ -205,13 +219,23 @@ jobs:
            }
            function remember(v){try{if(typeof v!=='string')return;const u=new URL(v,PREVIEW);if(clean(u)&&u.origin===TEST&&/^\/storage\/v1\/object\/(?:sign|public)\//.test(u.pathname))runtime.add(u.href);}catch{}}
            await ctx.routeWebSocket('**/*',ws=>{stats.wsAttempted++;try{const u=new URL(ws.url()), k=u.searchParams.get('apikey');if(clean(u)&&u.origin===TEST.replace('https:','wss:')&&u.pathname==='/realtime/v1/websocket'&&u.searchParams.size===2&&pub(k)&&u.searchParams.get('vsn')==='1.0.0'){ws.connectToServer();stats.ws++;return;}}catch{}stats.blocked++;stats.wsDenied++;return ws.close();});
+           const assetDiag={};stats.assetDiag=assetDiag;
+           function dependency(u){
+             if(u.origin===TEST&&u.pathname==='/functions/v1/p37-animation-publish-idle')return 'published_idle';
+             if(u.origin===PREVIEW&&/^\/characters\/(?:c1-casual-grace|c4-casual-boy)\/character\.glb$/.test(u.pathname))return 'legacy_character';
+             if(u.origin===PREVIEW&&u.pathname.startsWith('/_next/static/'))return 'next_static';
+             if((u.origin==='https://raw.githubusercontent.com'&&u.pathname.startsWith('/memelotsqui/character-assets/main/'))||(u.origin==='https://cdn.jsdelivr.net'&&u.pathname.startsWith('/gh/memelotsqui/character-assets@main/')))return 'm3_asset';
+             if(u.origin==='https://cdn.jsdelivr.net'&&u.pathname.startsWith('/gh/Ashen-Skool/Aot-Fable-5.1@122378c422148390c781adc6d7019eda7b5d07f3/assets/staged/anim/'))return 'builtin_animation';
+             if(u.origin!==PREVIEW)return 'other_external';return null;
+           }
+           function tally(key,event,ms=0){if(!key)return;const x=assetDiag[key]??(assetDiag[key]={request:0,deny:0,failed:0,ok:0,non2xx:0,redirect:0,maxMs:0});x[event]++;x.maxMs=Math.max(x.maxMs,Math.round(ms));}
            let timingBudget=30;
            await ctx.route('**/*',async route=>{
-             let resp,kind=null,seq=null,start=performance.now(),fetchStart=null,fulfillStart=null;
+             let resp,kind=null,seq=null,dep=null,start=performance.now(),fetchStart=null,fulfillStart=null;
              const timing=(event,status=null,extra={})=>{if(kind&&timingBudget-->0)console.log(JSON.stringify({qaTiming:true,role:diagRole,kind,seq,edge:'route',event,status,ms:Math.round(performance.now()-start),...extra}));};
-             const deny=async()=>{stats.blocked++;await route.abort('blockedbyclient').catch(()=>{});};
+             const deny=async()=>{stats.blocked++;tally(dep,'deny',performance.now()-start);await route.abort('blockedbyclient').catch(()=>{});};
              try{
-               const req=route.request(),u=new URL(req.url()),m=req.method();
+               const req=route.request(),u=new URL(req.url()),m=req.method();dep=dependency(u);tally(dep,'request');
                if(u.origin===PREVIEW&&m==='GET')kind=u.pathname==='/api/multiplayer/realtime-config'?'config':u.pathname===ROOM&&ownedRooms.has(u.searchParams.get('roomId'))?'snapshot':null;
                if(kind)seq=requestSequence(req);
                const headers=await req.allHeaders();
@@ -226,9 +250,9 @@ jobs:
                  const allowed={};for(const h of ['accept','range','if-none-match','if-modified-since'])if(headers[h])allowed[h]=headers[h];
                  if(headers.origin===PREVIEW)allowed.origin=PREVIEW;
                  const x=await fetch(u.href,{method:m,headers:allowed,redirect:'manual',signal:AbortSignal.timeout(24000)});
-                 if((x.status>=300&&x.status<400&&x.status!==304)||x.headers.has('set-cookie'))return deny();
+                 if((x.status>=300&&x.status<400&&x.status!==304)||x.headers.has('set-cookie')){if(x.status>=300&&x.status<400)tally(dep,'redirect',performance.now()-start);return deny();}
                  const out={};for(const [k,v] of x.headers)if(!['content-encoding','content-length','transfer-encoding','connection','set-cookie','location'].includes(k))out[k]=v;
-                 await route.fulfill({status:x.status,headers:out,body:Buffer.from(await x.arrayBuffer())});stats.asset++;return;
+                 await route.fulfill({status:x.status,headers:out,body:Buffer.from(await x.arrayBuffer())});stats.asset++;tally(dep,x.ok||x.status===304?'ok':'non2xx',performance.now()-start);return;
                }
                const p=u.pathname,api=p.startsWith('/api/');let action=null,createTitle=null;
                if(m==='POST'){
@@ -255,7 +279,7 @@ jobs:
                fetchStart=performance.now();
                resp=await route.fetch({headers:outgoing,maxRedirects:0,maxRetries:0,timeout:kind?65000:22000});
                timing('upstream',resp.status(),{fetchMs:Math.round(performance.now()-fetchStart)});
-               if((resp.status()>=300&&resp.status()<400&&resp.status()!==304)||resp.url()!==u.href)return deny();
+               if((resp.status()>=300&&resp.status()<400&&resp.status()!==304)||resp.url()!==u.href){tally(dep,'redirect',performance.now()-start);return deny();}
                const set=resp.headersArray().filter(h=>h.name.toLowerCase()==='set-cookie');
                if(set.length){
                  const parsed=set.map(h=>{const first=h.value.split(';',1)[0],i=first.indexOf('=');return {name:first.slice(0,i),value:first.slice(i+1),raw:h.value};});
@@ -277,9 +301,9 @@ jobs:
                if(resp.ok()&&p==='/api/stage-runtime'){const x=await resp.json();remember(x?.url);}
                if(p==='/api/account/character'&&m==='POST'&&resp.ok()) await captureCreatorReceipt(resp);
                fulfillStart=performance.now();
-               await route.fulfill({response:resp,headers:out});stats.app++;
+               await route.fulfill({response:resp,headers:out});stats.app++;tally(dep,resp.ok()||resp.status()===304?'ok':'non2xx',performance.now()-start);
                timing('fulfill',resp.status(),{fulfillMs:Math.round(performance.now()-fulfillStart)});
-             }catch{timing(fulfillStart!==null?'fulfill_failed':fetchStart!==null?'fetch_failed':'before_fetch_failed');stats.failed++;await route.abort('failed').catch(()=>{});}finally{if(resp)await resp.dispose().catch(()=>{});}
+             }catch{tally(dep,'failed',performance.now()-start);timing(fulfillStart!==null?'fulfill_failed':fetchStart!==null?'fetch_failed':'before_fetch_failed');stats.failed++;await route.abort('failed').catch(()=>{});}finally{if(resp)await resp.dispose().catch(()=>{});}
            });
            return Object.assign(()=>({...stats}),{getCreatorReceipt:()=>creatorPosts===1&&!stats.duplicateCreatorPost?creatorReceipt:null,getRoomReceipt:title=>!stats.duplicateRoomCreate?roomReceipts.get(title)??null:null});
           }
