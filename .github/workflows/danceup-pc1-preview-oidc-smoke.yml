@@ -1,4 +1,4 @@
-name: DanceUp PC1 one read-only Chromium config probe
+name: DanceUp PC1 staggered direct signed room QA
 on:
   push:
     branches: [pc1-preview/dm37-qa-b920bc8]
@@ -9,175 +9,420 @@ concurrency:
   group: danceup-pc1-fullqa-20261223
   cancel-in-progress: false
 jobs:
-  readonly:
+  readiness:
     if: github.repository_id == '1346275720' && github.ref == 'refs/heads/pc1-preview/dm37-qa-b920bc8' && github.event_name == 'push' && github.run_attempt == 1
     runs-on: windows-2025
     environment:
       name: pc1-fullqa-20261223
       deployment: false
-    timeout-minutes: 6
+    timeout-minutes: 12
     permissions:
       id-token: write
       contents: read
     steps:
-      - name: Loopback redirect negatives then one unaffiliated Preview config read
+      - name: Exact Preview WARP readiness and signed QA
         shell: pwsh
+        env:
+          DU_QA_HOST_PASSWORD: ${{ secrets.DU_QA_HOST_PASSWORD }}
+          DU_QA_GUEST_PASSWORD: ${{ secrets.DU_QA_GUEST_PASSWORD }}
         run: |
-          $root = Join-Path $env:RUNNER_TEMP 'du-direct-config'
+          $root = Join-Path $env:RUNNER_TEMP 'du-warp'
           New-Item -ItemType Directory -Path $root -Force | Out-Null
           Set-Location $root
           Remove-Item Env:DEBUG,Env:PWDEBUG,Env:NODE_DEBUG -ErrorAction SilentlyContinue
+          $hostPw = $env:DU_QA_HOST_PASSWORD
+          $guestPw = $env:DU_QA_GUEST_PASSWORD
+          Remove-Item Env:DU_QA_HOST_PASSWORD,Env:DU_QA_GUEST_PASSWORD -ErrorAction SilentlyContinue
           npm install --ignore-scripts --no-audit --no-fund playwright-core@1.62.1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           @'
           'use strict';
-          const {chromium}=require('playwright-core');
-          const http=require('node:http');
-          const assert=require('node:assert/strict');
-          const header='x-danceup-synthetic-sentinel';
-          const sentinel='public-fixture-no-credential';
-          const listen=async (fn)=>{const s=http.createServer(fn); await new Promise((ok,fail)=>s.once('error',fail).listen(0,'127.0.0.1',ok));return s;};
-          const url=s=>'http://127.0.0.1:'+s.address().port;
-          async function main(){
-            let b,a,peer;
-            let first,second,target;
+          const {createHash}=require('node:crypto');
+          const {monitorEventLoopDelay}=require('node:perf_hooks');
+          const {requestSequence}=require('./transport.cjs');
+          const origin='https://audition-mobile-kk8los74h-toan-freelances-projects.vercel.app';
+          const room='mvp-1bd58d02-2bf';
+          const eq=(v)=>{if(!v)throw Error('SCOPE_OR_WITNESS');};
+          module.exports=async ({hostContext,guestContext,actors,report})=>{
+            let stage='login',failure=null,closing=false;
+            const loop=monitorEventLoopDelay({resolution:20});loop.enable();
+            const nodeLag=phase=>{report({loopPhase:phase,p95Ms:Math.round(loop.percentile(95)/1e6),maxMs:Math.round(loop.max/1e6)});loop.reset();};
+            const errors=new Set(['ERR_ABORTED','ERR_FAILED','ERR_TIMED_OUT','ERR_BLOCKED_BY_CLIENT','ERR_NAME_NOT_RESOLVED','ERR_CONNECTION_RESET','ERR_CONNECTION_CLOSED','ERR_CONNECTION_TIMED_OUT','ERR_CERT_AUTHORITY_INVALID','ERR_SSL_PROTOCOL_ERROR','ERR_HTTP2_PROTOCOL_ERROR']);
+            const out={rounds:[],logoutHost:false,logoutGuest:false,sameRoomReplayVerified:false};
+            const pages=await Promise.all([hostContext.newPage(),guestContext.newPage()]);
+            for(const p of pages)await p.addInitScript(()=>{
+              const sample={ticks:0,maxGapMs:0,ge250ms:0,visibility:document.visibilityState};let last=performance.now();
+              Object.defineProperty(window,'__duQaHeartbeat',{value:sample});
+              setInterval(()=>{const now=performance.now(),gap=now-last;last=now;sample.ticks++;sample.maxGapMs=Math.max(sample.maxGapMs,Math.round(gap));if(gap>=250)sample.ge250ms++;sample.visibility=document.visibilityState;},100);
+            });
+            const beat=async(phase)=>{await Promise.all(pages.map(async(p,i)=>{try{const v=await Promise.race([p.evaluate(()=>{const h=window.__duQaHeartbeat;return h?{ticks:h.ticks,maxGapMs:h.maxGapMs,ge250ms:h.ge250ms,visibility:h.visibility==='visible'?'visible':'other'}:null;}),new Promise(ok=>setTimeout(()=>ok(null),1500))]);report({pageHeartbeat:true,phase,role:i?'guest':'host',sample:v});}catch{report({pageHeartbeat:true,phase,role:i?'guest':'host',sample:null});}}));nodeLag(phase);};
+            pages.forEach((p,i)=>{
+              const t=new WeakMap(), role=i?'guest':'host';let budget=36;
+              p.on('request',r=>{const u=new URL(r.url());if(r.method()!=='GET'||u.origin!==origin)return;const kind=u.pathname==='/api/multiplayer/realtime-config'?'config':u.pathname==='/api/multiplayer/room'&&u.searchParams.get('roomId')===room?'snapshot':null;if(kind)t.set(r,{kind,seq:requestSequence(r),start:performance.now()});});
+              const note=(event,r,status)=>{const w=t.get(r);if(!w||budget--<=0)return;const raw=event==='failed'?r.failure()?.errorText?.match(/net::(ERR_[A-Z0-9_]+)/)?.[1]:null;report({qaTiming:true,role,kind:w.kind,seq:w.seq,edge:'browser',event,status,teardown:closing,error:event==='failed'?(errors.has(raw)?raw:'OTHER'):null,ms:Math.round(performance.now()-w.start)});};
+              p.on('response',s=>note('headers',s.request(),s.status()));
+              p.on('requestfinished',r=>note('finished',r,null));
+              p.on('requestfailed',r=>note('failed',r,null));
+            });
+            const readAuth=async p=>p.evaluate(async()=>{const r=await fetch('/api/auth',{cache:'no-store',credentials:'same-origin',redirect:'error'});if(!r.ok)return null;const j=await r.json();return {id:j.user?.id??null,authenticated:j.authenticated===true};});
+            const observe=async (p,label)=>{try{const b=await p.screenshot({timeout:3500,animations:'allow'});report({localScreenshot:label,sha256:createHash('sha256').update(b).digest('hex'),bytes:b.length});}catch{report({localScreenshot:label,unavailable:true});}};
             try{
-              peer=await listen((req,res)=>{second.push(req.headers[header]!==undefined);res.end('ok');});
-              a=await listen((req,res)=>{
-                if(req.url==='/config'){first.push(req.headers[header]===sentinel);res.writeHead(302,{location:target}).end();return;}
-                if(req.url==='/target')second.push(req.headers[header]!==undefined);
-                res.end('ok');
-              });
-              b=await chromium.launch({env:Object.fromEntries(Object.entries(process.env).filter(([k])=>!/^(DU_QA_|ACTIONS_ID_TOKEN_REQUEST_)/i.test(k))),executablePath:process.argv[2],headless:true,chromiumSandbox:true,ignoreDefaultArgs:['--enable-unsafe-swiftshader'],args:['--enable-automation'],timeout:12000});
-              const ctl=await b.newBrowserCDPSession();
-              const argv=(await ctl.send('Browser.getBrowserCommandLine')).arguments;
-              assert(!argv.some(x=>/^--(?:no-sandbox|disable-(?:gpu|setuid|namespace|seccomp-filter)-sandbox|enable-unsafe-swiftshader|single-process|in-process-gpu)(?:=|$)/.test(x)));
-              for(const cross of [false,true]) for(const block of [true,false]){
-                const c=await b.newContext({serviceWorkers:'block'}),p=await c.newPage();
-                const cd=await c.newCDPSession(p);
-                target=cross?url(peer)+'/target':url(a)+'/target'; first=[]; second=[];
-                let admission=0, hop=0, unexpected=0;
-                const pending=[];
-                cd.on('Fetch.requestPaused',e=>pending.push((async()=>{
-                  const fail=()=>cd.send('Fetch.failRequest',{requestId:e.requestId,errorReason:'BlockedByClient'});
-                  const h=Object.entries(e.request.headers);
-                  const clean=!h.some(([k])=>[header,'cookie','authorization','proxy-authorization'].includes(k.toLowerCase()));
-                  if(e.request.url===url(a)+'/config'&&e.request.method==='GET'&&!e.redirectedRequestId&&clean&&admission===0){
-                    ++admission;
-                    return cd.send('Fetch.continueRequest',{requestId:e.requestId,headers:[...h.map(([name,value])=>({name,value:String(value)})),{name:header,value:sentinel}]});
-                  }
-                  if(e.request.url===target&&e.request.method==='GET'&&e.redirectedRequestId){
-                    ++hop;
-                    if(block)return fail();
-                    assert(clean,'Unexpected header on redirect event');
-                    return cd.send('Fetch.continueRequest',{requestId:e.requestId});
-                  }
-                  ++unexpected;return fail();
-                })().catch(()=>{++unexpected;})));
-                await cd.send('Fetch.enable',{patterns:[{urlPattern:'*',requestStage:'Request'}]});
-                let outcome='UNKNOWN';
-                try{const r=await p.goto(url(a)+'/config',{waitUntil:'domcontentloaded',timeout:8000});outcome=r?.status()===200?'OK':'OTHER';}
-                catch(e){outcome=String(e.message).includes('ERR_BLOCKED_BY_CLIENT')?'BLOCKED':'OTHER';}
-                await Promise.all(pending);
-                assert.equal(admission,1); assert.equal(hop,1); assert.deepEqual(first,[true]); assert.equal(unexpected,0);
-                assert.equal(outcome,block?'BLOCKED':'OK'); assert.deepEqual(second,block?[]:[false]);
-                console.log(JSON.stringify({cross,block,admission,hop,outcome,targetRequests:second.length,targetSawSentinel:second.includes(true)}));
-                await c.close();
-              }
-              console.log(JSON.stringify({test:'loopback_redirect',chrome:b.version(),sandboxArgsVerified:true,passed:4}));
+              await Promise.all(pages.map(async (p,i)=>{
+                await p.goto(origin+'/auth',{waitUntil:'domcontentloaded',timeout:25000});
+                const before=await readAuth(p);eq(before&&before.id===null&&!before.authenticated);
+                await p.getByTestId('auth-email').fill(actors[i].email,{timeout:15000});
+                await p.getByTestId('auth-password').fill(actors[i].password,{timeout:15000});
+                await Promise.all([p.waitForURL(origin+'/rooms',{timeout:25000}),p.getByTestId('auth-submit').click({timeout:15000})]);
+                const who=await readAuth(p);eq(who?.authenticated&&who.id===actors[i].id);
+              }));
+              const [host,guest]=pages;
+              const synced=p=>p.locator('[data-testid="room-sync-indicator"][data-sync-state="synced"]');
+              const openRoom=async p=>{
+                await p.goto(origin+'/rooms/'+room,{waitUntil:'domcontentloaded',timeout:25000});
+                await p.getByTestId('lobby-root').waitFor({state:'visible',timeout:25000});
+                eq((await p.getByTestId('room-summary').textContent({timeout:5000})).includes(room));
+              };
+              stage='host_first';
+              const hostStarted=performance.now();await openRoom(host);
+              const hostSolo=await synced(host).waitFor({state:'visible',timeout:60000}).then(()=>true,e=>{if(e?.name==='TimeoutError')return false;throw e;});
+              report({milestone:'host_only_observation',syncedBeforeGuest:hostSolo,ms:Math.round(performance.now()-hostStarted)});
+              await beat('host_only_before_guest');
+              stage='guest_second';
+              await openRoom(guest);
+              report({milestone:'guest_room_mounted',msSinceHostStarted:Math.round(performance.now()-hostStarted)});
+              stage='actual_sync_and_ready';
+              await Promise.all(pages.map(p=>synced(p).waitFor({state:'visible',timeout:85000})));
+              report({milestone:'both_existing_waiting_rooms_synced'});
+              await beat('both_synced');
+              await guest.getByTestId('ready-button').click({timeout:12000});
+              stage='host_start';
+              await host.getByTestId('start-button').click({timeout:18000});
+              stage='play';
+              const playing=p=>p.locator('[data-testid="multiplayer-gameplay-live"][data-room-status="playing"][data-audio-ended="0"]');
+              await Promise.all(pages.map(p=>playing(p).waitFor({state:'visible',timeout:65000})));
+              const [a,b]=await Promise.all(pages.map(p=>playing(p).getAttribute('data-match-id')));
+              const [x,y]=await Promise.all(pages.map(p=>p.getByTestId('gameplay-start-at-server-ms').textContent({timeout:8000})));
+              eq(a&&a===b&&Number(x)>0&&x===y);
+              await Promise.all(pages.map(async p=>{await p.getByTestId('gameplay-entry-curtain').waitFor({state:'hidden',timeout:20000});await p.keyboard.press('ArrowLeft');await p.keyboard.press('Space');}));
+              await beat('gameplay_3d_active');
+              stage='natural_results';
+              const results=p=>p.getByTestId('gameplay-audio-ended');
+              await Promise.all(pages.map(p=>results(p).getByText('DANCE COMPLETE · AUDIO END',{exact:true}).waitFor({state:'visible',timeout:230000})));
+              out.rounds.push({sameMatch:true,sameEpoch:true,naturalResultsOnBoth:true});
+              await Promise.all(pages.map((p,i)=>observe(p,i?'guest_results':'host_results')));
+            }catch(e){
+              failure={stage,kind:e?.name==='TimeoutError'?'timeout':e?.message==='SCOPE_OR_WITNESS'?'scope_or_witness':'other'};
+              await beat('failure_'+stage);
+              if(['actual_sync_and_ready','guest_second','host_first'].includes(stage))await Promise.all(pages.map(async(p,i)=>{
+                let reason='unavailable';
+                try{
+                  const panel=p.getByTestId('room-settings-panel');
+                  if(!await panel.isVisible())await p.getByTestId('room-settings-button').click({timeout:3500});
+                  reason=await panel.evaluate(el=>{
+                    const t=el.textContent??'';
+                    return /timed out|aborted|aborterror/i.test(t)?'deadline':/Realtime config failed/i.test(t)?'config_http':/JSON|Unexpected token/i.test(t)?'parse':/Local sync participant|không còn trong phòng/i.test(t)?'membership':/Invalid URL|Supabase URL must use/i.test(t)?'url':/publishable key is required/i.test(t)?'key':/WebSocket is unavailable/i.test(t)?'socket_unavailable':'other';
+                  },undefined,{timeout:3500});
+                }catch{}
+                report({waitingRoomSyncDiagnostic:true,role:i?'guest':'host',reason});
+              }));
+              await Promise.all(pages.map((p,i)=>observe(p,i?'guest_failure':'host_failure')));
             }finally{
-              if(b)await b.close();
-              for(const s of [a,peer]) if(s)await new Promise(ok=>s.close(ok));
+              closing=true;loop.disable();
+              const x=await Promise.allSettled(pages.map(async p=>{
+                await p.goto(origin+'/auth?account=1',{waitUntil:'domcontentloaded',timeout:15000});
+                const who=await readAuth(p);
+                if(who?.authenticated){
+                  await p.getByTestId('auth-logout').click({timeout:9000});
+                  await p.getByTestId('auth-email').waitFor({state:'visible',timeout:9000});
+                }
+                const final=await readAuth(p);return !!final&&!final.authenticated&&final.id===null;
+              }));
+              out.logoutHost=x[0].status==='fulfilled'&&x[0].value;
+              out.logoutGuest=x[1].status==='fulfilled'&&x[1].value;
             }
-          }
-          main().catch(e=>{console.error(String(e.message).split('\n')[0].slice(0,140));process.exitCode=1;});
-          '@ | Set-Content -Encoding utf8 'redirect.cjs'
+            return {...out,ok:out.rounds.length===1&&!failure,failure};
+          };
+          '@ | Set-Content -Encoding utf8 'gameplay.cjs'
           @'
           'use strict';
-          const {chromium}=require('playwright-core');
-          const {monitorEventLoopDelay}=require('node:perf_hooks');
-          const path=require('node:path');
-          const origin='https://audition-mobile-kk8los74h-toan-freelances-projects.vercel.app';
-          const endpoint=origin+'/api/multiplayer/realtime-config';
-          const oidc='x-vercel-trusted-oidc-idp-token';
-          const forbidden=new Set(['cookie','authorization','proxy-authorization',oidc,'x-vercel-protection-bypass']);
-          const types=new Set(['ERR_ABORTED','ERR_BLOCKED_BY_CLIENT','ERR_NAME_NOT_RESOLVED','ERR_CONNECTION_REFUSED','ERR_CONNECTION_RESET','ERR_CONNECTION_CLOSED','ERR_CONNECTION_TIMED_OUT','ERR_TIMED_OUT','ERR_FAILED','ERR_SSL_PROTOCOL_ERROR','ERR_CERT_AUTHORITY_INVALID','ERR_CERT_COMMON_NAME_INVALID','ERR_CERT_DATE_INVALID','ERR_HTTP2_PROTOCOL_ERROR','ERR_QUIC_PROTOCOL_ERROR','ERR_TUNNEL_CONNECTION_FAILED','ERR_PROXY_CONNECTION_FAILED']);
-          const error=e=>{const s=String(e??'').match(/net::(ERR_[A-Z0-9_]+)/)?.[1];return types.has(s)?s:'OTHER';};
-          const metric=x=>Math.round(x*1000)/1000;
-          async function main(){
-           let b,phase='browser_launch',closing=false,start;
-           const lag=monitorEventLoopDelay({resolution:20});
-           const result={seq:1,admitted:0,blockedRedirects:0,browserStatus:null,failure:[],stage:'',browserHeadersMs:null,browserFinishMs:null,pass:false};
-           try{
-            const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>!(/^(DU_QA_|ACTIONS_ID_TOKEN_REQUEST_)/i.test(k))));
-            b=await chromium.launch({executablePath:path.join(process.env.ProgramFiles,'Google','Chrome','Application','chrome.exe'),env,headless:true,chromiumSandbox:true,ignoreDefaultArgs:['--enable-unsafe-swiftshader'],args:['--enable-automation','--use-gl=angle','--use-angle=d3d11-warp'],timeout:12000});
-            const ctl=await b.newBrowserCDPSession();
-            const argv=(await ctl.send('Browser.getBrowserCommandLine')).arguments;
-            if(argv.some(x=>/^--(?:no-sandbox|disable-(?:gpu|setuid|namespace|seccomp-filter)-sandbox|enable-unsafe-swiftshader|single-process|in-process-gpu)(?:=|$)/.test(x)))throw Error();
-            phase='oidc_claim_gate';
-            const iu=new URL(process.env.ACTIONS_ID_TOKEN_REQUEST_URL);
-            if(iu.protocol!=='https:'||!iu.hostname.endsWith('.actions.githubusercontent.com')||iu.username||iu.password||iu.port)throw Error();
-            iu.searchParams.set('audience','https://github.com/ToanFreelance');
-            const tr=await fetch(iu,{headers:{Authorization:'Bearer '+process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN},redirect:'error',signal:AbortSignal.timeout(15000)});
-            if(!tr.ok){result.mintStatus=tr.status;throw Error();}
-            const tok=(await tr.json()).value;
-            delete process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
-            delete process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
-            if(typeof tok!=='string'||!/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(tok))throw Error();
-            const claims=JSON.parse(Buffer.from(tok.split('.')[1],'base64url').toString('utf8'));
-            const expected={iss:'https://token.actions.githubusercontent.com',aud:'https://github.com/ToanFreelance',sub:'repo:ToanFreelance@80197261/audition-mobile-mvp@1346275720:environment:pc1-fullqa-20261223',environment:'pc1-fullqa-20261223',repository_id:'1346275720',ref:'refs/heads/pc1-preview/dm37-qa-b920bc8',workflow_ref:'ToanFreelance/audition-mobile-mvp/.github/workflows/danceup-pc1-preview-oidc-smoke.yml@refs/heads/pc1-preview/dm37-qa-b920bc8',workflow_sha:process.env.GITHUB_SHA,event_name:'push'};
-            result.claims=Object.fromEntries(Object.entries(expected).map(([k,v])=>[k,claims[k]===v]));
-            result.claims.valid_now=Number.isFinite(claims.exp)&&(claims.nbf??0)<=Date.now()/1000&&Date.now()/1000<claims.exp;
-            if(!Object.values(result.claims).every(Boolean))throw Error();
-            phase='browser_network';
-            const c=await b.newContext({serviceWorkers:'block',acceptDownloads:false});
-            await c.routeWebSocket('**/*',ws=>ws.close());
-            const p=await c.newPage(), cd=await c.newCDPSession(p);
-            const tm=()=>metric(performance.now()-start);
-            const requests=new WeakSet();
-            p.on('request',r=>{if(r.url()===endpoint&&r.method()==='GET'&&!r.redirectedFrom())requests.add(r);});
-            p.on('response',r=>{if(requests.has(r.request())){result.browserStatus=r.status();result.browserHeadersMs=tm();}});
-            p.on('requestfinished',r=>{if(requests.has(r))result.browserFinishMs=tm();});
-            p.on('requestfailed',r=>{if(requests.has(r)&&result.failure.length<4)result.failure.push({seq:1,code:error(r.failure()?.errorText),teardown:closing,ms:tm()});});
-            let handlingError=false;
-            cd.on('Fetch.requestPaused',e=>{
-             (async()=>{
-              const h=Object.entries(e.request.headers);
-              if(e.request.url!==endpoint||e.request.method!=='GET'||e.resourceType!=='Document'||e.redirectedRequestId||result.admitted||h.some(([k])=>forbidden.has(k.toLowerCase()))){
-               if(e.redirectedRequestId)result.blockedRedirects++;
-               return cd.send('Fetch.failRequest',{requestId:e.requestId,errorReason:'BlockedByClient'});
-              }
-              ++result.admitted;
-              return cd.send('Fetch.continueRequest',{requestId:e.requestId,headers:[...h.map(([name,value])=>({name,value:String(value)})),{name:oidc,value:tok}]});
-             })().catch(()=>{if(!closing){handlingError=true;p.close().catch(()=>{});}});
-            });
-            await cd.send('Fetch.enable',{patterns:[{urlPattern:'*',requestStage:'Request'}]});
-            lag.enable();start=performance.now();
-            const r=await p.goto(endpoint,{waitUntil:'load',timeout:65000});
-            result.status=r?.status();
-            result.exactFinalUrl=p.url()===endpoint;
-            if(result.status!==200||!result.exactFinalUrl||result.admitted!==1||result.blockedRedirects||handlingError)throw Error();
-            phase='config_parse';
-            if(!(await r.headerValue('content-type'))?.toLowerCase().startsWith('application/json'))throw Error();
-            const v=await r.json();
-            result.config={parsed:true,transport:v?.transport==='supabase-realtime',version:v?.protocolVersion===1,testHttps:v?.supabaseUrl==='https://uaosdkrfxidiwqljmelg.supabase.co',keyPresent:typeof v?.publishableKey==='string'&&v.publishableKey.length>0};
-            result.pass=Object.values(result.config).every(Boolean)&&Number.isFinite(result.browserFinishMs)&&result.browserFinishMs<60000;
-            phase=result.pass?'pass':'config_gate';
-           }catch(e){if(phase==='browser_network')result.navigationError=/TimeoutError/.test(e.name)?'AUTOMATION_TIMEOUT':error(e.message);}
-           finally{
-            result.stage=phase; closing=true;
-            if(b)await b.close().catch(()=>{result.closeError=true;});
-            lag.disable();
-            if(Number.isFinite(lag.mean))result.nodeLoop={p95Ms:metric(lag.percentile(95)/1e6),maxMs:metric(lag.max/1e6)};
-            result.pageHeartbeat='not_applicable_single_json_document_no_3d';
-            console.log(JSON.stringify(result));
-            if(!result.pass||result.closeError)process.exitCode=1;
-           }
+          const PREVIEW='https://audition-mobile-kk8los74h-toan-freelances-projects.vercel.app';
+          const TEST='https://uaosdkrfxidiwqljmelg.supabase.co';
+          const ROOM='/api/multiplayer/room';
+          const READ=new Set(['/api/auth','/api/account/character',ROOM,'/api/multiplayer/clock','/api/multiplayer/realtime-config','/api/music-config','/api/stage-runtime']);
+          const MUT=new Set(['join','ready','start-preload','preload-loading','loaded','preload-failed','issue-countdown','enter-playing','heartbeat','leave','host-leave','cancel-preload','leave-preload']);
+          const APP_COOKIE=new Set(['audition_account_access','audition_account_refresh']);
+          const STATIC=/\.(?:css|js|woff2?|ttf|wasm|svg|png|webp|avif|ico|jpg|jpeg|mp3|ogg|wav|glb|gltf|vrm|ktx2|bin|b64|json)$/i;
+          const roomId=x=>typeof x==='string'&&/^mvp-[a-z0-9-]{12}$/.test(x);
+          const clean=u=>!u.username&&!u.password&&!u.hash&&!/%(?:2f|5c)|\\/i.test(u.pathname);
+          function external(u,runtime){
+           if(u.origin==='https://raw.githubusercontent.com'&&u.pathname.startsWith('/memelotsqui/character-assets/main/')&&!u.search)return true;
+           if(u.origin==='https://cdn.jsdelivr.net'&&(/^\/gh\/memelotsqui\/character-assets@main\//.test(u.pathname)||u.pathname.startsWith('/gh/Ashen-Skool/Aot-Fable-5.1@122378c422148390c781adc6d7019eda7b5d07f3/assets/staged/anim/'))&&!u.search)return true;
+           if(u.origin===TEST&&u.pathname==='/functions/v1/p37-animation-publish')return /^$|^\?manifest=1$|^\?release=[1-9]\d{0,9}$/.test(u.search);
+           return u.origin===TEST&&runtime.has(u.href);
           }
-          main();
-          '@ | Set-Content -Encoding utf8 'preview.cjs'
-          $exe = Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'
-          node redirect.cjs $exe
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node preview.cjs
+          function pub(k){if(/^sb_publishable_[A-Za-z0-9_-]+$/.test(k??''))return true;try{return /^ey[^.]+\.[^.]+\.[^.]+$/.test(k??'')&&JSON.parse(Buffer.from(k.split('.')[1],'base64url')).role==='anon';}catch{return false;}}
+          const requestSeq=new WeakMap();let requestCount=0;
+          function requestSequence(r){if(!requestSeq.has(r))requestSeq.set(r,++requestCount);return requestSeq.get(r);}
+          async function installTransport(ctx, origin, mint, {ownedRooms,roomPrefix,canCreate=false,diagRole}={}){
+           if(origin!==PREVIEW||typeof mint!=='function'||!(ownedRooms instanceof Set)||!/^QA [a-f0-9]{8} round $/.test(roomPrefix))throw Error('transport_config');
+           const stats={app:0,asset:0,ws:0,wsAttempted:0,wsDenied:0,blocked:0,failed:0,cookiePairs:0,fatalCookiePolicy:false,duplicateCreatorPost:false,duplicateRoomCreate:false};const runtime=new Set();const requestedTitles=new Set(),roomReceipts=new Map();let creatorPosts=0, creatorReceipt=null;
+           async function captureCreatorReceipt(resp){
+             let timer;
+             try {
+               const bytes=await Promise.race([resp.body(),
+                 new Promise(resolve=>{timer=setTimeout(()=>resolve(null),900);})]);
+               if(!Buffer.isBuffer(bytes)||bytes.length>65536)return;
+               const x=JSON.parse(bytes.toString('utf8'));
+               if(x?.ok===true&&typeof x.ownerId==='string'&&Number.isInteger(x.revision)&&
+                 typeof x.profile?.name==='string'&&typeof x.profile?.characterAssetId==='string'){
+                 creatorReceipt={ok:true,ownerId:x.ownerId,revision:x.revision,profile:{name:x.profile.name,characterAssetId:x.profile.characterAssetId}};
+               }
+             } catch {} finally {clearTimeout(timer);}
+           }
+           function remember(v){try{if(typeof v!=='string')return;const u=new URL(v,PREVIEW);if(clean(u)&&u.origin===TEST&&/^\/storage\/v1\/object\/(?:sign|public)\//.test(u.pathname))runtime.add(u.href);}catch{}}
+           await ctx.routeWebSocket('**/*',ws=>{stats.wsAttempted++;try{const u=new URL(ws.url()), k=u.searchParams.get('apikey');if(clean(u)&&u.origin===TEST.replace('https:','wss:')&&u.pathname==='/realtime/v1/websocket'&&u.searchParams.size===2&&pub(k)&&u.searchParams.get('vsn')==='1.0.0'){ws.connectToServer();stats.ws++;return;}}catch{}stats.blocked++;stats.wsDenied++;return ws.close();});
+           let timingBudget=30;
+           await ctx.route('**/*',async route=>{
+             let resp,kind=null,seq=null,start=performance.now(),fetchStart=null,fulfillStart=null;
+             const timing=(event,status=null,extra={})=>{if(kind&&timingBudget-->0)console.log(JSON.stringify({qaTiming:true,role:diagRole,kind,seq,edge:'route',event,status,ms:Math.round(performance.now()-start),...extra}));};
+             const deny=async()=>{stats.blocked++;await route.abort('blockedbyclient').catch(()=>{});};
+             try{
+               const req=route.request(),u=new URL(req.url()),m=req.method();
+               if(u.origin===PREVIEW&&m==='GET')kind=u.pathname==='/api/multiplayer/realtime-config'?'config':u.pathname===ROOM&&ownedRooms.has(u.searchParams.get('roomId'))?'snapshot':null;
+               if(kind)seq=requestSequence(req);
+               const headers=await req.allHeaders();
+               if(u.protocol!=='https:'||!clean(u)||headers['x-vercel-trusted-oidc-idp-token']||headers['x-vercel-protection-bypass']||headers.authorization)return deny();
+               if(u.origin!==PREVIEW){
+                 if(!/^(GET|HEAD)$/.test(m)||!external(u,runtime)||headers.cookie||headers.apikey)return deny();
+                 const allowed={};for(const h of ['accept','range','if-none-match','if-modified-since'])if(headers[h])allowed[h]=headers[h];
+                 if(headers.origin===PREVIEW)allowed.origin=PREVIEW;
+                 const x=await fetch(u.href,{method:m,headers:allowed,redirect:'manual',signal:AbortSignal.timeout(24000)});
+                 if((x.status>=300&&x.status<400&&x.status!==304)||x.headers.has('set-cookie'))return deny();
+                 const out={};for(const [k,v] of x.headers)if(!['content-encoding','content-length','transfer-encoding','connection','set-cookie','location'].includes(k))out[k]=v;
+                 await route.fulfill({status:x.status,headers:out,body:Buffer.from(await x.arrayBuffer())});stats.asset++;return;
+               }
+               const p=u.pathname,api=p.startsWith('/api/');let action=null,createTitle=null;
+               if(m==='POST'){
+                 if(u.search||headers.origin!==PREVIEW||!/^application\/json(?:;|$)/i.test(headers['content-type']??''))return deny();
+                 const b=req.postDataJSON();if(!b||typeof b!=='object')return deny();action=b.action;
+                 if(p==='/api/auth'){if(!['login','logout'].includes(action))return deny();}
+                 else if(p==='/api/account/character'){
+                   if(creatorPosts!==0){stats.duplicateCreatorPost=true;creatorReceipt=null;return deny();}
+                   creatorPosts=1;
+                 }
+                 else if(p===ROOM){
+                   if(action==='create'){
+                     if(!canCreate||![roomPrefix+'1',roomPrefix+'2'].includes(b.roomName))return deny();
+                     if(requestedTitles.has(b.roomName)){stats.duplicateRoomCreate=true;roomReceipts.delete(b.roomName);return deny();}
+                     requestedTitles.add(b.roomName);createTitle=b.roomName;
+                   }
+                   else if(!MUT.has(action)||!roomId(b.roomId)||!ownedRooms.has(b.roomId))return deny();
+                 }else return deny();
+               }else if(/^(GET|HEAD)$/.test(m)){
+                 const match=p.match(/^\/rooms\/([^/]+)$/);
+                 const page=['/auth','/character/create','/rooms'].includes(p)||(match&&ownedRooms.has(match[1]));
+                 const asset=p.startsWith('/_next/static/')||p==='/_next/image'||(!api&&!p.startsWith('/tools/')&&STATIC.test(p));
+                 if(!READ.has(p)&&!page&&!asset)return deny();
+                 if(p===ROOM&&u.searchParams.has('roomId')&&!ownedRooms.has(u.searchParams.get('roomId')))return deny();
+               }else return deny();
+               const outgoing={...headers,'x-vercel-trusted-oidc-idp-token':await mint()};delete outgoing.host;delete outgoing.connection;delete outgoing['content-length'];
+               fetchStart=performance.now();
+               resp=await route.fetch({headers:outgoing,maxRedirects:0,maxRetries:0,timeout:kind?65000:22000});
+               timing('upstream',resp.status(),{fetchMs:Math.round(performance.now()-fetchStart)});
+               if((resp.status()>=300&&resp.status()<400&&resp.status()!==304)||resp.url()!==u.href)return deny();
+               const set=resp.headersArray().filter(h=>h.name.toLowerCase()==='set-cookie');
+               if(set.length){
+                 const parsed=set.map(h=>{const first=h.value.split(';',1)[0],i=first.indexOf('=');return {name:first.slice(0,i),value:first.slice(i+1),raw:h.value};});
+                 const clearing=parsed.every(c=>!c.value&&/;\s*Max-Age=0(?:;|$)/i.test(c.raw)&&(!/;\s*SameSite=/i.test(c.raw)||/;\s*SameSite=Lax(?:;|$)/i.test(c.raw)));
+                 const setting=parsed.every(c=>!!c.value&&/;\s*SameSite=Lax(?:;|$)/i.test(c.raw));
+                 const valid=set.length===2&&new Set(parsed.map(c=>c.name)).size===2&&(clearing||setting)&&parsed.every(c=>APP_COOKIE.has(c.name)&&/;\s*HttpOnly(?:;|$)/i.test(c.raw)&&/;\s*Secure(?:;|$)/i.test(c.raw)&&/;\s*Path=\/(?:;|$)/i.test(c.raw)&&!/;\s*Domain=/i.test(c.raw));
+                 if(!valid){stats.fatalCookiePolicy=true;await deny();void ctx.close().catch(()=>{});return;}
+                 stats.cookiePairs++;
+               }
+               const out={...resp.headers()};for(const k of ['content-encoding','content-length','transfer-encoding','connection','set-cookie','location'])delete out[k];
+               if(resp.ok()&&p===ROOM&&action==='create'){
+                 const x=await resp.json(), rr=x?.snapshot;
+                 if(x?.ok!==true||!roomId(rr?.roomId)||ownedRooms.has(rr.roomId)||rr.roomName!==createTitle||
+                   !/^player-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(rr.hostParticipantId??''))return deny();
+                 ownedRooms.add(rr.roomId);
+                 if(!stats.duplicateRoomCreate)roomReceipts.set(createTitle,{roomId:rr.roomId,roomName:rr.roomName,hostParticipantId:rr.hostParticipantId});
+               }
+               if(resp.ok()&&p==='/api/music-config'){const x=await resp.json();for(const v of (Array.isArray(x.configs)?x.configs:[x.config]))remember(v?.audioUrl);}
+               if(resp.ok()&&p==='/api/stage-runtime'){const x=await resp.json();remember(x?.url);}
+               if(p==='/api/account/character'&&m==='POST'&&resp.ok()) await captureCreatorReceipt(resp);
+               fulfillStart=performance.now();
+               await route.fulfill({response:resp,headers:out});stats.app++;
+               timing('fulfill',resp.status(),{fulfillMs:Math.round(performance.now()-fulfillStart)});
+             }catch{timing(fulfillStart!==null?'fulfill_failed':fetchStart!==null?'fetch_failed':'before_fetch_failed');stats.failed++;await route.abort('failed').catch(()=>{});}finally{if(resp)await resp.dispose().catch(()=>{});}
+           });
+           return Object.assign(()=>({...stats}),{getCreatorReceipt:()=>creatorPosts===1&&!stats.duplicateCreatorPost?creatorReceipt:null,getRoomReceipt:title=>!stats.duplicateRoomCreate?roomReceipts.get(title)??null:null});
+          }
+          module.exports={installTransport,requestSequence};
+          '@ | Set-Content -Encoding utf8 'transport.cjs'
+          @'
+          const {chromium}=require('playwright-core');
+          const path=require('node:path');
+          (async()=>{let b;
+          try {
+          const exe=path.join(process.env.ProgramFiles,'Google','Chrome','Application','chrome.exe');
+          b=await chromium.launch({env:Object.fromEntries(Object.entries(process.env).filter(([k,v])=>typeof v==='string'&&!/^(DU_QA_|ACTIONS_ID_TOKEN_REQUEST_)/i.test(k))),executablePath:exe,headless:true,chromiumSandbox:true,ignoreDefaultArgs:['--enable-unsafe-swiftshader'],args:['--enable-automation','--use-gl=angle','--use-angle=d3d11-warp'],timeout:12000});
+          const ctl=await b.newBrowserCDPSession();
+          const av=(await ctl.send('Browser.getBrowserCommandLine')).arguments;
+          if(av.some(x=>/^--(?:no-sandbox|disable-(?:gpu|setuid|namespace|seccomp-filter)-sandbox|enable-unsafe-swiftshader|single-process|in-process-gpu)(?:=|$)/.test(x))) throw Error('unsafe_args');
+          const p=await b.newPage({offline:true});await p.setContent('<canvas width=2 height=2></canvas>');const result=await p.evaluate(async()=>{const gl=document.querySelector('canvas').getContext('webgl2');if(!gl)throw Error('WebGL2 null');const pr=gl.createProgram();for(const [type,code] of [[gl.VERTEX_SHADER,'#version 300 es\nvoid main(){vec2 p[3]=vec2[3](vec2(-1.,-1.),vec2(3.,-1.),vec2(-1.,3.));gl_Position=vec4(p[gl_VertexID],0.,1.);}'],[gl.FRAGMENT_SHADER,'#version 300 es\nprecision highp float;out vec4 pixel;void main(){pixel=vec4(1.,0.,0.,1.);}']]){const s=gl.createShader(type);gl.shaderSource(s,code);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));gl.attachShader(pr,s);}gl.linkProgram(pr);if(!gl.getProgramParameter(pr,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(pr));gl.clearColor(0,1,0,1);gl.clear(gl.COLOR_BUFFER_BIT);gl.useProgram(pr);gl.bindVertexArray(gl.createVertexArray());gl.drawArrays(gl.TRIANGLES,0,3);const pixel=new Uint8Array(4);gl.readPixels(0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,pixel);const ext=gl.getExtension('WEBGL_debug_renderer_info');const wav=new ArrayBuffer(52),v=new DataView(wav);for(const [o,s] of [[0,'RIFF'],[8,'WAVE'],[12,'fmt '],[36,'data']])for(let i=0;i<4;i++)v.setUint8(o+i,s.charCodeAt(i));v.setUint32(4,44,true);v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,8000,true);v.setUint32(28,16000,true);v.setUint16(32,2,true);v.setUint16(34,16,true);v.setUint32(40,8,true);[0,8192,-8192,16384].forEach((x,i)=>v.setInt16(44+2*i,x,true));const ctx=new OfflineAudioContext(1,4,8000);const audio=await ctx.decodeAudioData(wav);return {renderer:ext?gl.getParameter(ext.UNMASKED_RENDERER_WEBGL):null,pixel:[...pixel],error:gl.getError(),lost:gl.isContextLost(),audio:{samples:audio.length,rate:audio.sampleRate,values:[...audio.getChannelData(0)]}};});
+          const g=(await ctl.send('SystemInfo.getInfo')).gpu;
+          const d=await b.newPage({offline:true});
+          await d.goto('chrome://sandbox',{waitUntil:'domcontentloaded',timeout:8000});
+          await d.waitForFunction(()=>document.getElementById('raw-info')?.textContent?.includes('\npolicies: '),{},{timeout:6500});
+          const rows=await d.evaluate(()=>{const raw=document.getElementById('raw-info')?.textContent??'';const key='\npolicies: ';const i=raw.indexOf(key);if(i<0)return [];const policies=JSON.parse(raw.slice(i+key.length));if(!Array.isArray(policies))return [];return policies.filter(p=>p&&Number.isInteger(p.processId)&&typeof p.lockdownLevel==='string').map(p=>({id:String(p.processId),lockdown:p.lockdownLevel,job:String(p.jobLevel??'')}));});
+          const processes=(await ctl.send('SystemInfo.getProcessInfo')).processInfo;
+          const targets=processes.filter(x=>/^(gpu|renderer)$/i.test(x.type));
+          const evidence=targets.map(x=>({type:x.type,...rows.find(y=>y.id===String(x.id))}));
+          const gpuEx=evidence.filter(x=>/^gpu$/i.test(x.type));
+          const rendererEx=evidence.filter(x=>/^renderer$/i.test(x.type));
+          const gpuOk=gpuEx.length===1&&gpuEx.every(e=>/^(lockdown|limited|restricted)$/i.test(e.lockdown||'')&&e.job&&!/none|unprotected|unsandboxed/i.test(e.job));
+          const rendererOk=rendererEx.length>0&&rendererEx.every(e=>/^lockdown$/i.test(e.lockdown||''));
+          const warp=/ANGLE/i.test(result.renderer||'')&&/D3D11|Direct3D11/i.test(result.renderer||'')&&/WARP|Basic Render Driver/i.test(result.renderer||'')&&!/SwiftShader/i.test(result.renderer||'');
+          const pcm=result.audio?.samples===4&&result.audio?.rate===8000&&result.audio.values?.every((x,i)=>Number.isFinite(x)&&Math.abs(x-[0,0.25,-0.25,0.5][i])<=1/32768);
+          const pass=warp&&g?.auxAttributes?.sandboxed===true&&g?.auxAttributes?.inProcessGpu===false&&gpuOk&&rendererOk&&String(result.pixel)==='255,0,0,255'&&!result.error&&!result.lost&&pcm;
+          console.log(JSON.stringify({chrome:b.version(),warp,cpuAdapter:g?.devices?.some(x=>x.vendorId===0x1414&&x.deviceId===0x008c),gpuSandbox:g?.auxAttributes?.sandboxed===true,outOfProcess:g?.auxAttributes?.inProcessGpu===false,gpuPolicy:gpuOk,rendererPolicy:rendererOk,policyRecords:rows.length,rendererCount:rendererEx.length,pixel:result.pixel,glError:result.error,contextLost:result.lost,wavDecode:pcm,pass}));
+          if(!pass){process.exitCode=5;return;}
+          const url=new URL('https://audition-mobile-kk8los74h-toan-freelances-projects.vercel.app/auth');
+          const neg=await fetch(url,{redirect:'manual',signal:AbortSignal.timeout(15000)});
+          const loc=new URL(neg.headers.get('location')||url.href,url);
+          const denied=(neg.status===302&&loc.origin==='https://vercel.com'&&loc.pathname.includes('/sso'))||neg.status===401;
+          console.log(JSON.stringify({anonymousStatus:neg.status,protectionDetected:denied}));
+          if(!denied){process.exitCode=7;return;}
+          const iu=new URL(process.env.ACTIONS_ID_TOKEN_REQUEST_URL);
+          if(iu.protocol!=='https:'||!iu.hostname.endsWith('.actions.githubusercontent.com')||iu.username||iu.password){process.exitCode=8;return;}
+          iu.searchParams.set('audience','https://github.com/ToanFreelance');
+          const tr=await fetch(iu,{headers:{Authorization:'Bearer '+process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN},redirect:'manual',signal:AbortSignal.timeout(15000)});
+          if(!tr.ok){console.log('mintStatus='+tr.status);process.exitCode=8;return;}
+          const tok=(await tr.json()).value;
+          const claims=JSON.parse(Buffer.from(tok.split('.')[1],'base64url').toString('utf8'));
+          const expected={iss:'https://token.actions.githubusercontent.com',aud:'https://github.com/ToanFreelance',sub:'repo:ToanFreelance@80197261/audition-mobile-mvp@1346275720:environment:pc1-fullqa-20261223',environment:'pc1-fullqa-20261223',repository_id:'1346275720',ref:'refs/heads/pc1-preview/dm37-qa-b920bc8',workflow_ref:'ToanFreelance/audition-mobile-mvp/.github/workflows/danceup-pc1-preview-oidc-smoke.yml@refs/heads/pc1-preview/dm37-qa-b920bc8',workflow_sha:process.env.GITHUB_SHA,event_name:'push'};
+          const scope=Object.fromEntries(Object.entries(expected).map(([k,v])=>[k,claims[k]===v]));
+          scope.valid_now=(claims.nbf??0)<=Date.now()/1000&&Date.now()/1000<claims.exp;
+          console.log(JSON.stringify({claimChecks:scope}));
+          if(!Object.values(scope).every(Boolean)){process.exitCode=9;return;}
+          const ctx=await b.newContext({serviceWorkers:'block',acceptDownloads:false});
+          await ctx.routeWebSocket('**/*',ws=>ws.close());
+          let anonymousBound=false;
+          await ctx.route('**/*',async route=>{
+              const request=route.request(), to=new URL(request.url());
+              if(to.origin!==url.origin||request.method()!=='GET'||!!to.search||!(to.pathname==='/auth'||to.pathname==='/favicon.ico'||to.pathname==='/api/auth'||to.pathname.startsWith('/_next/static/'))) {await route.abort();return;}
+              const incoming=await request.allHeaders();
+              if(incoming.cookie||incoming.authorization||(await ctx.cookies(url.origin)).length){await route.abort();return;}
+              const response=await fetch(to,{headers:{Accept:incoming.accept||'*/*','x-vercel-trusted-oidc-idp-token':tok},redirect:'manual',signal:AbortSignal.timeout(15000)});
+              if(response.status>=300&&response.status<400){await route.abort();return;}
+              const headers=Object.fromEntries([...response.headers].filter(([k])=>!['set-cookie','content-encoding','content-length','transfer-encoding','connection'].includes(k)));
+              const body=Buffer.from(await response.arrayBuffer());
+              if(to.pathname==='/api/auth'){
+                  let data=null;try{data=JSON.parse(body.toString('utf8'));}catch{}
+                  anonymousBound=response.status===200&&data?.authenticated===false&&data?.user===null;
+              }
+              await route.fulfill({status:response.status,headers,body});
+          });
+          const pg=await ctx.newPage();
+          const [rr]=await Promise.all([pg.goto(url.href,{waitUntil:'domcontentloaded',timeout:22000}),pg.waitForResponse(res=>res.url()===url.origin+'/api/auth'&&res.request().method()==='GET',{timeout:22000})]);
+          await pg.getByTestId('auth-email').waitFor({state:'visible',timeout:10000});
+          const form=await pg.getByTestId('auth-password').isVisible()&&await pg.getByTestId('auth-submit').isVisible();
+          const exact=pg.url()===url.href;
+          function summarize(before, after, rows) {
+            const key=p=>`${p.type.toLowerCase()}:${p.id}`;
+            const delta=(a,b)=>{const s=new Set(b.map(key));return a.filter(p=>!s.has(key(p))).length;};
+            const gpu=before.filter(p=>p.type.toLowerCase()==='gpu');
+            const renderers=before.filter(p=>p.type.toLowerCase()==='renderer');
+            const stats={gpuExpected:gpu.length,rendererExpected:renderers.length,gpuMatched:0,rendererMatched:0,missing:0,duplicates:0,malformed:0,policyMismatch:0,churn:delta(before,after)+delta(after,before)};
+            const identitiesOk=[before,after].every(ps=>ps.every(p=>Number.isSafeInteger(p.id)&&p.id>0)&&new Set(ps.map(p=>p.id)).size===ps.length);
+            for(const p of before){
+               const matches=rows.filter(r=>r?.processId===p.id);
+               if(!matches.length){stats.missing++;continue;}
+               if(matches.length!==1){stats.duplicates++;continue;}
+               const {lockdownLevel:lock,jobLevel:job}=matches[0], g=p.type.toLowerCase()==='gpu';
+               if(typeof lock!=='string'||(g&&typeof job!=='string')){stats.malformed++;continue;}
+               if(g ? !/^(lockdown|limited|restricted)$/i.test(lock)||!job||/none|unprotected|unsandboxed/i.test(job) : !/^lockdown$/i.test(lock)) stats.policyMismatch++;
+               else stats[g?'gpuMatched':'rendererMatched']++;
+            }
+            const stable=identitiesOk&&gpu.length===1&&renderers.length>0&&stats.churn===0;
+            const conclusive=stable&&!stats.missing&&!stats.duplicates&&!stats.malformed;
+            return {...stats,stable, verdict:!conclusive?'HOLD':stats.policyMismatch?'POLICY_MISMATCH':'PASS'};
+          }
+          const targetPids=async()=>(await ctl.send('SystemInfo.getProcessInfo')).processInfo.filter(p=>/^(gpu|renderer)$/i.test(p.type));
+          const activeGpu=async()=>{const a=(await ctl.send('SystemInfo.getInfo')).gpu?.auxAttributes;return a?.sandboxed===true&&a?.inProcessGpu===false;};
+          const sample=async()=>{
+            const b=await targetPids();
+            // Chrome 159's own sandbox UI uses this read-only broker diagnostic.
+            // No document reload: avoid replacing the diagnostic renderer while sampling.
+            const rows=await d.evaluate(async()=>{
+              if(location.href!=='chrome://sandbox/')throw Error('unexpected_diagnostic_origin');
+              const {sendWithPromise}=await import('chrome://resources/js/cr.js');
+              const x=await Promise.race([sendWithPromise('requestSandboxDiagnostics'),
+                new Promise((_,fail)=>setTimeout(()=>fail(Error('diagnostic_timeout')),6000))]);
+              if(!Array.isArray(x?.policies))throw Error('bad_diagnostic_shape');
+              return x.policies.map(({processId,lockdownLevel,jobLevel})=>({processId,lockdownLevel,jobLevel}));
+            });
+            const a=await targetPids();
+            const st=summarize(b,a,rows);
+            return {st,signature:b.map(p=>p.type.toLowerCase()+':'+p.id).sort().join('|'),gpuSandbox:await activeGpu()};
+          };
+          await new Promise(ok=>setTimeout(ok,900));
+          const first=await sample();
+          await new Promise(ok=>setTimeout(ok,1000));
+          const second=await sample();
+          const sameTargets=first.signature===second.signature;
+          const brokerAfter=sameTargets&&first.gpuSandbox&&second.gpuSandbox&&first.st.verdict==='PASS'&&second.st.verdict==='PASS';
+          const ok=rr?.status()===200&&exact&&form&&anonymousBound&&brokerAfter;
+          console.log(JSON.stringify({protectedStatus:rr?.status(),exactOriginAndPath:exact,actualAuthForm:form,anonymousAuthEndpoint:anonymousBound,sameTargets,samples:[{...first.st,gpuSandbox:first.gpuSandbox},{...second.st,gpuSandbox:second.gpuSandbox}],pass:ok}));
+          await ctx.close();
+          if(!ok){process.exitCode=10;return;}
+          const {installTransport}=require('./transport.cjs');
+          const runGameplay=require('./gameplay.cjs');
+          const runTag='7fa4c21e', roomTag='ce435a79';
+          const ownedRooms=new Set(['mvp-1bd58d02-2bf']);
+          const make=()=>b.newContext({serviceWorkers:'block',acceptDownloads:false});
+          const hc=await make(),gc=await make();
+          try{
+            let value=tok,expiry=claims.exp,inflight=null;
+            async function mint(){
+              if(expiry>Date.now()/1000+25)return value;
+              if(!inflight)inflight=(async()=>{
+                const r=await fetch(iu,{headers:{Authorization:'Bearer '+process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN},redirect:'manual',signal:AbortSignal.timeout(15000)});
+                if(!r.ok)throw Error('MINT_FAILED');
+                const t=(await r.json()).value;
+                const c=JSON.parse(Buffer.from(t.split('.')[1],'base64url').toString('utf8'));
+                if(!Object.entries(expected).every(([k,v])=>c[k]===v)||(c.nbf??0)>Date.now()/1000||c.exp<=Date.now()/1000+25)throw Error('MINT_SCOPE');
+                expiry=c.exp;value=t;return value;
+              })().finally(()=>{inflight=null;});
+              return inflight;
+            }
+            const conf={ownedRooms,roomPrefix:'QA '+roomTag+' round '};
+            const ht=await installTransport(hc,url.origin,mint,{...conf,canCreate:false,diagRole:'host'});
+            const gt=await installTransport(gc,url.origin,mint,{...conf,diagRole:'guest'});
+            await Promise.all([hc,gc].map(async c=>{
+              const p=await c.newPage();
+              const r=await p.goto(url.href,{waitUntil:'domcontentloaded',timeout:25000});
+              if(r?.status()!==200||p.url()!==url.href)throw Error('SIGNED_CONTEXT_MOUNT');
+              await p.getByTestId('auth-email').waitFor({state:'visible',timeout:10000});
+              const anon=await p.evaluate(async()=>{const r=await fetch('/api/auth',{credentials:'same-origin',cache:'no-store',redirect:'error'});if(!r.ok)return false;const x=await r.json();return x?.authenticated===false&&x.user===null;});
+              if(!anon)throw Error('CONTEXT_NOT_ANONYMOUS');
+            }));
+            const m1=await sample(),m2=await sample();
+            if(!m1.gpuSandbox||!m2.gpuSandbox||m1.st.verdict!=='PASS'||m2.st.verdict!=='PASS'||m1.signature!==m2.signature||ht().cookiePairs<1||gt().cookiePairs<1)throw Error('SIGNED_CONTEXT_GATE');
+            const actorIds=['15516b53-2cd0-4853-8ecf-deeced22cd7f','09d60f92-62e8-46ab-ae77-e891f03394d5'];
+            const actors=['host','guest'].map((role,i)=>({id:actorIds[i],email:'du-qa-'+role+'-'+runTag+'@example.com',password:process.env[i===0?'DU_QA_HOST_PASSWORD':'DU_QA_GUEST_PASSWORD']}));
+            delete process.env.DU_QA_HOST_PASSWORD;delete process.env.DU_QA_GUEST_PASSWORD;
+            const report=await runGameplay({hostContext:hc,guestContext:gc,actors,runTag,roomTag,report:x=>console.log(JSON.stringify(x)),creatorReceipts:{host:ht.getCreatorReceipt,guest:gt.getCreatorReceipt},hostRoomReceipt:ht.getRoomReceipt});
+            for(const a of actors)a.password='';
+            const hosts=ht(),guests=gt();
+            console.log(JSON.stringify({signed:report,transport:{host:hosts,guest:guests}}));
+            if(!report.ok||!report.logoutHost||!report.logoutGuest||hosts.ws<1||guests.ws<1||hosts.fatalCookiePolicy||guests.fatalCookiePolicy||hosts.duplicateCreatorPost||guests.duplicateCreatorPost||hosts.duplicateRoomCreate||guests.duplicateRoomCreate)process.exitCode=11;
+          }finally{await Promise.allSettled([hc.close(),gc.close()]);}
+          }catch(e){console.log('probe_status='+(e.message.includes('WebGL2 null')?'WEBGL2_NULL':e.message.includes('unsafe_args')?'UNSAFE_ARGS':'LAUNCH_OR_ATTESTATION_FAILED'));process.exitCode=6;}finally{if(b)await b.close();}})();
+          '@ | Set-Content -Encoding utf8 'probe.cjs'
+          $env:DU_QA_HOST_PASSWORD = $hostPw
+          $env:DU_QA_GUEST_PASSWORD = $guestPw
+          $hostPw = $null
+          $guestPw = $null
+          node probe.cjs
           exit $LASTEXITCODE
