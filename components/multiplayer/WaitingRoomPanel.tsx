@@ -1621,6 +1621,50 @@ export default function WaitingRoomPanel({
       setClockSyncFailure(null);
       setClockSyncState({ sessionKey, estimate });
 
+      if (QA_PINNED_RELEASE_WARMUP) {
+        const sameFrozenQaRoom = (snapshot: RoomState) => {
+          const binding = snapshot.matchStart;
+          return snapshot.roomId === syncOptions.roomId
+            && (snapshot.status === "preloading" || snapshot.status === "countdown" || snapshot.status === "playing")
+            && !!binding && binding.matchId === matchStartSession.matchId
+            && binding.roomRevision === matchStartSession.roomRevision
+            && binding.startRevision === matchStartSession.startRevision
+            && snapshot.participants.some(item => item.participantId === syncOptions.participantId
+              && item.kind === "human" && item.role === syncOptions.role);
+        };
+        if (cancelled || !sameFrozenQaRoom(roomRef.current)) {
+          recordC3StartCheckpoint("qa-shared-clock-canonical-mismatch");
+          return;
+        }
+        recordC3StartCheckpoint("qa-shared-clock-canonical-refresh-begin");
+        let refreshed: RoomState | null = null;
+        try {
+          refreshed = await fetchRoomSnapshot(syncOptions.roomId);
+        } catch {
+          // This extra read is advisory. The original revision CAS remains
+          // authoritative if the current frozen match is still valid.
+          recordC3StartCheckpoint("qa-shared-clock-canonical-refresh-failed");
+        }
+        if (cancelled) return;
+        if (!sameFrozenQaRoom(roomRef.current) || (refreshed !== null && !sameFrozenQaRoom(refreshed))) {
+          recordC3StartCheckpoint("qa-shared-clock-canonical-mismatch");
+          return;
+        }
+        if (refreshed !== null) {
+          // A newer canonical notification/CAS may have arrived while this GET
+          // was in flight. Never regress the already-adopted revision.
+          if (refreshed.revision >= roomRef.current.revision) {
+            adoptServerSnapshot(refreshed);
+          } else {
+            recordC3StartCheckpoint("qa-shared-clock-canonical-stale");
+          }
+          recordC3StartCheckpoint("qa-shared-clock-canonical-refresh-end");
+        }
+        recordC3StartCheckpoint(roomRef.current.matchStart?.startAtServerMs != null
+          ? "qa-shared-clock-canonical-epoch-present"
+          : "qa-shared-clock-canonical-epoch-absent");
+      }
+
       if (roomRef.current.status === "countdown" || roomRef.current.status === "playing") {
         setSyncDetail(`${roomRef.current.status.toUpperCase()} synced · RTT ${Math.round(estimate.minRoundTripMs)} ms.`);
         return;
