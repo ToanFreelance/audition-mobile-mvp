@@ -232,7 +232,7 @@ jobs:
     environment:
       name: pc1-fullqa-20261223
       deployment: false
-    timeout-minutes: 7
+    timeout-minutes: 9
     steps:
       - name: Fresh per-actor WARP readiness; shared exact containment prerequisite
         timeout-minutes: 2
@@ -335,7 +335,7 @@ jobs:
           const {monitorEventLoopDelay}=require('node:perf_hooks');
           const seenRequests=new WeakMap();let requestCount=0;const requestSequence=r=>{if(!seenRequests.has(r))seenRequests.set(r,++requestCount);return seenRequests.get(r);};
           const eq=(v)=>{if(!v)throw Error('SCOPE_OR_WITNESS');};
-          module.exports=async ({page:p,actor,report,checkActor,scope})=>{
+          module.exports=async ({page:p,actor,report,checkActor,scope,getDurationMs})=>{
             const {origin,backend}=scope;let room=null;
             const role=actor.role;if(!['host','guest'].includes(role))throw Error('ROLE');
             let stage='identity',closing=false,failure=null;
@@ -372,7 +372,7 @@ jobs:
             const readAuth=async()=>p.evaluate(async()=>{const r=await fetch('/api/auth',{cache:'no-store',credentials:'same-origin',redirect:'error'});if(!r.ok)return null;const j=await r.json();return {id:j.user?.id??null,authenticated:j.authenticated===true};});
             const mark=milestone=>report({milestone,role});
             const readC3=()=>Promise.race([p.evaluate(()=>{
-              const allow=new Set(['frozen-match-observed','preloading-assets-begin','preloading-assets-ready','preloading-assets-error','preloading-loaded-ack-request','preloading-loaded-ack-confirmed','shared-clock-begin','shared-clock-probe-begin','shared-clock-probe-end','shared-clock-warmup-reused','shared-clock-full-sampling-begin','shared-clock-full-sampling-end','shared-clock-ready','shared-epoch-cas-request','shared-epoch-cas-conflict','shared-epoch-cas-response','gameplay-audio-warmup-reused','gameplay-audio-ready','shared-epoch-audio-scheduled','gameplay-stage-ready','gameplay-curtain-hidden','start-intent','start-canonical-fetch','start-animation-metadata-fetch','start-canonical-read-complete','start-metadata-resolved','start-canonical-confirmed','start-preload-cas-request','start-preloading-confirmed','start-error']);
+              const allow=new Set(['frozen-match-observed','preloading-assets-begin','preloading-assets-ready','preloading-assets-error','preloading-loaded-ack-request','preloading-loaded-ack-confirmed','shared-clock-begin','shared-clock-probe-begin','shared-clock-probe-end','shared-clock-warmup-reused','shared-clock-full-sampling-begin','shared-clock-full-sampling-end','shared-clock-ready','qa-shared-clock-canonical-mismatch','qa-shared-clock-canonical-refresh-begin','qa-shared-clock-canonical-refresh-failed','qa-shared-clock-canonical-stale','qa-shared-clock-canonical-epoch-present','qa-shared-clock-canonical-epoch-absent','qa-shared-clock-canonical-refresh-end','shared-epoch-cas-request','shared-epoch-cas-conflict','shared-epoch-cas-response','gameplay-audio-warmup-reused','gameplay-audio-ready','shared-epoch-audio-scheduled','gameplay-stage-ready','gameplay-curtain-hidden','start-intent','start-canonical-fetch','start-animation-metadata-fetch','start-canonical-read-complete','start-metadata-resolved','start-canonical-confirmed','start-preload-cas-request','start-preloading-confirmed','start-error']);
               try{const list=JSON.parse(localStorage.getItem('audition.c3-start-checkpoints.v1')||'[]');if(!Array.isArray(list))return null;return list.slice(-40).filter(x=>x&&allow.has(x.step)&&typeof x.at==='string'&&Number.isFinite(Date.parse(x.at))).map(x=>({step:x.step,at:x.at}));}catch{return null;}
             }).catch(()=>null),new Promise(ok=>setTimeout(()=>ok(null),1500))]);
             let c3Baseline=null;
@@ -489,7 +489,7 @@ jobs:
               const atInput=await gameplayStatus('audio_progress_before_input');eq(inputReady(atInput)&&atInput.songTimeMs>beforeInput.songTimeMs);
               await p.keyboard.press('ArrowLeft');const beforeSpace=await gameplayStatus('before_space');eq(inputReady(beforeSpace)&&beforeSpace.songTimeMs>=atInput.songTimeMs);
               await p.keyboard.press('Space');report({milestone:'real_input_dispatched',role,audioAdvancing:true});await captureC3('input_dispatched');await beat('gameplay_3d_active');
-              stage='natural_results';const results=p.getByTestId('gameplay-audio-ended');await results.getByText('DANCE COMPLETE · AUDIO END',{exact:true}).waitFor({state:'visible',timeout:230000});
+              stage='natural_results';const results=p.getByTestId('gameplay-audio-ended');const durationMs=getDurationMs();eq(Number.isSafeInteger(durationMs)&&durationMs>beforeSpace.songTimeMs&&durationMs<=600000);const remainingMs=durationMs-beforeSpace.songTimeMs;const deadlineMs=remainingMs+15000;report({milestone:'natural_results_duration_bound',role,durationVerified:true,remainingMs,deadlineMs});try{await results.getByText('DANCE COMPLETE · AUDIO END',{exact:true}).waitFor({state:'visible',timeout:deadlineMs});}catch(e){await gameplayStatus('natural_results_timeout');throw e;}
               const score=await results.getByRole('heading',{level:1}).textContent({timeout:5000});
               out.round={matchHash,epoch,naturalResults:true,scoreRendered:/^[0-9.,]+$/.test(score?.trim()??'')};await observe('results');
             }catch(e){
@@ -537,7 +537,7 @@ jobs:
           const hash=x=>typeof x==='string'?createHash('sha256').update(x).digest('hex'):null;
           const log=o=>console.log(JSON.stringify(o));
           const TEST=scope.backend,AUDIO_SHA=scope.audioSha;
-          const runtime=new Set(),audioRuntime=new Set();
+          const runtime=new Set(),audioRuntime=new Set();let expectedDurationMs=null;
           const cleanURL=u=>!u.username&&!u.password&&!u.hash&&!/%(?:2f|5c)|\\/i.test(u.pathname);
           const pub=k=>{if(/^sb_publishable_[A-Za-z0-9_-]+$/.test(k??''))return true;try{return /^ey[^.]+\.[^.]+\.[^.]+$/.test(k??'')&&JSON.parse(Buffer.from(k.split('.')[1],'base64url')).role==='anon';}catch{return false;}};
           function remember(v){try{if(typeof v!=='string')return;const u=new URL(v,origin);if(cleanURL(u)&&u.origin===TEST&&/^\/storage\/v1\/object\/(?:sign|public)\//.test(u.pathname))runtime.add(u.href);}catch{}}
@@ -622,7 +622,7 @@ jobs:
               if(u.origin!==origin){if(!external(u)||!['GET','HEAD'].includes(m))return deny();stats.asset++;checkpoint='external_response_continue';return cd.send('Fetch.continueResponse',{requestId:e.requestId});}
               if(e.responseStatusCode===200&&['/api/music-config','/api/stage-runtime'].includes(p)){
                 checkpoint='metadata_body';const b=await cd.send('Fetch.getResponseBody',{requestId:e.requestId});const raw=Buffer.from(b.body,b.base64Encoded?'base64':'utf8');if(raw.length>262144)return deny();checkpoint='metadata_parse';const x=JSON.parse(raw.toString('utf8'));
-                if(p==='/api/music-config'){const configs=Array.isArray(x.configs)?x.configs:[x.config];for(const v of configs)remember(v?.audioUrl);audioRuntime.clear();const norm=v=>typeof v==='string'?v.trim().toLowerCase().replace(/[^a-z0-9]+/g,'-'):'';const selected=configs.find(v=>norm(v?.id)===scope.song||norm(v?.title)===scope.song);try{const a=new URL(selected.audioUrl,origin);if(cleanURL(a)&&a.origin===TEST&&a.pathname.startsWith('/storage/v1/object/public/audio/')&&!a.search&&hash(a.href)===AUDIO_SHA&&runtime.has(a.href))audioRuntime.add(a.href);}catch{}}
+                if(p==='/api/music-config'){const configs=Array.isArray(x.configs)?x.configs:[x.config];for(const v of configs)remember(v?.audioUrl);audioRuntime.clear();expectedDurationMs=null;const norm=v=>typeof v==='string'?v.trim().toLowerCase().replace(/[^a-z0-9]+/g,'-'):'';const selected=configs.find(v=>norm(v?.id)===scope.song||norm(v?.title)===scope.song);try{const a=new URL(selected.audioUrl,origin);if(cleanURL(a)&&a.origin===TEST&&a.pathname.startsWith('/storage/v1/object/public/audio/')&&!a.search&&hash(a.href)===AUDIO_SHA&&runtime.has(a.href)&&Number.isSafeInteger(selected.durationMs)&&selected.durationMs>0&&selected.durationMs<=600000){audioRuntime.add(a.href);expectedDurationMs=selected.durationMs;}}catch{}}
                 else {let a;try{a=new URL(x.url);}catch{return deny();}if(x.stageId!==scope.stage||x.bytes!==scope.stageRuntime.bytes||x.sha256!==scope.stageRuntime.sha256||x.expiresInSeconds!==scope.stageRuntime.expiresInSeconds||x.embeddedAnimations!==scope.stageRuntime.embeddedAnimations||!cleanURL(a)||a.origin!==TEST||a.pathname!==verifiedStagePath||[...a.searchParams.keys()].join(',')!=='token'||!a.searchParams.get('token'))return deny();runtime.add(a.href);log({stageRuntimeMetadata:true,role,configuredStage:true,validated:true});}
               }
               checkpoint='response_continue';return cd.send('Fetch.continueResponse',{requestId:e.requestId});
@@ -663,7 +663,7 @@ jobs:
             const actor={role,id:actorId,email:actorEmail,password:pw};pw='';
             const runGameplay=require('./gameplay.cjs');
             stage='signed_gameplay';
-            const game=await runGameplay({page,actor,scope,report:log,checkActor:async()=>{
+            const game=await runGameplay({page,actor,scope,report:log,getDurationMs:()=>expectedDurationMs,checkActor:async()=>{
              const who=await auth();authWitness=!!(who?.authenticated&&who.id===actorId&&await cookieOk('signed')&&!handlerFatal);if(!authWitness)return false;
              let list=await page.evaluate(async(title)=>{try{const r=await fetch('/api/multiplayer/room?browse=1',{credentials:'same-origin',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(15000)});const j=await r.json();return r.ok&&j.ok&&Array.isArray(j.rooms)?j.rooms.filter(x=>x.roomName===title).map(x=>({roomId:x.roomId,modeId:x.modeId,playerCount:x.playerCount})):null;}catch{return null;}},targetRoomTitle);
              if(!Array.isArray(list)||list.length!==1||list[0].modeId!==scope.mode||list[0].playerCount!==2||typeof list[0].roomId!=='string'||!/^mvp-[a-z0-9-]{3,80}$/.test(list[0].roomId)||list[0].roomId===scope.room)return false;
