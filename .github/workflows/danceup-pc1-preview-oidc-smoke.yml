@@ -73,7 +73,31 @@ jobs:
               await Promise.all([p.waitForURL(origin+'/rooms',{timeout:25000}),p.getByTestId('auth-submit').click({timeout:15000})]);actor.password='';
               const who=await readAuth();eq(who?.authenticated&&who.id===actor.id);report({recoveryMilestone:'identity_verified'});
               stage='room_mount';await p.goto(origin+'/rooms/'+room,{waitUntil:'domcontentloaded',timeout:25000});
-              await p.getByTestId('preparing-exit-controls').waitFor({state:'visible',timeout:25000});
+              await p.getByTestId('lobby-root').waitFor({state:'visible',timeout:25000});
+              const ui=async()=>p.evaluate(()=>{
+                const sync=document.querySelector('[data-testid="room-sync-indicator"]')?.getAttribute('data-sync-state');
+                const retry=document.querySelector('[data-testid="retry-room-sync"]');
+                return {sync:['synced','syncing','reconnecting','offline'].includes(sync)?sync:'other',recovery:!!retry,retryEnabled:!!retry&&!retry.disabled,exit:!!document.querySelector('[data-testid="preparing-exit-controls"]')};
+              });
+              stage='canonical_sync';let retried=false,previous='';
+              // Match the existing full-QA canonical synchronization observation (85s).
+              // The app timeout and all transport guards stay unchanged.
+              const syncDeadline=Date.now()+85000;
+              while(Date.now()<syncDeadline){
+                const v=await ui();const k=JSON.stringify(v);
+                if(k!==previous){previous=k;report({recoveryUi:true,...v});}
+                if(v.exit)break;
+                if(!retried&&v.recovery&&v.retryEnabled){
+                  const syncRetry=p.getByTestId('retry-room-sync');
+                  if(await syncRetry.isVisible()&&await syncRetry.isEnabled()){
+                    eq((await syncRetry.textContent()).trim()==='ĐỒNG BỘ LẠI PHÒNG');
+                    retried=true;report({recoveryMilestone:'canonical_sync_retry_once'});await syncRetry.click({timeout:10000});
+                  }
+                }
+                await new Promise(ok=>setTimeout(ok,500));
+              }
+              const observed=await ui();report({recoveryUi:true,...observed,retried});eq(observed.exit);
+              await p.getByTestId('preparing-exit-controls').waitFor({state:'visible',timeout:12000});
               const pre=await readRoom();report({recoveryMilestone:'before_cancel',...summary(pre)});eq(sameFrozen(pre));
               const button=p.getByTestId('cancel-preload');await button.waitFor({state:'visible',timeout:12000});
               eq((await button.textContent()).trim()==='HỦY BẮT ĐẦU');eq(await button.isEnabled());
