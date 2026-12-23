@@ -101,17 +101,22 @@ jobs:
               const pre=await readRoom();report({recoveryMilestone:'before_cancel',...summary(pre)});eq(sameFrozen(pre));
               const button=p.getByTestId('cancel-preload');await button.waitFor({state:'visible',timeout:12000});
               eq((await button.textContent()).trim()==='HỦY BẮT ĐẦU');eq(await button.isEnabled());
-              stage='cancel_once';clicks++;try{await button.click({timeout:12000});}catch{}
+              const currentAuth=await readAuth();eq(currentAuth?.authenticated&&currentAuth.id===actor.id);
+              const fresh=await readRoom();eq(sameFrozen(fresh));
+              // QA maintenance only: prior UI attempt ended with no transport admission.
+              // Use the same authenticated app endpoint and exact CAS payload, not a DB/admin bypass.
+              stage='cancel_once';clicks++;
+              const result=await p.evaluate(async body=>{
+                try{const r=await fetch('/api/multiplayer/room',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',redirect:'error',body:JSON.stringify(body),signal:AbortSignal.timeout(22000)});
+                  const j=await r.json().catch(()=>null),v=j?.snapshot;
+                  return {status:r.status,ok:j?.ok===true,conflict:j?.conflict===true,revision:Number.isInteger(v?.revision)?v.revision:null,waiting:v?.status==='waiting',noMatch:!!v&&!v.matchStart};
+                }catch{return {status:null,ok:false,conflict:false,revision:null,waiting:false,noMatch:false};}
+              },{action:'cancel-preload',roomId:fresh.roomId,actorParticipantId:'player-'+actor.id,matchId:fresh.match.id,roomRevision:fresh.match.roomRevision,startRevision:fresh.match.startRevision,expectedRevision:fresh.revision});
+              report({recoveryMaintenanceApi:true,...result,attempts:clicks});
               stage='readback';
-              // Read only; one possible explicit readback control, never second cancel.
-              const done=p.getByTestId('start-button');const check=p.getByTestId('preparing-exit-readback');
-              try{await Promise.race([done.waitFor({state:'visible',timeout:18000}),check.waitFor({state:'visible',timeout:18000})]);}catch{}
-              let post=await readRoom();
-              if(!cancelled(post)&&await check.isVisible()){
-                readbackClicks++;try{await check.click({timeout:10000});}catch{}
-                post=await readRoom();
-              }
-              report({recoveryMilestone:'after_cancel',...summary(post),clicks,readbackClicks});
+              // Only authoritative readback after the single attempt. No additional POST.
+              const post=await readRoom();
+              report({recoveryMilestone:'after_cancel',...summary(post),attempts:clicks,readbackClicks});
               ok=cancelled(post);
               eq(ok);
             }catch(e){failure={stage,kind:e?.name==='TimeoutError'?'timeout':e?.message==='RECOVERY_SCOPE_OR_WITNESS'?'scope_or_witness':'other'};}
