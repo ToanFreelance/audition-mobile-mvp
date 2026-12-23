@@ -1,4 +1,4 @@
-name: DanceUp Direct Browser real Host Guest gameplay
+name: DanceUp Direct Browser scoped TEST room recovery
 on:
   push:
     branches: [pc1-preview/dm37-qa-b920bc8]
@@ -11,23 +11,13 @@ concurrency:
 jobs:
   direct-canary:
     if: github.repository_id == '1346275720' && github.ref == 'refs/heads/pc1-preview/dm37-qa-b920bc8' && github.event_name == 'push' && github.run_attempt == 1
-    strategy:
-      fail-fast: false
-      max-parallel: 2
-      matrix:
-        include:
-          - actor: host
-            password: DU_QA_HOST_PASSWORD
-          - actor: guest
-            password: DU_QA_GUEST_PASSWORD
     runs-on: windows-2025
     environment:
       name: pc1-fullqa-20261223
       deployment: false
-    timeout-minutes: 7
+    timeout-minutes: 8
     steps:
-      - name: Fresh per-actor WARP readiness; shared exact containment prerequisite
-        timeout-minutes: 2
+      - name: Credential-free WARP and native browser containment
         shell: pwsh
         run: |
           $root = Join-Path $env:RUNNER_TEMP 'du-direct-canary'
@@ -61,276 +51,60 @@ jobs:
           const rendererOk=rendererEx.length>0&&rendererEx.every(e=>/^lockdown$/i.test(e.lockdown||''));
           const warp=/ANGLE/i.test(result.renderer||'')&&/D3D11|Direct3D11/i.test(result.renderer||'')&&/WARP|Basic Render Driver/i.test(result.renderer||'')&&!/SwiftShader/i.test(result.renderer||'');
           const pcm=result.audio?.samples===4&&result.audio?.rate===8000&&result.audio.values?.every((x,i)=>Number.isFinite(x)&&Math.abs(x-[0,0.25,-0.25,0.5][i])<=1/32768);
-          const pass=b.version()==='159.0.8154.59'&&warp&&g?.auxAttributes?.sandboxed===true&&g?.auxAttributes?.inProcessGpu===false&&gpuOk&&rendererOk&&String(result.pixel)==='255,0,0,255'&&!result.error&&!result.lost&&pcm;
+          const pass=warp&&g?.auxAttributes?.sandboxed===true&&g?.auxAttributes?.inProcessGpu===false&&gpuOk&&rendererOk&&String(result.pixel)==='255,0,0,255'&&!result.error&&!result.lost&&pcm;
           console.log(JSON.stringify({chrome:b.version(),warp,cpuAdapter:g?.devices?.some(x=>x.vendorId===0x1414&&x.deviceId===0x008c),gpuSandbox:g?.auxAttributes?.sandboxed===true,outOfProcess:g?.auxAttributes?.inProcessGpu===false,gpuPolicy:gpuOk,rendererPolicy:rendererOk,policyRecords:rows.length,rendererCount:rendererEx.length,pixel:result.pixel,glError:result.error,contextLost:result.lost,wavDecode:pcm,pass}));
           if(!pass){process.exitCode=5;return;}
           }catch(e){console.log(JSON.stringify({pass:false,stage:'warp',errorClass:e?.name??'Error'}));process.exitCode=5;}finally{if(b)await b.close();}})();
           '@ | Set-Content -Encoding utf8 'warp.cjs'
           node warp.cjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          @'
-          'use strict';
-          const {chromium}=require('playwright-core'),http=require('node:http');
-          const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-          (async()=>{let s,b;const stats={postHits:0,clockHits:0,paused:0,failed:0,alreadyCanceled:0,invalidNonterminal:0,unknown:0,terminal:0,clockAdmitted:0,clockCanceled:0,clockContinued:0};
-          try{
-           s=http.createServer((q,r)=>{if(q.method==='POST'&&q.url==='/api/multiplayer/clock'){let body='';q.on('data',x=>body+=x);q.on('end',()=>{if(body){stats.postHits++;r.writeHead(400).end();return;}stats.clockHits++;const now=Date.now();r.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({protocolVersion:1,serverReceiveMs:now,serverSendMs:Date.now()}));});return;}if(q.method==='POST'){stats.postHits++;r.end('forbidden');return;}r.end('<!doctype html><title>abort fixture</title>');});
-           await new Promise((ok,fail)=>s.once('error',fail).listen(0,'127.0.0.1',ok));const base='http://127.0.0.1:'+s.address().port;
-           b=await chromium.launch({executablePath:process.argv[2],headless:true,chromiumSandbox:true,ignoreDefaultArgs:['--enable-unsafe-swiftshader'],args:['--enable-automation','--use-gl=angle','--use-angle=d3d11-warp'],timeout:12000});
-           const c=await b.newContext({serviceWorkers:'block'}),p=await c.newPage(),cd=await c.newCDPSession(p),terminal=new Set(),pending=new Set();
-           const track=op=>{const task=Promise.resolve(op).catch(()=>{stats.unknown++;});pending.add(task);void task.then(()=>pending.delete(task));};
-           let clockPausedResolve,abortIssuedResolve;const clockPaused=new Promise(r=>clockPausedResolve=r),abortIssued=new Promise(r=>abortIssuedResolve=r);const bounded=async(p)=>{let timer;try{return await Promise.race([p,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error("clock_sync_timeout")),1500)})]);}finally{clearTimeout(timer);}};
-           const drain=async()=>{const deadline=Date.now()+1500;while(pending.size&&Date.now()<deadline)await sleep(10);if(pending.size)throw Error("pending_cdp_commands");};
-           await p.goto(base+'/');await cd.send('Network.enable');
-           cd.on('Network.loadingFailed',e=>{if(e.canceled===true||e.errorText==='net::ERR_ABORTED'){terminal.add(e.requestId);stats.terminal++;}});
-           cd.on('Fetch.requestPaused',e=>{const u=new URL(e.request.url),h=Object.fromEntries(Object.entries(e.request.headers).map(([k,v])=>[k.toLowerCase(),v]));if(e.request.method==='POST'&&u.origin===base&&u.pathname==='/api/multiplayer/clock'&&!u.search&&!u.hash&&['XHR','Fetch'].includes(e.resourceType)&&!e.request.hasPostData&&!e.request.postData&&(!h['content-length']||h['content-length']==='0')&&h['origin']===base&&!h['content-type']){stats.clockAdmitted++;const sample=stats.clockAdmitted;track((async()=>{if(sample===2){clockPausedResolve();await bounded(abortIssued);for(let i=0;!terminal.has(e.networkId)&&i<10;i++)await sleep(10);}try{await cd.send('Fetch.continueRequest',{requestId:e.requestId});stats.clockContinued++;}catch(err){const known=/Invalid InterceptionId|Invalid interception id|Invalid requestId|Invalid request id/i.test(String(err?.message??''));for(let i=0;!terminal.has(e.networkId)&&i<10;i++)await sleep(10);if(sample===2&&known&&e.networkId&&terminal.has(e.networkId))stats.clockCanceled++;else stats.unknown++;}})());return;}if(e.request.method!=='POST'){track(cd.send('Fetch.failRequest',{requestId:e.requestId,errorReason:'BlockedByClient'}));return;}
-           stats.paused++;const op=(async()=>{if(e.request.url.endsWith('/abort'))await sleep(150);try{await cd.send('Fetch.failRequest',{requestId:e.requestId,errorReason:'BlockedByClient'});stats.failed++;}catch(err){const known=/Invalid InterceptionId|Invalid interception id|Invalid requestId|Invalid request id/i.test(String(err?.message??''));for(let i=0;!terminal.has(e.networkId)&&i<10;i++)await sleep(10);if(known&&e.networkId&&terminal.has(e.networkId))stats.alreadyCanceled++;else if(known)stats.invalidNonterminal++;else stats.unknown++;}})();track(op);});
-           await cd.send('Fetch.enable',{patterns:[{urlPattern:base+'/*',requestStage:'Request'}]});
-           const results=await p.evaluate(async()=>{const out=[];try{const r=await fetch('/api/multiplayer/clock',{method:'POST',cache:'no-store'});const j=await r.json();out.push(r.ok&&j.protocolVersion===1&&Number.isFinite(j.serverReceiveMs)&&Number.isFinite(j.serverSendMs));}catch{out.push(false);}for(const [url,body] of [['/api/multiplayer/clock','bad'],['/api/multiplayer/clock?x=1',undefined]])try{await fetch(url,{method:'POST',body});out.push(false);}catch{out.push(true);}try{await fetch('/denied/normal',{method:'POST',body:'synthetic'});out.push(false);}catch{out.push(true);}
-           const a=new AbortController();setTimeout(()=>a.abort(),40);try{await fetch('/denied/abort',{method:'POST',body:'synthetic',signal:a.signal});out.push(false);}catch{out.push(true);}return out;});
-           await p.evaluate(()=>{window.qaAbort=new AbortController();window.qaClockResult=fetch('/api/multiplayer/clock',{method:'POST',cache:'no-store',signal:window.qaAbort.signal}).then(()=>false,()=>true);});await bounded(clockPaused);await p.evaluate(()=>window.qaAbort.abort());abortIssuedResolve();results.push(await p.evaluate(()=>window.qaClockResult));await drain();const alive=await p.evaluate(()=>document.title==='abort fixture');await cd.send('Fetch.disable');await drain();await c.close();const pass=results.every(Boolean)&&alive&&stats.postHits===0&&stats.clockHits===1&&stats.clockAdmitted===2&&stats.clockContinued===1&&stats.clockCanceled===1&&stats.paused===4&&stats.failed>=3&&stats.alreadyCanceled===1&&stats.invalidNonterminal===0&&stats.unknown===0;console.log(JSON.stringify({pass,alive,results,...stats}));if(!pass)process.exitCode=1;
-          }catch(e){console.log(JSON.stringify({pass:false,errorClass:e?.name??'Error',...stats}));process.exitCode=1;}finally{if(b)await b.close();if(s){s.closeAllConnections();await new Promise(ok=>s.close(ok));}}})();
-          '@ | Set-Content -Encoding utf8 'clock-deny-canary.cjs'
-          $exe = Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'
-          node clock-deny-canary.cjs $exe
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          @'
-          'use strict';
-          const http=require('node:http'),{chromium}=require('playwright-core');
-          const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-          (async()=>{let b,main,peer;const stats={upstream:0,peer:0,sameRedirect:0,redirectDenied:0,invalid:0,unknown:0,responsePaused:0,admitted:0};try{
-           const listen=async server=>{await new Promise((ok,fail)=>server.once('error',fail).listen(0,'127.0.0.1',ok));return 'http://127.0.0.1:'+server.address().port};
-           peer=http.createServer((q,r)=>{stats.peer++;r.end('forbidden');});const peerOrigin=await listen(peer);
-           main=http.createServer((q,r)=>{if(q.url==='/landing'){stats.sameRedirect++;return r.end('forbidden')}if(q.method==='POST'&&q.url==='/room'){let raw='';q.on('data',v=>raw+=v);q.on('end',()=>{stats.upstream++;const action=JSON.parse(raw).action;if(action==='same302'||action==='same307'){r.writeHead(action==='same302'?302:307,{Location:'/landing'});return r.end()}if(action==='peer302'||action==='peer307'){r.writeHead(action==='peer302'?302:307,{Location:peerOrigin+'/peer'});return r.end()}r.writeHead(200,{'Content-Type':'application/json'});r.end('{"ok":true}')});return}r.end('<!doctype html><title>room guard fixture</title>')});const origin=await listen(main);
-           b=await chromium.launch({executablePath:process.argv[2],headless:true,chromiumSandbox:true,ignoreDefaultArgs:['--enable-unsafe-swiftshader'],args:['--enable-automation','--use-gl=angle','--use-angle=d3d11-warp'],timeout:12000});const c=await b.newContext({serviceWorkers:'block'}),p=await c.newPage(),cd=await c.newCDPSession(p),pending=new Set();await p.goto(origin);await cd.send('Network.enable');
-           const track=op=>{const t=Promise.resolve(op).catch(()=>{stats.unknown++});pending.add(t);void t.then(()=>pending.delete(t));};const drain=async()=>{const deadline=Date.now()+1500;while(pending.size&&Date.now()<deadline)await sleep(10);if(pending.size)throw Error('pending')};
-           cd.on('Fetch.requestPaused',e=>{const u=new URL(e.request.url);const deny=()=>track(cd.send('Fetch.failRequest',{requestId:e.requestId,errorReason:'BlockedByClient'}));if(e.responseStatusCode!==undefined||e.responseErrorReason){stats.responsePaused++;return deny();}if(e.redirectedRequestId){stats.redirectDenied++;return deny();}if(u.origin===peerOrigin&&u.pathname==='/peer'&&e.request.method==='GET'){track(cd.send('Fetch.continueRequest',{requestId:e.requestId}));return;}if(u.origin!==origin||u.pathname!=='/room'||e.request.method!=='POST'||u.search){stats.invalid++;return deny();}let data;try{data=JSON.parse(e.request.postData??'')}catch{return deny()}const h=Object.fromEntries(Object.entries(e.request.headers).map(([k,v])=>[k.toLowerCase(),v]));if(data.room!=='synthetic'||!['observe','same302','same307','peer302','peer307'].includes(data.action)||h.origin!==origin||!/^application\/json(?:;|$)/i.test(h['content-type']??''))return deny();stats.admitted++;track(cd.send('Fetch.continueRequest',{requestId:e.requestId}));});await cd.send('Fetch.enable',{patterns:[{urlPattern:'*',requestStage:'Request'}]});
-           const results=await p.evaluate(async()=>{const out=[];for(const action of ['observe','same302','same307','peer302','peer307']){try{const r=await fetch('/room',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({room:'synthetic',action})});out.push(action==='observe'&&r.ok&&(await r.json()).ok===true)}catch{out.push(action!=='observe')}}return out});await drain();await cd.send('Fetch.disable');await drain();await c.close();const pass=results.every(Boolean)&&stats.upstream===5&&stats.admitted===5&&stats.peer===0&&stats.sameRedirect===0&&stats.redirectDenied>=3&&stats.redirectDenied+stats.invalid>=4&&stats.responsePaused===0&&stats.unknown===0;console.log(JSON.stringify({pass,results,...stats}));if(!pass)process.exitCode=1;
-          }catch(e){console.log(JSON.stringify({pass:false,errorClass:e?.name??'Error',...stats}));process.exitCode=1}finally{if(b)await b.close();for(const s of [main,peer])if(s){s.closeAllConnections();await new Promise(ok=>s.close(ok))}}})();
-          '@ | Set-Content -Encoding utf8 'room-native-post-redirect.cjs'
-          node room-native-post-redirect.cjs $exe
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Write-Output 'Shared exact Windows containment prerequisite: run 51295496146 job 158457078580 PASS (native-room guard, peer/credential zero). Per-actor WARP attestation executed above.'
-      - name: Exact immutable Preview and native signed gameplay
+      - name: Scoped TEST room setup
         shell: pwsh
         env:
+          DU_QA_CONTEXT: ${{ secrets.DU_QA_CONTEXT }}
           DU_QA_SHARE_LINK: ${{ secrets.DU_QA_SHARE_LINK }}
-          DU_QA_PASSWORD: ${{ secrets[matrix.password] }}
-          DU_QA_ROLE: ${{ matrix.actor }}
+          DU_QA_HOST_PASSWORD: ${{ secrets.DU_QA_HOST_PASSWORD }}
+          DU_QA_GUEST_PASSWORD: ${{ secrets.DU_QA_GUEST_PASSWORD }}
         run: |
-          $root = Join-Path $env:RUNNER_TEMP 'du-direct-canary'
-          Set-Location $root
-          @'
-          'use strict';
-          const {createHash}=require('node:crypto');
-          const {monitorEventLoopDelay}=require('node:perf_hooks');
-          const seenRequests=new WeakMap();let requestCount=0;const requestSequence=r=>{if(!seenRequests.has(r))seenRequests.set(r,++requestCount);return seenRequests.get(r);};
-          const origin='https://audition-mobile-mvp-git-pc1-pre-daf2fc-toan-freelances-projects.vercel.app';
-          const room='mvp-1bd58d02-2bf';
-          const eq=(v)=>{if(!v)throw Error('SCOPE_OR_WITNESS');};
-          module.exports=async ({page:p,actor,report,checkActor})=>{
-            const role=actor.role;if(!['host','guest'].includes(role))throw Error('ROLE');
-            let stage='identity',closing=false,failure=null;
-            const out={role,logout:false,round:null,ok:false};
-            const loop=monitorEventLoopDelay({resolution:20});loop.enable();
-            const errors=new Set(['ERR_ABORTED','ERR_FAILED','ERR_TIMED_OUT','ERR_BLOCKED_BY_CLIENT','ERR_NAME_NOT_RESOLVED','ERR_CONNECTION_RESET','ERR_CONNECTION_CLOSED','ERR_CONNECTION_TIMED_OUT','ERR_CERT_AUTHORITY_INVALID','ERR_SSL_PROTOCOL_ERROR','ERR_HTTP2_PROTOCOL_ERROR']);
-          
-            await p.addInitScript(()=>{
-              const sample={ticks:0,maxGapMs:0,ge250ms:0};let last=performance.now();
-              Object.defineProperty(window,'__duQaHeartbeat',{value:sample});
-              setInterval(()=>{const now=performance.now(),gap=now-last;last=now;sample.ticks++;sample.maxGapMs=Math.max(sample.maxGapMs,Math.round(gap));if(gap>=250)sample.ge250ms++;},100);
-            });
-            const beat=async phase=>{
-              let v=null;try{v=await Promise.race([p.evaluate(()=>{const h=window.__duQaHeartbeat;return h?{ticks:h.ticks,maxGapMs:h.maxGapMs,ge250ms:h.ge250ms}:null;}),new Promise(ok=>setTimeout(()=>ok(null),1500))]);}catch{}
-              report({pageHeartbeat:true,role,phase,sample:v,p95Ms:Math.round(loop.percentile(95)/1e6),maxMs:Math.round(loop.max/1e6)});loop.reset();
-            };
-            const t=new WeakMap();let budget=50,socketCount=0;
-            p.on('request',r=>{const u=new URL(r.url());if(r.method()!=='GET'||u.origin!==origin)return;const kind=u.pathname==='/api/multiplayer/realtime-config'?'config':u.pathname==='/api/multiplayer/room'&&u.searchParams.get('roomId')===room?'snapshot':null;if(kind)t.set(r,{kind,seq:requestSequence(r),start:performance.now()});});
-            const note=(event,r,status)=>{const w=t.get(r);if(!w||budget--<=0)return;const raw=event==='failed'?r.failure()?.errorText?.match(/net::(ERR_[A-Z0-9_]+)/)?.[1]:null;report({qaTiming:true,role,kind:w.kind,seq:w.seq,edge:'browser',event,status,teardown:closing,error:event==='failed'?(errors.has(raw)?raw:'OTHER'):null,ms:Math.round(performance.now()-w.start)});};
-            p.on('response',s=>note('headers',s.request(),s.status()));
-            p.on('requestfinished',r=>note('finished',r,null));
-            p.on('requestfailed',r=>note('failed',r,null));
-            p.on('websocket',ws=>{
-              let x;try{x=new URL(ws.url());}catch{return;}
-              if(x.origin!=='wss://uaosdkrfxidiwqljmelg.supabase.co'||x.pathname!=='/realtime/v1/websocket')return;
-              const index=++socketCount;let joinRef=null,joinTopic=null,budget=8;
-              const event=(direction,payload)=>{try{if(typeof payload!=='string'||payload.length>65536||budget<=0)return;const v=JSON.parse(payload);if(!v||typeof v!=='object'||Array.isArray(v)||typeof v.event!=='string')return;
-                if(direction==='sent'&&v.event==='phx_join'&&typeof v.ref==='string'&&typeof v.topic==='string'){joinRef=v.ref;joinTopic=v.topic;budget--;report({wsWitness:true,role,index,event:'join_sent'});}
-                if(direction==='received'&&v.event==='phx_reply'&&joinRef!==null&&joinTopic===v.topic&&v.ref===joinRef){budget--;report({wsWitness:true,role,index,event:'matched_join_reply',status:['ok','error','timeout'].includes(v.payload?.status)?v.payload.status:'other'});}
-                if(direction==='received'&&v.event==='presence_state'&&joinTopic!==null&&v.topic===joinTopic){budget--;report({wsWitness:true,role,index,event:'presence_state'});}
-              }catch{}};
-              ws.on('framesent',e=>event('sent',e.payload));ws.on('framereceived',e=>event('received',e.payload));ws.on('close',()=>report({wsWitness:true,role,index,event:'closed',teardown:closing}));
-            });
-            const readAuth=async()=>p.evaluate(async()=>{const r=await fetch('/api/auth',{cache:'no-store',credentials:'same-origin',redirect:'error'});if(!r.ok)return null;const j=await r.json();return {id:j.user?.id??null,authenticated:j.authenticated===true};});
-            const mark=milestone=>report({milestone,role});
-            const readC3=()=>Promise.race([p.evaluate(()=>{
-              const allow=new Set(['frozen-match-observed','preloading-assets-begin','preloading-assets-ready','preloading-assets-error','preloading-loaded-ack-request','preloading-loaded-ack-confirmed','shared-clock-begin','shared-clock-probe-begin','shared-clock-probe-end','shared-clock-warmup-reused','shared-clock-full-sampling-begin','shared-clock-full-sampling-end','shared-clock-ready','shared-epoch-cas-request','shared-epoch-cas-conflict','shared-epoch-cas-response','gameplay-audio-warmup-reused','gameplay-audio-ready','shared-epoch-audio-scheduled','start-intent','start-canonical-fetch','start-animation-metadata-fetch','start-canonical-read-complete','start-metadata-resolved','start-canonical-confirmed','start-preload-cas-request','start-preloading-confirmed','start-error']);
-              try{const list=JSON.parse(localStorage.getItem('audition.c3-start-checkpoints.v1')||'[]');if(!Array.isArray(list))return null;return list.slice(-40).filter(x=>x&&allow.has(x.step)&&typeof x.at==='string'&&Number.isFinite(Date.parse(x.at))).map(x=>({step:x.step,at:x.at}));}catch{return null;}
-            }).catch(()=>null),new Promise(ok=>setTimeout(()=>ok(null),1500))]);
-            let c3Baseline=null;
-            const captureC3=async phase=>{const list=await readC3();if(!list||!c3Baseline){report({c3Witness:true,role,phase,unavailable:true});return;}const seen=new Set(c3Baseline.map(x=>x.at+'|'+x.step));report({c3Witness:true,role,phase,steps:list.filter(x=>!seen.has(x.at+'|'+x.step)).map(x=>x.step)});};
-            let actionBudget=36,actionSequence=0;const c3Requests=new WeakMap();
-            p.on('request',req=>{try{const u=new URL(req.url());if(actionBudget<=0||u.origin!==origin||u.pathname!=='/api/multiplayer/room'||req.method()!=='POST')return;const b=req.postDataJSON();if(b?.roomId!==room||!['start-preload','preload-loading','loaded','preload-failed','issue-countdown','enter-playing','cancel-preload','leave-preload'].includes(b.action))return;const rec={action:b.action,seq:++actionSequence};c3Requests.set(req,rec);actionBudget--;report({c3Action:true,role,...rec,event:'request'});}catch{}});
-            p.on('response',r=>{const rec=c3Requests.get(r.request());if(!rec||actionBudget--<=0)return;report({c3Action:true,role,...rec,event:'response',status:r.status()});});
-            p.on('requestfailed',req=>{const rec=c3Requests.get(req);if(!rec||actionBudget--<=0)return;const v=req.failure()?.errorText?.match(/net::(ERR_[A-Z0-9_]+)/)?.[1];report({c3Action:true,role,...rec,event:'failed',error:errors.has(v)?v:'OTHER',teardown:closing});});
-            const pr=new WeakMap();let projectionBudget=20;
-            p.on('request',r=>{try{const u=new URL(r.url());if(r.method()!=='GET'||u.origin!==origin||u.pathname!=='/api/qa/published-animation')return;const kind=u.search==='?manifest=1'?'manifest':/^\?release=[1-9][0-9]{0,9}$/.test(u.search)?'bundle':null;if(kind)pr.set(r,{kind,seq:requestSequence(r),at:performance.now()});}catch{}});
-            const recordPr=(event,r,status)=>{const rec=pr.get(r);if(!rec||projectionBudget--<=0)return;report({projectionWitness:true,role,kind:rec.kind,seq:rec.seq,event,status,ms:Math.round(performance.now()-rec.at)});};
-            p.on('response',r=>recordPr('headers',r.request(),r.status()));
-            p.on('requestfinished',r=>recordPr('finished',r,null));p.on('requestfailed',r=>recordPr('failed',r,null));
-            const stageState=async phase=>{
-              let sample=null;
-              try{sample=await Promise.race([p.evaluate(()=>{
-                const el=document.querySelector('[data-testid="waiting-room-stage"]');if(!el)return {mounted:false};
-                const badge=el.textContent??'',raw=el.querySelector('[data-m3-idle-error]')?.getAttribute('data-m3-idle-error')??'';
-                const num=name=>{const n=Number(el.getAttribute(name));return Number.isInteger(n)&&n>=0&&n<=1000?n:null;};
-                const idle=el.getAttribute('data-idle-source');
-                return {mounted:true,stageReady:el.getAttribute('data-stage-ready')==='1',canvas:!!el.querySelector('canvas'),actors:num('data-actor-count'),m3Idle:num('data-m3-idle-count'),idle:num('data-idle-count'),idleSource:['loading','published','builtin','none'].includes(idle)?idle:'other',badge:badge.includes('3D FALLBACK')?'fallback':badge.includes('3D READY')?'ready':badge.includes('LOADING 3D')?'loading':'other',m3Error:!raw?'none':/retarget unavailable/i.test(raw)?'retarget':/fetch|network|load failed|http/i.test(raw)?'network':/decode|corrupt|sample/i.test(raw)?'decode':'other'};
-              }),new Promise(ok=>setTimeout(()=>ok(null),1500))]);}catch{}
-              report({stageState:true,role,phase,sample});
-            };
-            const stagePhaseNames=new Set(['mixamo_import_start','mixamo_import_resolved','mixamo_all_greeting_resolved','mixamo_failed','assembler_start','assembler_download','assembler_decode','assembler_complete','assembler_failed','m3_actor_ready','stage_m3_ready']);
-            let stagePhaseBudget=96;
-            p.on('console',m=>{try{const raw=m.text(),prefix='[qa-stage-phase] ';if(stagePhaseBudget<=0||!raw.startsWith(prefix)||raw.length>256)return;const x=JSON.parse(raw.slice(prefix.length));if(!stagePhaseNames.has(x?.phase)||!Number.isInteger(x.elapsedMs)||x.elapsedMs<0||x.elapsedMs>600000)return;if(x.count!==undefined&&(!Number.isInteger(x.count)||x.count<0||x.count>96))return;stagePhaseBudget--;report({stagePhaseWitness:true,role,phase:x.phase,elapsedMs:x.elapsedMs,...(x.count===undefined?{}:{count:x.count})});}catch{}});
-            const parsedOutcomes=new Set(['validated','json-syntax','type-error','unknown','AbortError','TimeoutError','published-transport','error']);
-            const frozenPhases=new Set(['music','published-release','identity','audio','legacy-characters','m3-wardrobe','m3-retarget','base-animations','dance-fallback','finish-fallback']);
-            let parsedReleaseVerified=false,parsedBudget=8,frozenBudget=32;
-            p.on('console',m=>{try{const raw=m.text();if(raw.length>320)return;
-              const warm='[qa-published-warmup] ',frozen='[qa-frozen-assets] ';
-              if(raw.startsWith(warm)&&parsedBudget>0){
-                const x=JSON.parse(raw.slice(warm.length));if(!parsedOutcomes.has(x?.outcome))return;
-                if(x.outcome==='validated'){if(!Number.isInteger(x.version)||!Number.isInteger(x.clips)||x.version!==4||x.clips!==19)return;parsedReleaseVerified=true;}
-                parsedBudget--;report({parsedReleaseWitness:true,role,outcome:x.outcome,...(x.outcome==='validated'?{version:x.version,clips:x.clips}:{})});
-              }else if(raw.startsWith(frozen)&&frozenBudget>0){
-                const x=JSON.parse(raw.slice(frozen.length));if(!frozenPhases.has(x?.phase)||!(x.outcome==='ok'||parsedOutcomes.has(x.outcome))||!Number.isInteger(x.elapsedMs)||x.elapsedMs<0||x.elapsedMs>600000)return;
-                frozenBudget--;report({frozenAssetWitness:true,role,phase:x.phase,outcome:x.outcome,elapsedMs:x.elapsedMs});
-              }
-            }catch{}});
-            const warnCounts={canonical:0,idleManifest:0,idleBundle:0,idleFallback:0,m3Mixamo:0,m3Avatar:0,legacyCatalog:0};
-            const mixamoErrorTypes={chunk:0,decode:0,greeting:0,network:0,other:0};
-            p.on('console',m=>{const t=m.text();const k=t.includes('[waiting-room] canonical animation source failed')?'canonical':t.includes('[waiting-room] idle manifest unavailable')?'idleManifest':t.includes('[waiting-room] published Idle bundle unavailable')?'idleBundle':t.includes('[waiting-room] built-in Idle fallback unavailable')?'idleFallback':t.includes('[waiting-room] M3 Mixamo V15 load failed')?'m3Mixamo':t.includes('[waiting-room] M3 avatar cannot load')?'m3Avatar':t.includes('[waiting-room] catalog asset')?'legacyCatalog':null;if(k)warnCounts[k]++;if(k==='m3Mixamo'){const cause=/ChunkLoadError|Loading chunk|dynamically imported module|importing a module script/i.test(t)?'chunk':/standing.greeting|greeting.*source/i.test(t)?'greeting':/decompression|gzip|corrupt packed|non-finite sample|decode/i.test(t)?'decode':/fetch|network|http|timeout/i.test(t)?'network':'other';mixamoErrorTypes[cause]++;}});
-            const observe=async label=>{try{const b=await p.screenshot({timeout:3500,animations:'allow'});report({localScreenshot:label,role,sha256:createHash('sha256').update(b).digest('hex'),bytes:b.length});}catch{report({localScreenshot:label,role,unavailable:true});}};
-            try{
-              eq(p.url()===origin+'/auth');const before=await readAuth();eq(before&&before.id===null&&!before.authenticated);
-              stage='login';
-              await p.getByTestId('auth-email').fill(actor.email,{timeout:15000});
-              await p.getByTestId('auth-password').fill(actor.password,{timeout:15000});
-              const loginStart=performance.now();
-              await Promise.all([p.waitForURL(origin+'/rooms',{timeout:25000}),p.getByTestId('auth-submit').click({timeout:15000})]);actor.password='';
-              const who=await readAuth();eq(who?.authenticated&&who.id===actor.id&&await checkActor());mark('identity_verified');
-              if(role==='guest'){c3Baseline=await readC3();eq(c3Baseline!==null);report({milestone:'c3_baseline',role,count:c3Baseline.length});}
-              stage='profile_cache_prewarm';
-              const warmStart=performance.now();
-              const witness=p.locator('[data-testid="entry-room-browser"][data-qa-m3-profile-cache="ready"], [data-testid="entry-room-browser"][data-qa-m3-profile-cache="partial"]');
-              await witness.waitFor({state:'visible',timeout:60000});
-              const cacheStatus=await witness.getAttribute('data-qa-m3-profile-cache');
-              const cached=Number(await witness.getAttribute('data-qa-m3-profile-cached')),total=Number(await witness.getAttribute('data-qa-m3-profile-total'));
-              report({profileCacheWitness:true,role,status:cacheStatus==='ready'?'ready':'partial',cached:Number.isInteger(cached)&&cached>=0&&cached<=12?cached:null,total:Number.isInteger(total)&&total>=0&&total<=12?total:null,elapsedMs:Math.round(performance.now()-warmStart)});
-              eq(cacheStatus==='ready'&&Number.isInteger(total)&&total>0&&total<=12&&cached===total);
-              stage='room_navigation';await p.goto(origin+'/rooms/'+room,{waitUntil:'domcontentloaded',timeout:25000});mark('room_domcontentloaded');
-              stage='room_mount';await p.getByTestId('lobby-root').waitFor({state:'visible',timeout:25000});mark('room_lobby_visible');
-              stage='room_witness';eq((await p.getByTestId('room-summary').textContent({timeout:5000})).includes(room));mark('room_identity_verified');
-              const initialObservation=await Promise.race([p.evaluate(()=>({synced:document.querySelector('[data-testid="room-sync-indicator"]')?.getAttribute('data-sync-state')==='synced',stagePresent:!!document.querySelector('[data-testid="waiting-room-stage"]')})).catch(()=>null),new Promise(ok=>setTimeout(()=>ok(null),1500))]);
-              report({stageMountObservation:true,role,sample:initialObservation});
-              stage='room_sync';await p.locator('[data-testid="room-sync-indicator"][data-sync-state="synced"]').waitFor({state:'visible',timeout:85000});mark('room_synced');await beat('room_synced');
-              stage='real_stage_ready';const scene=p.locator('[data-testid="waiting-room-stage"][data-stage-ready="1"][data-actor-count="2"][data-m3-idle-count="2"]');
-              await stageState('after_sync');
-              await scene.waitFor({state:'visible',timeout:60000});mark('stage_flag_ready');
-              stage='real_canvas_visible';await scene.locator('canvas').waitFor({state:'visible',timeout:10000});mark('canvas_visible');
-              stage='real_3d_badge';await scene.getByText('3D READY',{exact:true}).waitFor({state:'attached',timeout:10000});
-              report({milestone:'real_waiting_room_3d_ready',role,scene:true,actorCount:2,m3IdleCount:2,loginToStageMs:Math.round(performance.now()-loginStart)});await beat('real_waiting_room_3d_ready');
-              stage='verified_pinned_release_parse';
-              // The app must load and parse the actual pinned release and validate its identity/ordered clips.
-              // CacheStorage presence alone is not evidence. Keep the existing 60s gate; no synthetic data.
-              const parseDeadline=Date.now()+60000;
-              while(!parsedReleaseVerified&&Date.now()<parseDeadline)await new Promise(ok=>setTimeout(ok,250));
-              eq(parsedReleaseVerified);
-              report({milestone:'verified_warmup_parsed_release',role,release:4,clips:19});await beat('verified_warmup_parsed_release');
-              stage='real_audio_warmup';
-              // Real trusted user gesture on passive room summary, not Ready/START.
-              await p.getByTestId('room-summary').click({timeout:12000});
-              const audioStart=performance.now();
-              const audio=p.locator('[data-testid="room-audio-warmup"][data-audio-warmup-state="ready"], [data-testid="room-audio-warmup"][data-audio-warmup-state="partial"]');
-              await audio.waitFor({state:'visible',timeout:60000});
-              const audioState=await audio.getAttribute('data-audio-warmup-state');
-              report({audioWarmupWitness:true,role,status:audioState==='ready'?'ready':'partial',elapsedMs:Math.round(performance.now()-audioStart)});
-              eq(audioState==='ready');await beat('verified_real_audio_warmup');
-              if(role==='guest'){
-                stage='guest_fresh_ready';const ready=p.getByTestId('ready-button');
-                eq((await ready.textContent({timeout:12000})).trim()==='✓ SẴN SÀNG');
-                await ready.click({timeout:12000});
-                await p.waitForFunction(()=>document.querySelector('[data-testid="ready-button"]')?.textContent?.trim()==='✓ ĐÃ SẴN SÀNG',undefined,{timeout:18000});mark('guest_fresh_ready_visible');
-              }else{
-                stage='host_wait_real_guest';const strip=p.getByTestId('waiting-room-avatar-strip');
-                await strip.getByRole('button',{name:/, Sẵn sàng$/}).waitFor({state:'visible',timeout:180000});
-                await p.locator('[data-testid="room-sync-indicator"][data-sync-state="synced"]').waitFor({state:'visible',timeout:10000});
-                stage='host_start';const start=p.getByTestId('start-button');
-                eq(await start.isEnabled({timeout:10000}));
-                c3Baseline=await readC3();eq(c3Baseline!==null);report({milestone:'c3_baseline',role,count:c3Baseline.length});
-                eq(!c3Baseline.some(x=>x.step==='start-intent'));
-                await start.click({timeout:18000});mark('host_start_clicked');
-              }
-              stage='play';const playing=p.locator('[data-testid="multiplayer-gameplay-live"][data-room-status="playing"][data-audio-ended="0"]');
-              await playing.waitFor({state:'visible',timeout:180000});const id=await playing.getAttribute('data-match-id');
-              const epoch=Number(await p.getByTestId('gameplay-start-at-server-ms').textContent({timeout:8000}));eq(id&&Number.isFinite(epoch)&&epoch>0);
-              const matchHash=createHash('sha256').update(id).digest('hex');report({milestone:'playing',role,matchHash,epoch});await captureC3('playing');
-              await p.getByTestId('gameplay-entry-curtain').waitFor({state:'hidden',timeout:20000});await p.keyboard.press('ArrowLeft');await p.keyboard.press('Space');await beat('gameplay_3d_active');
-              stage='natural_results';const results=p.getByTestId('gameplay-audio-ended');await results.getByText('DANCE COMPLETE · AUDIO END',{exact:true}).waitFor({state:'visible',timeout:230000});
-              const score=await results.getByRole('heading',{level:1}).textContent({timeout:5000});
-              out.round={matchHash,epoch,naturalResults:true,scoreRendered:/^[0-9.,]+$/.test(score?.trim()??'')};await observe('results');
-            }catch(e){
-              failure={stage,kind:e?.name==='TimeoutError'?'timeout':e?.message==='SCOPE_OR_WITNESS'?'scope_or_witness':'other'};await stageState('failure_'+stage);await beat('failure_'+stage);await observe('failure');
-            }finally{
-              await captureC3('before_logout');actor.password='';closing=true;loop.disable();
-              try{await p.goto(origin+'/auth?account=1',{waitUntil:'domcontentloaded',timeout:15000});
-                const who=await readAuth();if(who?.authenticated){await p.getByTestId('auth-logout').click({timeout:9000});await p.getByTestId('auth-email').waitFor({state:'visible',timeout:9000});}
-                const final=await readAuth();out.logout=!!final&&!final.authenticated&&final.id===null;
-              }catch{}
-            }
-            return {...out,ok:!!out.round?.naturalResults&&out.round?.scoreRendered&&!failure,failure,stageWarnings:warnCounts,mixamoErrorTypes};
-          };
-          '@ | Set-Content -Encoding utf8 'gameplay.cjs'
+          Set-Location (Join-Path $env:RUNNER_TEMP 'du-direct-canary')
+          Remove-Item Env:DEBUG,Env:PWDEBUG,Env:NODE_DEBUG -ErrorAction SilentlyContinue
           @'
           'use strict';
           const { chromium }=require('playwright-core');
           const { createHash }=require('node:crypto');
           const path=require('node:path');
-          const origin='https://audition-mobile-mvp-git-pc1-pre-daf2fc-toan-freelances-projects.vercel.app', room='mvp-1bd58d02-2bf';
-          const hostId='15516b53-2cd0-4853-8ecf-deeced22cd7f',guestId='09d60f92-62e8-46ab-ae77-e891f03394d5';
-          const hash=x=>typeof x==='string'?createHash('sha256').update(x).digest('hex'):null;
           const checked=(x,code)=>{if(!x)throw Error(code)};
-          const log=o=>console.log(JSON.stringify(o));
-          const TEST='https://uaosdkrfxidiwqljmelg.supabase.co',AUDIO_SHA='5b95c219bf2a3a69bd8c48811f162a718241be54462973e1ba8e49852944e629';
-          const runtime=new Set(),audioRuntime=new Set();
-          const cleanURL=u=>!u.username&&!u.password&&!u.hash&&!/%(?:2f|5c)|\\/i.test(u.pathname);
-          const pub=k=>{if(/^sb_publishable_[A-Za-z0-9_-]+$/.test(k??''))return true;try{return /^ey[^.]+\.[^.]+\.[^.]+$/.test(k??'')&&JSON.parse(Buffer.from(k.split('.')[1],'base64url')).role==='anon';}catch{return false;}};
-          function remember(v){try{if(typeof v!=='string')return;const u=new URL(v,origin);if(cleanURL(u)&&u.origin===TEST&&/^\/storage\/v1\/object\/(?:sign|public)\//.test(u.pathname))runtime.add(u.href);}catch{}}
-          function external(u){if(u.origin==='https://raw.githubusercontent.com'&&u.pathname.startsWith('/memelotsqui/character-assets/main/')&&!u.search)return true;if(u.origin==='https://cdn.jsdelivr.net'&&(/^\/gh\/memelotsqui\/character-assets@main\//.test(u.pathname)||u.pathname.startsWith('/gh/Ashen-Skool/Aot-Fable-5.1@122378c422148390c781adc6d7019eda7b5d07f3/assets/staged/anim/'))&&!u.search)return true;if(u.origin===TEST&&['/functions/v1/p37-animation-publish','/functions/v1/p37-animation-publish-idle'].includes(u.pathname))return /^$|^\?manifest=1$|^\?release=[1-9]\d{0,9}$/.test(u.search);return u.origin===TEST&&runtime.has(u.href);}
-          const appCookies=new Set(['audition_account_access','audition_account_refresh']);
-          let stage='preflight',browser,ctx,page,ctl,bootNames=new Set(),authWitness=false,logoutAdmitted=0,handlerFatal=false,closed=false,logout=false,readback=false;
-          let share=process.env.DU_QA_SHARE_LINK,pw=process.env.DU_QA_PASSWORD;
-          delete process.env.DU_QA_SHARE_LINK;delete process.env.DU_QA_PASSWORD;
-          const role=process.env.DU_QA_ROLE;delete process.env.DU_QA_ROLE;const actorId=role==='host'?hostId:guestId;const actorEmail='du-qa-'+role+'-7fa4c21e@example.com';
           const keyset=(x,list)=>x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).sort().join('|')===list.split(' ').sort().join('|');
-          const rev=x=>Number.isSafeInteger(x)&&x>=0;
-          const approvedParticipants=new Set(['player-'+hostId,'player-'+guestId]);
-          const match=(id,r)=>typeof id==='string'&&id.startsWith(room+'-r'+r+'-')&&/^[a-zA-Z0-9_-]{1,200}$/.test(id);
-          const own='player-'+actorId;
-          const scoped=(b)=>{
-           if(!b||typeof b!=='object'||Array.isArray(b)||b.roomId!==room)return false;
-           switch(b.action){
-           case 'heartbeat':return keyset(b,'action roomId actorParticipantId')&&b.actorParticipantId===own;
-           case 'ready':return role==='guest'&&keyset(b,'action roomId expectedRevision participantId ready')&&rev(b.expectedRevision)&&b.participantId===own&&typeof b.ready==='boolean';
-           case 'start-preload':{const m=b.manifest;return role==='host'&&keyset(b,'action roomId expectedRevision actorParticipantId startRevision manifest')&&rev(b.expectedRevision)&&rev(b.startRevision)&&b.actorParticipantId===own&&m&&typeof m==='object'&&m.roomId===room&&m.roomRevision===b.expectedRevision&&match(m.matchId,m.roomRevision)&&m.manifestVersion===1&&Array.isArray(m.participants)&&m.participants.length===2&&new Set(m.participants.map(p=>p.participantId)).size===2&&m.participants.every(p=>p.kind==='human'&&approvedParticipants.has(p.participantId))&&m.content?.songId==='aloha'&&m.content?.animationReleaseVersion===4;}
-           }
-           if(!['preload-loading','preload-failed','loaded','issue-countdown','enter-playing','cancel-preload','leave-preload'].includes(b.action))return false;
-           if(b.action==='cancel-preload'&&role!=='host'||b.action==='leave-preload'&&role!=='guest')return false;
-           const base='action roomId expectedRevision actorParticipantId matchId roomRevision startRevision';
-           if(!keyset(b,base+(b.action==='loaded'?' ack':''))||b.actorParticipantId!==own||!rev(b.expectedRevision)||!rev(b.roomRevision)||!rev(b.startRevision)||!match(b.matchId,b.roomRevision))return false;
-           if(b.action!=='loaded')return true;const a=b.ack;
-           return keyset(a,'protocolVersion roomId matchId roomRevision startRevision participantId content')&&a.protocolVersion===1&&a.roomId===room&&a.participantId===own&&a.matchId===b.matchId&&a.roomRevision===b.roomRevision&&a.startRevision===b.startRevision&&a.content&&typeof a.content==='object';
-          };
-          
+          function loadScope(){
+           let raw=process.env.DU_QA_CONTEXT;
+           delete process.env.DU_QA_CONTEXT;
+           try{
+            const x=JSON.parse(raw||'null');raw='';
+            checked(keyset(x,'origin host guest stage song mode'),'CONFIG_SCOPE');
+            const u=new URL(x.origin);
+            checked(u.protocol==='https:'&&u.origin===x.origin&&u.hostname.endsWith('.vercel.app')&&!u.username&&!u.password,'ORIGIN_SCOPE');
+            const actor=a=>keyset(a,'id email')&&typeof a.id==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(a.id)&&typeof a.email==='string'&&/^[a-z0-9._+-]{8,100}@example\.com$/.test(a.email);
+            checked(actor(x.host)&&actor(x.guest)&&x.host.id!==x.guest.id&&x.host.email!==x.guest.email,'ACTOR_CONFIG_SCOPE');
+            checked([x.stage,x.song,x.mode].every(v=>typeof v==='string'&&/^[a-z0-9-]{1,64}$/.test(v)),'PRODUCT_CONFIG_SCOPE');
+            const run=process.env.GITHUB_RUN_ID;
+            checked(typeof run==='string'&&/^[0-9]{1,18}$/.test(run)&&process.env.GITHUB_RUN_ATTEMPT==='1','RUN_SCOPE');
+            return Object.freeze({origin:u.origin,host:Object.freeze(x.host),guest:Object.freeze(x.guest),stage:x.stage,song:x.song,mode:x.mode,title:'QA '+run});
+           }catch{raw='';throw Error('CONFIG_SCOPE');}
+          }
+          let scope;
+          try{scope=loadScope()}catch{console.log(JSON.stringify({setupPass:false,scopeError:'CONFIG_SCOPE'}));process.exit(1);}
+          const {origin,title}=scope;
+          const roomId=x=>typeof x==='string'&&/^mvp-[a-z0-9-]{3,80}$/.test(x);
+          const hostId=scope.host.id,guestId=scope.guest.id;
+          const log=o=>console.log(JSON.stringify(o));
+          const appCookies=new Set(['audition_account_access','audition_account_refresh']);
+          const hostOwn='player-'+hostId,guestOwn='player-'+guestId;
+          const roomBase=r=>roomId(r?.roomId)&&r.roomName===title&&r.hostParticipantId===hostOwn&&r.status==='waiting'&&!r.matchStart&&r.selectedStageId===scope.stage&&r.selectedSongId===scope.song&&Number.isSafeInteger(r.revision)&&r.revision>=0&&Array.isArray(r.participants);
+          const hostOnly=r=>roomBase(r)&&r.participants.length===1&&r.participants[0].participantId===hostOwn&&r.participants[0].role==='host';
+          const both=r=>roomBase(r)&&r.participants.length===2&&r.participants.some(x=>x.participantId===hostOwn&&x.role==='host')&&r.participants.some(x=>x.participantId===guestOwn&&x.role==='guest'&&x.readyState==='not-ready')&&r.participants.every(x=>x.loadState==='idle');
+          async function runActor(role,pw,share,initialRoom){
+           const actorId=role==='host'?hostId:guestId,actorEmail=scope[role].email,own='player-'+actorId;
+           let room=initialRoom,expected=null,stage='preflight',browser,ctx,page,ctl,bootNames=new Set(),authWitness=false,mutationAllowed=false,admitted=0,handlerFatal=false,closed=false,logout=false,attempted=false,readback=false;
           const cookieOk=async(mode)=>{
            const jar=await ctx.cookies();
            const seen=new Set(jar.map(x=>x.name));
@@ -339,14 +113,13 @@ jobs:
            const appCount=[...appCookies].filter(n=>seen.has(n)).length;
            return scope&&boot&&(mode==='signed'?appCount===2:appCount===0);
           };
-          (async()=>{
-           const stats={allowed:0,blocked:0,peerDenied:0,childClosed:0,asset:0,ws:0,wsDenied:0,startAdmitted:0};
+           const stats={allowed:0,blocked:0,peer:0,childClosed:0};
            let cd,childClosures=[];
            try {
-            checked(!!share&&!!pw&&['host','guest'].includes(role),'INPUT_ABSENT');
+            checked(!!share&&!!pw&&(role==='host'||roomId(room)),'INPUT_ABSENT');
             const url=new URL(share);share='';
             checked(url.origin===origin&&['/','/auth'].includes(url.pathname)&&!url.username&&!url.password&&!url.hash&&url.searchParams.size===1&&url.searchParams.has('_vercel_share')&&!!url.searchParams.get('_vercel_share'),'SHARE_SCOPE');
-            browser=await chromium.launch({executablePath:path.join(process.env.ProgramFiles,'Google','Chrome','Application','chrome.exe'),headless:true,chromiumSandbox:true,ignoreDefaultArgs:['--enable-unsafe-swiftshader'],args:['--enable-automation','--use-gl=angle','--use-angle=d3d11-warp'],timeout:12000});
+            browser=await chromium.launch({env:Object.fromEntries(Object.entries(process.env).filter(([k,v])=>typeof v==='string'&&!/^(DU_QA_|ACTIONS_ID_TOKEN_REQUEST_)/i.test(k))),executablePath:path.join(process.env.ProgramFiles,'Google','Chrome','Application','chrome.exe'),headless:true,chromiumSandbox:true,ignoreDefaultArgs:['--enable-unsafe-swiftshader'],args:['--enable-automation','--use-gl=angle','--use-angle=d3d11-warp'],timeout:12000});
             ctl=await browser.newBrowserCDPSession();const av=(await ctl.send('Browser.getBrowserCommandLine')).arguments;
             checked(!av.some(x=>/^--(?:no-sandbox|disable-(?:gpu|setuid|namespace|seccomp-filter)-sandbox|enable-unsafe-swiftshader|single-process|in-process-gpu)(?:=|$)/.test(x)),'UNSAFE_ARGS');
             stage='anonymous';const anon=await browser.newContext({serviceWorkers:'block',acceptDownloads:false});
@@ -364,81 +137,82 @@ jobs:
             const bootstrapOk=[302,303,307,308].includes(status)&&clean&&jar.length===1&&jar[0].name==='_vercel_jwt'&&jar[0].domain===new URL(origin).hostname&&jar[0].secure&&jar[0].httpOnly&&jar[0].path==='/';
             log({bootstrapStatus:status,cleanRedirect:!!clean,hostCookieCount:jar.length,bootstrapOk:!!bootstrapOk});
             checked(bootstrapOk,'BOOTSTRAP_COOKIE_SCOPE');bootNames=new Set(jar.map(c=>c.name));
-            await ctx.routeWebSocket('**/*',ws=>{try{const u=new URL(ws.url());if(cleanURL(u)&&u.origin===TEST.replace('https:','wss:')&&u.pathname==='/realtime/v1/websocket'&&u.searchParams.size===2&&pub(u.searchParams.get('apikey'))&&u.searchParams.get('vsn')==='1.0.0'&&authWitness){stats.ws++;ws.connectToServer();return;}}catch{}stats.wsDenied++;return ws.close({code:1008,reason:'scope'});});
+            await ctx.routeWebSocket('**/*',ws=>ws.close({code:1008,reason:'recovery scope'}));
             page=await ctx.newPage();cd=await ctx.newCDPSession(page);
             const {targetInfo:primary}=await cd.send('Target.getTargetInfo');
             ctl.on('Target.attachedToTarget',e=>{
              if(e.targetInfo.targetId===primary.targetId&&!e.waitingForDebugger)return;
-             if(e.targetInfo.browserContextId!==primary.browserContextId){log({guardFatal:true,role,source:'target_other_context',type:['page','worker','iframe','shared_worker','service_worker'].includes(e.targetInfo.type)?e.targetInfo.type:'other'});handlerFatal=true;return;}
-             if(!e.waitingForDebugger){log({guardFatal:true,role,source:'target_not_held',type:['page','worker','iframe','shared_worker','service_worker'].includes(e.targetInfo.type)?e.targetInfo.type:'other'});handlerFatal=true;return;}
+             if(e.targetInfo.browserContextId!==primary.browserContextId){handlerFatal=true;return;}
+             if(!e.waitingForDebugger){handlerFatal=true;return;}
              childClosures.push(ctl.send('Target.closeTarget',{targetId:e.targetInfo.targetId}).then(r=>{if(!r.success)handlerFatal=true;else stats.childClosed++;},()=>{handlerFatal=true}));
             });
             await ctl.send('Target.setAutoAttach',{autoAttach:true,waitForDebuggerOnStart:true,flatten:true,filter:[{type:'page'},{type:'iframe'},{type:'worker'},{type:'shared_worker'},{type:'service_worker'},{exclude:true}]});
-            const terminalCanceled=new Set();await cd.send('Network.enable');cd.on('Network.loadingFailed',e=>{if(e.canceled===true||e.errorText==='net::ERR_ABORTED'){terminalCanceled.add(e.requestId);if(terminalCanceled.size>1024)terminalCanceled.delete(terminalCanceled.values().next().value);}});await cd.send('Network.setCookieControls',{enableThirdPartyCookieRestriction:true});
-            const allowedRead=new Set(['/api/auth','/api/account/character','/api/multiplayer/room','/api/multiplayer/clock','/api/multiplayer/realtime-config','/api/music-config','/api/stage-runtime','/api/qa/published-animation']);const STATIC=/\.(?:css|js|woff2?|ttf|wasm|svg|png|webp|avif|ico|jpg|jpeg|mp3|ogg|wav|glb|gltf|vrm|ktx2|bin|b64|json)$/i;
+            await cd.send('Network.enable');await cd.send('Network.setCookieControls',{enableThirdPartyCookieRestriction:true});
+            const allowedRead=new Set(['/api/auth','/api/account/character','/api/multiplayer/room','/api/multiplayer/clock','/api/music-config','/api/stage-runtime']);
             const postSeen=new Set();
-            cd.on('Fetch.requestPaused',e=>{let checkpoint='begin',didContinue=false,clockAdmitted=false,roomReadAdmitted=false,roomWriteAdmitted=false,category='other',method=['GET','HEAD','POST'].includes(e.request.method)?e.request.method:'other',phase=e.responseStatusCode!==undefined||e.responseErrorReason?'response':'request';(async()=>{
-             const deny=()=>{checkpoint='deny';stats.blocked++;return cd.send('Fetch.failRequest',{requestId:e.requestId,errorReason:'BlockedByClient'});};
-             const u=new URL(e.request.url),m=e.request.method,p=u.pathname;category=u.origin===origin?(p==='/api/music-config'?'music_config':p==='/api/stage-runtime'?'stage_runtime':p==='/api/multiplayer/room'?'room':p==='/api/multiplayer/realtime-config'?'realtime_config':p==='/api/multiplayer/clock'?'clock_sample':p==='/api/auth'?'auth':p.startsWith('/_next/static/')?'next_static':p.startsWith('/api/')?'other_api':'app_page_asset'):(u.origin===TEST?'test_asset':u.origin==='https://raw.githubusercontent.com'||u.origin==='https://cdn.jsdelivr.net'?'public_asset':'other_origin');
+            cd.on('Fetch.requestPaused',e=>{(async()=>{
+             const deny=()=>{stats.blocked++;return cd.send('Fetch.failRequest',{requestId:e.requestId,errorReason:'BlockedByClient'});};
+             const u=new URL(e.request.url),m=e.request.method,p=u.pathname;
              const h=Object.fromEntries(Object.entries(e.request.headers).map(([k,v])=>[k.toLowerCase(),v]));
-             if(handlerFatal||u.protocol!=='https:'||!cleanURL(u)||e.redirectedRequestId)return deny();
+             if(handlerFatal||u.protocol!=='https:'||u.origin!==origin||u.username||u.password||u.hash||/%(?:2f|5c)|\\/i.test(p)||e.redirectedRequestId){if(u.origin!==origin)stats.peer++;return deny();}
              if(e.responseStatusCode!==undefined||e.responseErrorReason){
               if(e.responseErrorReason||e.responseStatusCode>=300&&e.responseStatusCode<400&&e.responseStatusCode!==304)return deny();
-              if(u.origin!==origin){if(!external(u)||!['GET','HEAD'].includes(m))return deny();stats.asset++;checkpoint='external_response_continue';return cd.send('Fetch.continueResponse',{requestId:e.requestId});}
-              if(e.responseStatusCode===200&&['/api/music-config','/api/stage-runtime'].includes(p)){
-                checkpoint='metadata_body';const b=await cd.send('Fetch.getResponseBody',{requestId:e.requestId});const raw=Buffer.from(b.body,b.base64Encoded?'base64':'utf8');if(raw.length>262144)return deny();checkpoint='metadata_parse';const x=JSON.parse(raw.toString('utf8'));
-                if(p==='/api/music-config'){const configs=Array.isArray(x.configs)?x.configs:[x.config];for(const v of configs)remember(v?.audioUrl);audioRuntime.clear();const norm=v=>typeof v==='string'?v.trim().toLowerCase().replace(/[^a-z0-9]+/g,'-'):'';const selected=configs.find(v=>norm(v?.id)==='aloha'||norm(v?.title)==='aloha');try{const a=new URL(selected.audioUrl,origin);if(cleanURL(a)&&a.origin===TEST&&a.pathname.startsWith('/storage/v1/object/public/audio/')&&!a.search&&hash(a.href)===AUDIO_SHA&&runtime.has(a.href))audioRuntime.add(a.href);}catch{}}
-                else remember(x?.url);
-              }
-              checkpoint='response_continue';return cd.send('Fetch.continueResponse',{requestId:e.requestId});
+              return cd.send('Fetch.continueResponse',{requestId:e.requestId});
              }
              if(h.authorization||h['proxy-authorization']||h.apikey||h['x-vercel-trusted-oidc-idp-token']||h['x-vercel-protection-bypass'])return deny();
-             if(u.origin!==origin){
-              checkpoint='external_cookie_witness';if(!['GET','HEAD'].includes(m)||!external(u)||h.cookie||(await ctx.cookies(u.origin)).length){stats.peerDenied++;return deny();}
-              if(u.origin===TEST&&u.pathname.startsWith('/storage/v1/object/public/audio/')&&!audioRuntime.has(u.href))return deny();
-              checkpoint='external_request_continue';didContinue=true;return cd.send('Fetch.continueRequest',{requestId:e.requestId,interceptResponse:true});
-             }
              if(['GET','HEAD'].includes(m)){
-              const allowed=p==='/auth'&&(u.search===''||u.search==='?account=1')||p==='/rooms'&&!u.search||p==='/rooms/'+room&&!u.search||p.startsWith('/_next/static/')||p==='/_next/image'||(!p.startsWith('/api/')&&!p.startsWith('/tools/')&&STATIC.test(p))||allowedRead.has(p)&&(p==='/api/multiplayer/room'?u.search===''||u.search==='?roomId='+room:p==='/api/qa/published-animation'?u.search==='?manifest=1'||/^\?release=[1-9][0-9]{0,9}$/.test(u.search):!u.search);
-              if(!allowed)return deny();roomReadAdmitted=m==='GET'&&p==='/api/multiplayer/room'&&u.search==='?roomId='+room;
-             }else if(m==='POST'&&p==='/api/multiplayer/clock'){
-              if(!authWitness||u.search||h.origin!==origin||!['XHR','Fetch'].includes(e.resourceType)||e.request.hasPostData===true||!!e.request.postData||(h['content-length']!==undefined&&h['content-length']!=='0')||h['content-type'])return deny();clockAdmitted=true;
+              const allowed=p==='/auth'&&(u.search===''||u.search==='?account=1')||p==='/rooms'&&!u.search||p.startsWith('/_next/static/')||p==='/favicon.ico'||allowedRead.has(p)&&(p==='/api/multiplayer/room'?u.search===''||u.search==='?roomId='+room:!u.search);
+              if(!allowed)return deny();
              }else if(m==='POST'){
               if(u.search||h.origin!==origin||!/^application\/json(?:;|$)/i.test(h['content-type']??''))return deny();
               let data;try{data=JSON.parse(e.request.postData??'');}catch{return deny();}
               if(p==='/api/auth'){
-               if(data.action==='login'){if(!keyset(data,'action email password')||postSeen.has('login')||data.email!==actorEmail||typeof data.password!=='string'||!data.password)return deny();postSeen.add('login');}
-               else if(data.action==='logout'){if(!keyset(data,'action')||postSeen.has('logout')||!authWitness)return deny();postSeen.add('logout');logoutAdmitted++;}
+               if(data.action==='login'){if(postSeen.has('login')||data.email!==actorEmail||!keyset(data,'action email password')||typeof data.password!=='string'||!data.password)return deny();postSeen.add('login');}
+               else if(data.action==='logout'){if(postSeen.has('logout')||!authWitness||!keyset(data,'action'))return deny();postSeen.add('logout');}
                else return deny();
               }else if(p==='/api/multiplayer/room'){
-               if(!authWitness||!scoped(data))return deny();roomWriteAdmitted=true;
-               if(data.action==='start-preload'){if(stats.startAdmitted!==0)return deny();stats.startAdmitted++;log({startAdmittedOnce:true,role});}
-          
+               if(!mutationAllowed||!authWitness||admitted!==0||!expected||JSON.stringify(data)!==JSON.stringify(expected)||data.participantId!==own||data.action!==(role==='host'?'create':'join'))return deny();
+               admitted++;log({role,roomMutationAdmittedOnce:true});
               }else return deny();
              }else return deny();
-             stats.allowed++;checkpoint='app_request_continue';didContinue=true;const nativeDelivery=m==='GET'&&p==='/api/multiplayer/room'||m==='POST'&&p==='/api/multiplayer/clock'||roomWriteAdmitted;return cd.send('Fetch.continueRequest',{requestId:e.requestId,...(nativeDelivery?{}:{interceptResponse:true})});
-            })().catch(async err=>{const msg=String(err?.message??'');const errorClass=/Invalid InterceptionId|Invalid interception id|Invalid requestId|Invalid request id/i.test(msg)?'invalid_interception':/No resource with given identifier|No resource with given id/i.test(msg)?'no_resource':/Target page, context or browser has been closed|Session closed|Target closed/i.test(msg)?'target_closed':/SyntaxError|JSON/i.test(msg)?'parse':/Protocol error/i.test(msg)?'other_protocol':'other';if(checkpoint==='app_request_continue'&&phase==='request'&&didContinue&&clockAdmitted&&category==='clock_sample'&&method==='POST'&&errorClass==='invalid_interception'&&e.networkId){for(let i=0;!terminalCanceled.has(e.networkId)&&i<10;i++)await new Promise(r=>setTimeout(r,10));if(terminalCanceled.has(e.networkId)){log({guardClockCanceledBeforeDelivery:true,role,category,method,phase});return;}}if(checkpoint==='app_request_continue'&&phase==='request'&&didContinue&&roomReadAdmitted&&category==='room'&&method==='GET'&&errorClass==='invalid_interception'&&e.networkId){for(let i=0;!terminalCanceled.has(e.networkId)&&i<10;i++)await new Promise(r=>setTimeout(r,10));if(terminalCanceled.has(e.networkId)){log({guardRoomReadCanceledBeforeDelivery:true,role,category,method,phase});return;}}if(checkpoint==='deny'&&phase==='request'&&!didContinue&&errorClass==='invalid_interception'&&e.networkId){for(let i=0;!terminalCanceled.has(e.networkId)&&i<10;i++)await new Promise(r=>setTimeout(r,10));if(terminalCanceled.has(e.networkId)){log({guardCanceledBeforeContinue:true,role,category,method,phase});return;}}log({guardFatal:true,role,source:'fetch_handler',checkpoint,category,method,phase,errorClass});handlerFatal=true;void ctx.close().catch(()=>{});});});
+             stats.allowed++;return cd.send('Fetch.continueRequest',{requestId:e.requestId,...(p==='/api/multiplayer/room'?{}:{interceptResponse:true})});
+            })().catch(()=>{handlerFatal=true;void ctx.close().catch(()=>{});});});
             await cd.send('Fetch.enable',{patterns:[{urlPattern:'*',requestStage:'Request'}]});
             const auth=()=>page.evaluate(async()=>{try{const r=await fetch('/api/auth',{credentials:'same-origin',cache:'no-store',redirect:'error'});if(!r.ok)return null;const j=await r.json();return {id:j.user?.id??null,authenticated:j.authenticated===true};}catch{return null;}});
             const roomRead=()=>page.evaluate(async(id)=>{try{const r=await fetch('/api/multiplayer/room?roomId='+id,{credentials:'same-origin',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(15000)});const j=await r.json();return r.ok&&j.ok?j.snapshot:null;}catch{return null;}},room);
+            const canonical=async()=>{checked(roomId(room),'ROOM_ID_SCOPE');return page.evaluate(async id=>{try{const r=await fetch('/api/multiplayer/room?roomId='+id,{credentials:'same-origin',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(15000)});const j=await r.json();return r.ok&&j.ok?j.snapshot:null;}catch{return null;}},room);};
             stage='actual_protected_auth';const nav=await page.goto(origin+'/auth',{waitUntil:'domcontentloaded',timeout:25000});const before=await auth();
             checked(nav.status()===200&&page.url()===origin+'/auth'&&before&&!before.authenticated&&before.id===null&&await cookieOk('anonymous')&&!handlerFatal,'DIRECT_AUTH_GATE');
             log({directPreviewAuth:true,anonApp:true,cacheNative:true});
-            stage='projection_preflight';const projection=await page.evaluate(async()=>{let status=null;try{const r=await fetch('/api/qa/published-animation?manifest=1',{credentials:'same-origin',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(8000)});status=r.status;const j=await r.json();const ids=x=>Array.isArray(x)&&x.every(y=>typeof y==='string')&&new Set(x).size===x.length;const ok=r.ok&&j.schemaVersion===1&&j.poolId==='solo-easy-dance-pool'&&j.poolVersion===1&&j.sourceVersion==='mixamo-p3.7-2026-09-15'&&j.releaseVersion===4&&j.clipCount===19&&ids(j.normalIds)&&j.normalIds.length>0&&ids(j.finalIds)&&ids(j.idleIds)&&ids(j.approvedIds)&&new Set([...j.normalIds,...j.finalIds,...j.idleIds]).size===j.clipCount&&[...j.normalIds,...j.finalIds,...j.idleIds].every(x=>j.approvedIds.includes(x));return {ok,status};}catch{return {ok:false,status};}});log({projectionPreflight:projection.ok,projectionHttpStatus:projection.status,role});checked(projection.ok,'PROJECTION_PREFLIGHT');
-            const actor={role,id:actorId,email:actorEmail,password:pw};pw='';
-            const runGameplay=require('./gameplay.cjs');
-            stage='signed_gameplay';
-            const game=await runGameplay({page,actor,report:log,checkActor:async()=>{const who=await auth();authWitness=!!(who?.authenticated&&who.id===actorId&&await cookieOk('signed')&&!handlerFatal);if(!authWitness)return false;let x=await roomRead();return !!(x&&x.roomId===room&&x.hostParticipantId==='player-'+hostId&&x.participants?.length===2&&x.participants.every(z=>approvedParticipants.has(z.participantId))&&x.status==='waiting'&&!x.matchStart);}});
-            actor.password='';logout=game.logout&&await cookieOk('anonymous');readback=game.ok;log({signed:game,logout,stats});
-           }catch(e){log({failureStage:stage,errorClass:e?.name??'Error',scopeError:typeof e?.message==='string'&&/^[A-Z_]+$/.test(e.message)?e.message:'other'});}
+            stage='app_login';await page.getByTestId('auth-email').fill(actorEmail,{timeout:15000});await page.getByTestId('auth-password').fill(pw,{timeout:15000});pw='';
+            await Promise.all([page.waitForURL(origin+'/rooms',{timeout:25000}),page.getByTestId('auth-submit').click({timeout:15000})]);
+            const who=await auth();authWitness=!!(who?.authenticated&&who.id===actorId&&await cookieOk('signed')&&!handlerFatal);log({role,testActorVerified:authWitness});checked(authWitness,'TEST_ACTOR_SCOPE');
+            stage='profile_read';const profile=await page.evaluate(async()=>{const r=await fetch('/api/account/character',{credentials:'same-origin',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(15000)});const j=await r.json();return r.ok&&j.ok?{ownerId:j.ownerId,profile:j.profile}:null;});
+            const profileReceipt=profile;
+            checked(profileReceipt?.ownerId===actorId,'PROFILE_OWNER_SCOPE');
+            const ownProfile=profileReceipt.profile;
+            checked(ownProfile&&typeof ownProfile.name==='string'&&ownProfile.name.length>0&&ownProfile.name.length<=14&&typeof ownProfile.characterAssetId==='string'&&ownProfile.m3Outfit&&typeof ownProfile.m3Outfit.top==='string'&&typeof ownProfile.m3Outfit.bottom==='string'&&typeof ownProfile.hairStyle==='string'&&typeof ownProfile.hairColor==='string'&&typeof ownProfile.skinTone==='string','PROFILE_SCOPE');
+            const look={hairStyle:ownProfile.hairStyle,hairColor:ownProfile.hairColor,skinTone:ownProfile.skinTone,m3Outfit:{top:ownProfile.m3Outfit.top,bottom:ownProfile.m3Outfit.bottom}};
+            if(role==='host'){expected={action:'create',participantId:own,displayName:ownProfile.name,characterAssetId:ownProfile.characterAssetId,m3Appearance:look,roomName:title,modeId:scope.mode};}
+            else {stage='join_preflight';const one=await canonical(),two=await canonical();checked(hostOnly(one)&&hostOnly(two)&&one.revision===two.revision,'JOIN_CANONICAL_SCOPE');const slot=two.slots?.find(x=>x.state==='open');const slotIndex=slot?.slotIndex??slot?.index;checked(Number.isInteger(slotIndex)&&slotIndex>=1&&slotIndex<=4,'SLOT_SCOPE');expected={action:'join',roomId:room,expectedRevision:two.revision,participantId:own,displayName:ownProfile.name,slotIndex,characterId:ownProfile.characterAssetId,characterAssetId:ownProfile.characterAssetId,m3Appearance:look};}
+            const who2=await auth();checked(who2?.authenticated&&who2.id===actorId&&await cookieOk('signed')&&!handlerFatal,'ACTOR_RECHECK');
+            stage='room_mutation_once';mutationAllowed=true;attempted=true;
+            const result=await page.evaluate(async body=>{try{const r=await fetch('/api/multiplayer/room',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',redirect:'error',body:JSON.stringify(body),signal:AbortSignal.timeout(22000)});const j=await r.json().catch(()=>null);return {status:r.status,ok:j?.ok===true,conflict:j?.conflict===true,snapshot:j?.snapshot??null};}catch{return {status:null,ok:false,conflict:false,snapshot:null};}},expected);mutationAllowed=false;
+            log({role,roomReceipt:{status:result.status,ok:result.ok,conflict:result.conflict},admitted});
+            checked(result.status===200&&result.ok===true&&admitted===1&&!handlerFatal,'ROOM_RECEIPT_UNKNOWN');
+            if(role==='host'){checked(hostOnly(result.snapshot),'CREATE_RECEIPT_SCOPE');room=result.snapshot.roomId;}else checked(both(result.snapshot)&&result.snapshot.roomId===room,'JOIN_RECEIPT_SCOPE');
+            stage='canonical_readback';const post=await canonical();readback=(role==='host'?hostOnly(post):both(post))&&post.roomId===room&&post.revision===result.snapshot.revision;log({role,roomReadback:readback,revision:post?.revision??null});checked(readback,'CANONICAL_SCOPE');
+           }catch(e){log({role,failureStage:stage,errorClass:e?.name??'Error',scopeError:typeof e?.message==='string'&&/^[A-Z_]+$/.test(e.message)?e.message:'other'});}
            finally{
-            pw='';share='';
-            if(page&&authWitness&&!handlerFatal&&!logout){try{const current=await page.evaluate(async()=>{const r=await fetch('/api/auth',{credentials:'same-origin',cache:'no-store',redirect:'error'});const j=await r.json();return {ok:r.ok,authenticated:j.authenticated===true,id:j.user?.id??null};});if(current.ok&&current.authenticated&&current.id===actorId&&logoutAdmitted===0){const receipt=await page.evaluate(async()=>{try{const r=await fetch('/api/auth',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'logout'}),redirect:'error',signal:AbortSignal.timeout(10000)});return r.status;}catch{return null;}});log({cleanupLogoutReceipt:receipt,role});}const x=await page.evaluate(async()=>{const r=await fetch('/api/auth',{credentials:'same-origin',cache:'no-store',redirect:'error'});const j=await r.json();return r.ok&&j.authenticated===false&&j.user===null});logout=x&&await cookieOk('anonymous');}catch{}}
+            pw='';share='';mutationAllowed=false;
+            if(page&&authWitness&&!handlerFatal){try{const before=await auth();if(before?.authenticated&&before.id===actorId){await page.evaluate(async()=>{try{const r=await fetch('/api/auth',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'logout'}),redirect:'error',signal:AbortSignal.timeout(10000)});return r.status;}catch{return null;}});const x=await auth();logout=!!x&&!x.authenticated&&x.id===null&&await cookieOk('anonymous');}}catch{}}
             try{await Promise.all(childClosures);if(ctx){await ctx.close();closed=true;}if(browser)await browser.close();}catch{}
-            const pass=readback&&logout&&closed&&!handlerFatal&&stats.ws>=1&&(role!=='host'||stats.startAdmitted===1);
-            log({pass,role,readback,logout,logoutAdmitted,closed,handlerFatal,stats});if(!pass)process.exitCode=1;
+            const pass=readback&&admitted===1&&closed&&!handlerFatal;
+            log({role,pass,attempted,admitted,readback,logout,closed,handlerFatal,stats});
            }
-          })();
-          '@ | Set-Content -Encoding utf8 'direct-gameplay-driver.cjs'
-          node direct-gameplay-driver.cjs
+           return {ok:readback&&admitted===1&&closed&&!handlerFatal,room,logout};
+          }
+          (async()=>{let share=process.env.DU_QA_SHARE_LINK,hostPw=process.env.DU_QA_HOST_PASSWORD,guestPw=process.env.DU_QA_GUEST_PASSWORD;delete process.env.DU_QA_SHARE_LINK;delete process.env.DU_QA_HOST_PASSWORD;delete process.env.DU_QA_GUEST_PASSWORD;try{checked(share&&hostPw&&guestPw,'INPUT_ABSENT');const first=await runActor('host',hostPw,share,null);hostPw='';if(!first.ok){process.exitCode=1;return;}const second=await runActor('guest',guestPw,share,first.room);guestPw='';share='';log({setupPass:second.ok,hostLogout:first.logout,guestLogout:second.logout});if(!second.ok)process.exitCode=1;}catch(e){log({setupPass:false,errorClass:e?.name??'Error'});process.exitCode=1;}finally{share='';hostPw='';guestPw='';}})();
+          '@ | Set-Content -Encoding utf8 'direct-room-generic-setup.cjs'
+          node direct-room-generic-setup.cjs
           exit $LASTEXITCODE
