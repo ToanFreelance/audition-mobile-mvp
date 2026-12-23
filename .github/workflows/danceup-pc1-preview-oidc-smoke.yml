@@ -45,6 +45,14 @@ jobs:
             let stage='login',failure=null;
             const out={rounds:[],logoutHost:false,logoutGuest:false,sameRoomReplayVerified:false};
             const pages=await Promise.all([hostContext.newPage(),guestContext.newPage()]);
+            pages.forEach((p,i)=>{
+              const t=new WeakMap(), role=i?'guest':'host';let budget=30;
+              p.on('request',r=>{const u=new URL(r.url());if(r.method()!=='GET'||u.origin!==origin)return;const kind=u.pathname==='/api/multiplayer/realtime-config'?'config':u.pathname==='/api/multiplayer/room'&&u.searchParams.get('roomId')===room?'snapshot':null;if(kind)t.set(r,{kind,start:performance.now()});});
+              const note=(event,r,status)=>{const w=t.get(r);if(w&&budget-->0)report({qaTiming:true,role,kind:w.kind,edge:'browser',event,status,ms:Math.round(performance.now()-w.start)});};
+              p.on('response',s=>note('headers',s.request(),s.status()));
+              p.on('requestfinished',r=>note('finished',r,null));
+              p.on('requestfailed',r=>note('failed',r,null));
+            });
             const readAuth=async p=>p.evaluate(async()=>{const r=await fetch('/api/auth',{cache:'no-store',credentials:'same-origin',redirect:'error'});if(!r.ok)return null;const j=await r.json();return {id:j.user?.id??null,authenticated:j.authenticated===true};});
             const observe=async (p,label)=>{try{const b=await p.screenshot({timeout:3500,animations:'allow'});report({localScreenshot:label,sha256:createHash('sha256').update(b).digest('hex'),bytes:b.length});}catch{report({localScreenshot:label,unavailable:true});}};
             try{
@@ -119,7 +127,7 @@ jobs:
            return u.origin===TEST&&runtime.has(u.href);
           }
           function pub(k){if(/^sb_publishable_[A-Za-z0-9_-]+$/.test(k??''))return true;try{return /^ey[^.]+\.[^.]+\.[^.]+$/.test(k??'')&&JSON.parse(Buffer.from(k.split('.')[1],'base64url')).role==='anon';}catch{return false;}}
-          async function installTransport(ctx, origin, mint, {ownedRooms,roomPrefix,canCreate=false}={}){
+          async function installTransport(ctx, origin, mint, {ownedRooms,roomPrefix,canCreate=false,diagRole}={}){
            if(origin!==PREVIEW||typeof mint!=='function'||!(ownedRooms instanceof Set)||!/^QA [a-f0-9]{8} round $/.test(roomPrefix))throw Error('transport_config');
            const stats={app:0,asset:0,ws:0,wsAttempted:0,wsDenied:0,blocked:0,failed:0,cookiePairs:0,fatalCookiePolicy:false,duplicateCreatorPost:false,duplicateRoomCreate:false};const runtime=new Set();const requestedTitles=new Set(),roomReceipts=new Map();let creatorPosts=0, creatorReceipt=null;
            async function captureCreatorReceipt(resp){
@@ -137,11 +145,15 @@ jobs:
            }
            function remember(v){try{if(typeof v!=='string')return;const u=new URL(v,PREVIEW);if(clean(u)&&u.origin===TEST&&/^\/storage\/v1\/object\/(?:sign|public)\//.test(u.pathname))runtime.add(u.href);}catch{}}
            await ctx.routeWebSocket('**/*',ws=>{stats.wsAttempted++;try{const u=new URL(ws.url()), k=u.searchParams.get('apikey');if(clean(u)&&u.origin===TEST.replace('https:','wss:')&&u.pathname==='/realtime/v1/websocket'&&u.searchParams.size===2&&pub(k)&&u.searchParams.get('vsn')==='1.0.0'){ws.connectToServer();stats.ws++;return;}}catch{}stats.blocked++;stats.wsDenied++;return ws.close();});
+           let timingBudget=30;
            await ctx.route('**/*',async route=>{
-             let resp;
+             let resp,kind=null,start=performance.now(),fetchStart=null,fulfillStart=null;
+             const timing=(event,status=null,extra={})=>{if(kind&&timingBudget-->0)console.log(JSON.stringify({qaTiming:true,role:diagRole,kind,edge:'route',event,status,ms:Math.round(performance.now()-start),...extra}));};
              const deny=async()=>{stats.blocked++;await route.abort('blockedbyclient').catch(()=>{});};
              try{
-               const req=route.request(),u=new URL(req.url()),m=req.method(),headers=await req.allHeaders();
+               const req=route.request(),u=new URL(req.url()),m=req.method();
+               if(u.origin===PREVIEW&&m==='GET')kind=u.pathname==='/api/multiplayer/realtime-config'?'config':u.pathname===ROOM&&ownedRooms.has(u.searchParams.get('roomId'))?'snapshot':null;
+               const headers=await req.allHeaders();
                if(u.protocol!=='https:'||!clean(u)||headers['x-vercel-trusted-oidc-idp-token']||headers['x-vercel-protection-bypass']||headers.authorization)return deny();
                if(u.origin!==PREVIEW){
                  if(!/^(GET|HEAD)$/.test(m)||!external(u,runtime)||headers.cookie||headers.apikey)return deny();
@@ -177,7 +189,9 @@ jobs:
                  if(p===ROOM&&u.searchParams.has('roomId')&&!ownedRooms.has(u.searchParams.get('roomId')))return deny();
                }else return deny();
                const outgoing={...headers,'x-vercel-trusted-oidc-idp-token':await mint()};delete outgoing.host;delete outgoing.connection;delete outgoing['content-length'];
+               fetchStart=performance.now();
                resp=await route.fetch({headers:outgoing,maxRedirects:0,maxRetries:0,timeout:22000});
+               timing('upstream',resp.status(),{fetchMs:Math.round(performance.now()-fetchStart)});
                if((resp.status()>=300&&resp.status()<400&&resp.status()!==304)||resp.url()!==u.href)return deny();
                const set=resp.headersArray().filter(h=>h.name.toLowerCase()==='set-cookie');
                if(set.length){
@@ -199,8 +213,10 @@ jobs:
                if(resp.ok()&&p==='/api/music-config'){const x=await resp.json();for(const v of (Array.isArray(x.configs)?x.configs:[x.config]))remember(v?.audioUrl);}
                if(resp.ok()&&p==='/api/stage-runtime'){const x=await resp.json();remember(x?.url);}
                if(p==='/api/account/character'&&m==='POST'&&resp.ok()) await captureCreatorReceipt(resp);
+               fulfillStart=performance.now();
                await route.fulfill({response:resp,headers:out});stats.app++;
-             }catch{stats.failed++;await route.abort('failed').catch(()=>{});}finally{if(resp)await resp.dispose().catch(()=>{});}
+               timing('fulfill',resp.status(),{fulfillMs:Math.round(performance.now()-fulfillStart)});
+             }catch{timing(fulfillStart!==null?'fulfill_failed':fetchStart!==null?'fetch_failed':'before_fetch_failed');stats.failed++;await route.abort('failed').catch(()=>{});}finally{if(resp)await resp.dispose().catch(()=>{});}
            });
            return Object.assign(()=>({...stats}),{getCreatorReceipt:()=>creatorPosts===1&&!stats.duplicateCreatorPost?creatorReceipt:null,getRoomReceipt:title=>!stats.duplicateRoomCreate?roomReceipts.get(title)??null:null});
           }
@@ -344,8 +360,8 @@ jobs:
               return inflight;
             }
             const conf={ownedRooms,roomPrefix:'QA '+roomTag+' round '};
-            const ht=await installTransport(hc,url.origin,mint,{...conf,canCreate:false});
-            const gt=await installTransport(gc,url.origin,mint,conf);
+            const ht=await installTransport(hc,url.origin,mint,{...conf,canCreate:false,diagRole:'host'});
+            const gt=await installTransport(gc,url.origin,mint,{...conf,diagRole:'guest'});
             await Promise.all([hc,gc].map(async c=>{
               const p=await c.newPage();
               const r=await p.goto(url.href,{waitUntil:'domcontentloaded',timeout:25000});
