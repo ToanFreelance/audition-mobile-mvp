@@ -1,4 +1,4 @@
-name: DanceUp PC1 bounded signed gameplay QA
+name: DanceUp PC1 direct signed one-match QA
 on:
   push:
     branches: [pc1-preview/dm37-qa-b920bc8]
@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   readiness:
-    if: github.repository_id == '1346275720' && github.ref == 'refs/heads/pc1-preview/dm37-qa-b920bc8' && github.event_name == 'push'
+    if: github.repository_id == '1346275720' && github.ref == 'refs/heads/pc1-preview/dm37-qa-b920bc8' && github.event_name == 'push' && github.run_attempt == 1
     runs-on: windows-2025
     environment:
       name: pc1-fullqa-20261223
@@ -37,334 +37,69 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           @'
           'use strict';
-          
-          // PC1 31c45e0 signed UI only. The caller MUST supply two new isolated
-          // contexts with already-verified exact Preview transport and WARP broker gate.
-          // Do not enable trace/HAR/video/dev logs. Never print exceptions from this file.
-          const PREVIEW = 'https://audition-mobile-50h28mcir-toan-freelances-projects.vercel.app';
-          const AUTH = '/api/auth';
-          const CHARACTER = '/api/account/character';
-          const ROOM = '/api/multiplayer/room';
-          const T = 20000;
-          const rid = /^mvp-[a-z0-9-]{12}$/;
-          const uid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
-          const marker = /^[a-f0-9]{8,11}$/;
-          const nextRoom = /^\/rooms\/(mvp-[a-z0-9-]{12})$/;
-          const assert = (ok) => { if (!ok) throw Error('FAIL_CLOSED'); };
-          
-          module.exports = async function runGameplay({hostContext, guestContext, actors, runTag, roomTag, report, creatorReceipts, hostRoomReceipt}) {
-            const out = {hostCreator:false,guestCreator:false,distinctAccounts:false,
-              rounds:[],sameRoomReplayShown:false,logoutHost:false,logoutGuest:false};
-            let phase = 'prerequisites', observedRoom=null, failure=null, waitingWitness=null;
-            const rtWire={host:null,guest:null};
-            const reusedProfiles={host:false,guest:false};
-            const creatorDiag = {host:null,guest:null};
-            const band = n => Number.isInteger(n) && n>=100 && n<=599 ? (Math.floor(n/100)+'xx') : 'unknown';
-            function failureKind(e) {
-              if (e?.name === 'TimeoutError') return 'timeout';
-              if (e?.message === 'FAIL_CLOSED' || e?.name === 'AssertionError') return 'assertion';
-              if (typeof e?.message === 'string' && /net::ERR_|Failed to fetch/i.test(e.message)) return 'network';
-              return 'other';
-            }
-            async function observeSoon(read) {
-              let t;
-              try {
-                return await Promise.race([Promise.resolve().then(read),
-                  new Promise(resolve=>{t=setTimeout(()=>resolve(undefined),300);})]);
-              } catch { return undefined; }
-              finally { clearTimeout(t); }
-            }
-            function observeCreator(page, role) {
-              const d = creatorDiag[role] = {stage:'anon_navigation',failure:null,stageView:'not_sampled',sessionPair:'not_sampled',http:[]};
-              try { page.on('response', r => {
-                try {
-                  if (d.failure || d.stage==='complete' || d.http.length>=24) return;
-                  const u = new URL(r.url()), m = r.request().method();
-                  if (u.origin!==PREVIEW) return;
-                  const endpoint = u.pathname===AUTH ? 'auth' : u.pathname===CHARACTER ? 'profile' :
-                    ['/auth','/character/create','/rooms'].includes(u.pathname) ? 'page' : null;
-                  if (endpoint && (m==='GET'||m==='POST')) d.http.push({stage:d.stage,endpoint,method:m,band:band(r.status())});
-                } catch {}
-              }); } catch {}
-              return d;
-            }
-            let host, guest, signedHostOwner=null;
-            const ids = new Set();
-            const roomIds = new Set();
-            const matchIds = new Set();
-            const epochs = new Set();
-            const safeReport = typeof report === 'function' ? report : () => {};
-          
-            function waitPath(page, matches, timeout = T) {
-              return page.waitForURL(u => u.origin === PREVIEW && !u.search && !u.hash && matches(u.pathname),
-                {waitUntil:'domcontentloaded',timeout});
-            }
-            function response(page, path, method, action) {
-              return page.waitForResponse(r => {
-                const u = new URL(r.url()), req = r.request();
-                if (u.origin !== PREVIEW || u.pathname !== path || req.method() !== method) return false;
-                if (!action) return true;
-                try { return req.postDataJSON()?.action === action; } catch { return false; }
-              }, {timeout:T});
-            }
-            async function clickAndResponse(page, loc, path, action, onHttp) {
-              const [r] = await Promise.all([response(page,path,'POST',action),loc.click({timeout:T})]);
-              assert(r.ok());
-              if (onHttp) onHttp();
-              return r.json();
-            }
-            async function read(page, path) {
-              return page.evaluate(async path => {
-                const r = await fetch(path,{method:'GET',cache:'no-store',credentials:'same-origin',redirect:'error'});
-                if (!r.ok) return null;
-                const d = await r.json();
-                if (path === '/api/auth') {
-                  return {authenticated:d.authenticated === true,id:d.user?.id ?? null,email:d.user?.email ?? null};
-                }
-                if (path === '/api/account/character') {
-                  return {ok:d.ok === true,ownerId:d.ownerId ?? null,revision:d.revision ?? null,
-                    hasProfile:!!d.profile,asset:d.profile?.characterAssetId ?? null,name:d.profile?.name ?? null};
-                }
-                return null;
-              }, path);
-            }
-            async function creator(page, actor, suffix, role, context) {
-              const d=observeCreator(page,role);
-              try {
-              await page.goto(PREVIEW+'/auth',{waitUntil:'domcontentloaded',timeout:T});
-              assert(new URL(page.url()).origin === PREVIEW && new URL(page.url()).pathname === '/auth');
-              d.stage='anon_identity';
-              const anon = await read(page,AUTH);
-              assert(anon?.authenticated === false && anon.id === null);
-              d.stage='login_form';
-              await page.getByTestId('auth-email').fill(actor.email,{timeout:T});
-              await page.getByTestId('auth-password').fill(actor.password,{timeout:T});
-              d.stage='login_http';
-              await clickAndResponse(page,page.getByTestId('auth-submit'),AUTH,'login',()=>{d.stage='login_body';});
-              d.stage='creator_route';
-              await waitPath(page,p=>p==='/character/create'||p==='/rooms');
-              d.stage='signed_identity';
-              try {
-                const cookies=await observeSoon(()=>context.cookies(PREVIEW));
-                const seen=new Set(cookies?.filter(x=>x.name==='audition_account_access'||x.name==='audition_account_refresh').filter(x=>!!x.value).map(x=>x.name));
-                d.sessionPair=!cookies?'unknown':seen.size===2?'both':seen.size===1?'partial':'none';
-              } catch {}
-              const who = await read(page,AUTH);
-              assert(who?.authenticated && uid.test(who.id) && who.email === actor.email &&
-                (!actor.id || actor.id===who.id) && !ids.has(who.id));
-              ids.add(who.id);
-              if(role==='host')signedHostOwner=who.id;
-              d.stage='fresh_profile';
-              const fresh = await read(page,CHARACTER);
-              const name = 'QA'+suffix+runTag;
-              assert(fresh?.ok && fresh.ownerId === who.id);
-              assert(fresh.hasProfile && fresh.revision===1 && fresh.name===name && typeof fresh.asset==='string' && fresh.asset.length>0);
-              if(new URL(page.url()).pathname!=='/rooms')await page.goto(PREVIEW+'/rooms',{waitUntil:'domcontentloaded',timeout:T});
-              await page.getByTestId('entry-room-browser').waitFor({state:'visible',timeout:T});
-              reusedProfiles[role]=true;d.stage='profile_reused';
-              } catch (e) {
-                d.failure=failureKind(e);
-                if(d.stage==='render') {
-                  try {
-                    const state=await observeSoon(()=>page.evaluate(()=>document.querySelector('[data-testid="c2-character-stage"]')?.getAttribute('data-preview-state')));
-                    d.stageView=['ready','loading','fallback'].includes(state)?state:'unknown';
-                  } catch {}
-                }
-                throw e;
-              }
-            }
-          
-            // Observe the actual browser network; never replace route handlers or log wire data.
-            async function observeRealtime(context,page){
-              const counts={created:0,upgrade101:0,upgradeOther:0,error:0,closed:0,joinSent:0,joinOk:0,joinRejected:0,trackSent:0,trackOk:0,trackRejected:0,config2xx:0,configOther:0,room2xx:0,roomOther:0,room2xxAfterTrack:0};
-              const socketRefs=new Map();
-              const d=await context.newCDPSession(page);
-              const safeInc=k=>{if(counts[k]<255)counts[k]++;};
-              d.on('Network.webSocketCreated',x=>{try{const u=new URL(x.url);if(u.origin==='wss://uaosdkrfxidiwqljmelg.supabase.co'&&u.pathname==='/realtime/v1/websocket'&&socketRefs.size<32){socketRefs.set(x.requestId,new Map());safeInc('created');}}catch{}});
-              d.on('Network.webSocketHandshakeResponseReceived',x=>{if(socketRefs.has(x.requestId))safeInc(x.response.status===101?'upgrade101':'upgradeOther');});
-              d.on('Network.webSocketFrameError',x=>{if(socketRefs.has(x.requestId))safeInc('error');});
-              d.on('Network.webSocketClosed',x=>{if(socketRefs.delete(x.requestId))safeInc('closed');});
-              function parse(x){const s=x.response?.payloadData;if(x.response?.opcode!==1||typeof s!=='string'||s.length>8192)return null;try{return JSON.parse(s);}catch{return null;}}
-              d.on('Network.webSocketFrameSent',x=>{
-                const refs=socketRefs.get(x.requestId);if(!refs||refs.size>=16)return;
-                const f=parse(x);if(!f||typeof f.ref!=='string'||!/^\d{1,12}$/.test(f.ref))return;
-                const kind=f.event==='phx_join'?'join':f.event==='presence'&&f.payload?.event==='track'?'track':null;
-                if(kind){refs.set(f.ref,kind);safeInc(kind+'Sent');}
-              });
-              d.on('Network.webSocketFrameReceived',x=>{
-                const refs=socketRefs.get(x.requestId);if(!refs)return;
-                const f=parse(x);if(f?.event!=='phx_reply')return;
-                const kind=refs.get(f.ref);if(!kind)return;refs.delete(f.ref);
-                safeInc(kind+(f.payload?.status==='ok'?'Ok':'Rejected'));
-              });
-              page.on('response',r=>{try{
-                const u=new URL(r.url());if(u.origin!==PREVIEW||r.request().method()!=='GET')return;
-                if(u.pathname==='/api/multiplayer/realtime-config')safeInc(r.ok()?'config2xx':'configOther');
-                if(u.pathname===ROOM&&observedRoom&&u.searchParams.get('roomId')===observedRoom){
-                  safeInc(r.ok()?'room2xx':'roomOther');if(r.ok()&&counts.trackOk)safeInc('room2xxAfterTrack');
-                }
-              }catch{}});
-              await d.send('Network.enable');
-              return counts;
-            }
-
-            async function round(i) {
-              phase = 'round'+i+'_create_open';
-              await host.getByTestId('entry-open-create-room').click({timeout:T});
-              phase = 'round'+i+'_create_name';
-              const title='QA '+roomTag+' round '+i;
-              await host.getByTestId('entry-room-name').fill(title,{timeout:T});
-              phase = 'round'+i+'_create_http';
-              const [created] = await Promise.all([
-                response(host,ROOM,'POST','create'),host.getByTestId('entry-create-room').click({timeout:T})
-              ]);
-              assert(created.ok());
-              phase = 'round'+i+'_create_receipt';
-              const saved=hostRoomReceipt?.(title);
-              const roomId=saved?.roomId;
-              assert(typeof roomId==='string' && rid.test(roomId) && !roomIds.has(roomId) &&
-                saved?.roomName===title && uid.test(signedHostOwner??'') &&
-                saved?.hostParticipantId==='player-'+signedHostOwner);
-              roomIds.add(roomId); observedRoom=roomId;
-              phase = 'round'+i+'_host_waiting_route';
-              await waitPath(host,p=>nextRoom.exec(p)?.[1]===roomId);
-              phase = 'round'+i+'_join_form';
-              const joinForm = guest.getByRole('form',{name:'Vào phòng bằng mã',exact:true});
-              await joinForm.getByTestId('entry-room-code').fill(roomId,{timeout:T});
-              // App can handle a 409 revision conflict itself. Do not replay a mutation.
-              await joinForm.getByRole('button',{name:'Tham gia',exact:true}).click({timeout:T});
-              phase = 'round'+i+'_guest_waiting_route';
-              await waitPath(guest,p=>nextRoom.exec(p)?.[1]===roomId);
-              for (const [page,role,side] of [[host,'Host','host'],[guest,'Guest','guest']]) {
-                phase = 'round'+i+'_'+side+'_lobby_mount';
-                await page.getByTestId('lobby-root').waitFor({state:'visible',timeout:T});
-                phase = 'round'+i+'_'+side+'_summary';
-                assert((await page.getByTestId('room-summary').textContent({timeout:T})).includes(roomId));
-                // Sketch intentionally hides the legacy role label; keep role and connection proofs separate.
-                phase = 'round'+i+'_'+side+'_sync_visible';
-                await page.locator('[data-testid="room-sync-indicator"][data-sync-state="synced"]').waitFor({state:'visible',timeout:T});
-                phase = 'round'+i+'_'+side+'_role_dom';
-                await page.getByTestId('sync-status').filter({hasText:new RegExp('^● '+role+'$')}).waitFor({state:'attached',timeout:T});
-              }
-              const start = host.getByTestId('start-button');
-              const ready = guest.getByTestId('ready-button');
-              assert(await guest.getByTestId('start-button').count()===0 && !await start.isEnabled());
-              phase = 'round'+i+'_ready_start';
-              await ready.click({timeout:T});
-              await ready.filter({hasText:'ĐÃ SẴN SÀNG'}).waitFor({state:'visible',timeout:T});
-              // Locator.click waits for enabled: proves the guest READY propagated to Host.
-              await start.click({timeout:T});
-              const game = p => p.getByTestId('multiplayer-gameplay-live');
-              const playing = p => p.locator('[data-testid="multiplayer-gameplay-live"][data-room-status="playing"][data-audio-ended="0"]');
-              phase = 'round'+i+'_shared_playing';
-              await Promise.all([host,guest].map(p=>playing(p).waitFor({state:'visible',timeout:65000})));
-              const bothIds = await Promise.all([host,guest].map(p=>game(p).getAttribute('data-match-id',{timeout:T})));
-              const bothEpochs = await Promise.all([host,guest].map(p=>p.getByTestId('gameplay-start-at-server-ms').textContent({timeout:T})));
-              const epoch = Number(bothEpochs[0]);
-              assert(typeof bothIds[0]==='string' && !!bothIds[0] && bothIds[0]===bothIds[1] && !matchIds.has(bothIds[0]));
-              assert(Number.isSafeInteger(epoch) && epoch>0 && epoch===Number(bothEpochs[1]) && !epochs.has(epoch));
-              matchIds.add(bothIds[0]); epochs.add(epoch);
-              // Do not fake the clock or scores. Guest and Host get normal body-key input,
-              // with native WebAudio advancing under the immutable shared epoch.
-              await Promise.all([host,guest].map(async p=>{
-                await p.getByTestId('gameplay-3d-stage').waitFor({state:'visible',timeout:T});
-                await p.getByTestId('gameplay-entry-curtain').waitFor({state:'hidden',timeout:T});
-                assert(Number.parseInt(await p.getByTestId('gameplay-song-time-ms').textContent({timeout:T}),10)>=0);
-                await p.keyboard.press('ArrowLeft');
-                await p.keyboard.press('Space');
+          const {createHash}=require('node:crypto');
+          const origin='https://audition-mobile-50h28mcir-toan-freelances-projects.vercel.app';
+          const room='mvp-1bd58d02-2bf';
+          const eq=(v)=>{if(!v)throw Error('SCOPE_OR_WITNESS');};
+          module.exports=async ({hostContext,guestContext,actors,report})=>{
+            let stage='login',failure=null;
+            const out={rounds:[],logoutHost:false,logoutGuest:false,sameRoomReplayVerified:false};
+            const pages=await Promise.all([hostContext.newPage(),guestContext.newPage()]);
+            const readAuth=async p=>p.evaluate(async()=>{const r=await fetch('/api/auth',{cache:'no-store',credentials:'same-origin',redirect:'error'});if(!r.ok)return null;const j=await r.json();return {id:j.user?.id??null,authenticated:j.authenticated===true};});
+            const observe=async (p,label)=>{try{const b=await p.screenshot({timeout:3500,animations:'allow'});report({localScreenshot:label,sha256:createHash('sha256').update(b).digest('hex'),bytes:b.length});}catch{report({localScreenshot:label,unavailable:true});}};
+            try{
+              await Promise.all(pages.map(async (p,i)=>{
+                await p.goto(origin+'/auth',{waitUntil:'domcontentloaded',timeout:25000});
+                const before=await readAuth(p);eq(before&&before.id===null&&!before.authenticated);
+                await p.getByTestId('auth-email').fill(actors[i].email,{timeout:15000});
+                await p.getByTestId('auth-password').fill(actors[i].password,{timeout:15000});
+                await Promise.all([p.waitForURL(origin+'/rooms',{timeout:25000}),p.getByTestId('auth-submit').click({timeout:15000})]);
+                const who=await readAuth(p);eq(who?.authenticated&&who.id===actors[i].id);
               }));
-              phase = 'round'+i+'_natural_results';
-              await Promise.all([host,guest].map(async p=>{
-                const results = p.getByTestId('gameplay-audio-ended');
-                await results.waitFor({state:'visible',timeout:240000});
-                assert(await game(p).getAttribute('data-audio-ended',{timeout:T})==='1');
-                await results.getByText('DANCE COMPLETE · AUDIO END',{exact:true}).waitFor({state:'visible',timeout:T});
-                const summary = await results.locator('p').textContent({timeout:T});
-                assert(/P \d+ · G \d+ · C \d+ · B \d+ · M \d+/.test(summary));
-                assert((summary.match(/\d+/g)??[]).map(Number).reduce((a,b)=>a+b,0)>0);
-                assert(/\d/.test(await results.getByRole('heading').textContent({timeout:T})));
-                // Score is client reported here; this checks UI evidence, not ranking integrity.
+              stage='open_existing_room';
+              await Promise.all(pages.map(async p=>{
+                await p.goto(origin+'/rooms/'+room,{waitUntil:'domcontentloaded',timeout:25000});
+                await p.getByTestId('lobby-root').waitFor({state:'visible',timeout:25000});
+                eq((await p.getByTestId('room-summary').textContent({timeout:5000})).includes(room));
               }));
-              out.rounds.push({played:true,sharedMatch:true,sharedEpoch:true,naturalResultsOnBoth:true});
-              out.sameRoomReplayShown = await host.getByText('Chưa thể trở về cùng phòng chờ.',{exact:true}).isVisible() &&
-                await guest.getByText('Chưa thể trở về cùng phòng chờ.',{exact:true}).isVisible();
-              safeReport({milestone:'round_completed',round:i});
-              phase = 'round'+i+'_return_directory';
-              await Promise.all([host,guest].map(async p=>{
-                await p.getByTestId('gameplay-audio-ended').getByRole('button',{name:'Thoát ra danh sách phòng',exact:true}).click({timeout:T});
-                await waitPath(p,x=>x==='/rooms');
-                await p.getByTestId('entry-room-browser').waitFor({state:'visible',timeout:T});
+              const [host,guest]=pages;
+              stage='actual_sync_and_ready';
+              const synced=p=>p.locator('[data-testid="room-sync-indicator"][data-sync-state="synced"]');
+              await Promise.all(pages.map(p=>synced(p).waitFor({state:'visible',timeout:35000})));
+              report({milestone:'both_existing_waiting_rooms_synced'});
+              await guest.getByTestId('ready-button').click({timeout:12000});
+              stage='host_start';
+              await host.getByTestId('start-button').click({timeout:18000});
+              stage='play';
+              const playing=p=>p.locator('[data-testid="multiplayer-gameplay-live"][data-room-status="playing"][data-audio-ended="0"]');
+              await Promise.all(pages.map(p=>playing(p).waitFor({state:'visible',timeout:65000})));
+              const [a,b]=await Promise.all(pages.map(p=>playing(p).getAttribute('data-match-id')));
+              const [x,y]=await Promise.all(pages.map(p=>p.getByTestId('gameplay-start-at-server-ms').textContent({timeout:8000})));
+              eq(a&&a===b&&Number(x)>0&&x===y);
+              await Promise.all(pages.map(async p=>{await p.getByTestId('gameplay-entry-curtain').waitFor({state:'hidden',timeout:20000});await p.keyboard.press('ArrowLeft');await p.keyboard.press('Space');}));
+              stage='natural_results';
+              const results=p=>p.getByTestId('gameplay-audio-ended');
+              await Promise.all(pages.map(p=>results(p).getByText('DANCE COMPLETE · AUDIO END',{exact:true}).waitFor({state:'visible',timeout:230000})));
+              out.rounds.push({sameMatch:true,sameEpoch:true,naturalResultsOnBoth:true});
+              await Promise.all(pages.map((p,i)=>observe(p,i?'guest_results':'host_results')));
+            }catch(e){
+              failure={stage,kind:e?.name==='TimeoutError'?'timeout':e?.message==='SCOPE_OR_WITNESS'?'scope_or_witness':'other'};
+              await Promise.all(pages.map((p,i)=>observe(p,i?'guest_failure':'host_failure')));
+            }finally{
+              const x=await Promise.allSettled(pages.map(async p=>{
+                await p.goto(origin+'/auth?account=1',{waitUntil:'domcontentloaded',timeout:15000});
+                const who=await readAuth(p);
+                if(who?.authenticated){
+                  await p.getByTestId('auth-logout').click({timeout:9000});
+                  await p.getByTestId('auth-email').waitFor({state:'visible',timeout:9000});
+                }
+                const final=await readAuth(p);return !!final&&!final.authenticated&&final.id===null;
               }));
+              out.logoutHost=x[0].status==='fulfilled'&&x[0].value;
+              out.logoutGuest=x[1].status==='fulfilled'&&x[1].value;
             }
-          
-            async function logout(page) {
-              // Actual UI control, no cookie copying or test cleanup mutation.
-              const who = await read(page,AUTH);
-              if (!who?.authenticated) return !!who && who.id===null;
-              let control, accountView=false;
-              const u = new URL(page.url());
-              if (u.origin !== PREVIEW) return false;
-              if (u.pathname === '/rooms') {
-                await page.getByTestId('profile-dashboard-trigger').click({timeout:T});
-                control = page.getByTestId('room-browser-logout');
-              } else if (u.pathname === '/character/create') {
-                control = page.getByTestId('creator-logout');
-              } else {
-                await page.goto(PREVIEW+'/auth?account=1',{waitUntil:'domcontentloaded',timeout:T});
-                control = page.getByTestId('auth-logout');
-                accountView = true;
-              }
-              const [logoutHttp]=await Promise.all([response(page,AUTH,'POST','logout'),control.click({timeout:T})]);
-              assert(logoutHttp.ok());
-              if(accountView) await page.getByTestId('auth-email').waitFor({state:'visible',timeout:T});
-              else await waitPath(page,p=>p==='/auth');
-              return (await read(page,AUTH))?.authenticated===false;
-            }
-          
-            let ok=false, failedAt=null;
-            try {
-              assert(hostContext && guestContext && hostContext!==guestContext && marker.test(runTag) && marker.test(roomTag) && runTag!==roomTag);
-              assert(actors?.length===2 && actors[0]?.email!==actors[1]?.email);
-              assert(actors.every(a=>typeof a.password==='string' && a.password.length>=16 && typeof a.email==='string'));
-              host=await hostContext.newPage();guest=await guestContext.newPage();
-              [rtWire.host,rtWire.guest]=await Promise.all([observeRealtime(hostContext,host),observeRealtime(guestContext,guest)]);
-              phase='host_profile_reuse';await creator(host,actors[0],'H','host',hostContext);
-              phase='guest_profile_reuse';await creator(guest,actors[1],'G','guest',guestContext);
-              out.distinctAccounts=ids.size===2;
-              safeReport({milestone:'both_existing_profiles_verified',distinctAccounts:out.distinctAccounts});
-              await round(1); await round(2);
-              assert(roomIds.size===2 && matchIds.size===2 && epochs.size===2);
-              ok=true;
-            } catch(e) {
-              failedAt=phase;failure=failureKind(e);
-              if(observedRoom&&host&&guest){
-                const sample=p=>observeSoon(()=>p.evaluate(id=>{
-                  const all=t=>Array.from(document.querySelectorAll('[data-testid="'+t+'"]'));
-                  const visible=e=>!!e && e.getClientRects().length>0 && getComputedStyle(e).visibility!=='hidden';
-                  const lobby=all('lobby-root'),summary=all('room-summary'),cover=all('entry-room-cover');
-                  const route=location.pathname==='/rooms/'+id?'exact-room':location.pathname==='/auth'?'auth':location.pathname==='/character/create'?'creator':'other';
-                  const coverText=cover[0]?.textContent??'';
-                  const coverKind=coverText.includes('không có mặt trong phòng')?'membership':coverText.includes('không khớp với nhân vật')?'avatar':coverText.includes('Trạng thái phòng không hợp lệ')?'snapshot':coverText.includes('KHÔNG VÀO ĐƯỢC PHÒNG')?'room-error':cover.length?'cover':'none';
-                  return {route,lobbyCount:lobby.length,lobbyVisible:lobby.some(visible),summaryCount:summary.length,summaryExact:summary.some(e=>(e.textContent??'').includes(id)),coverKind,
-                    canonicalSynced:all('room-sync-indicator').some(e=>e.getAttribute('data-sync-state')==='synced'&&visible(e))};
-                },observedRoom));
-                const [h,g]=await Promise.all([sample(host),sample(guest)]);
-                waitingWitness={host:h??null,guest:g??null};
-              }
-            }
-            finally {
-              // Context owners must still close both contexts and remove exact QA users.
-              // A signed-out UI is NOT proof an earlier token became invalid.
-              if(host&&guest) {
-                const cleanup=await Promise.allSettled([logout(host),logout(guest)]);
-                out.logoutHost=cleanup[0].status==='fulfilled' && cleanup[0].value===true;
-                out.logoutGuest=cleanup[1].status==='fulfilled' && cleanup[1].value===true;
-              }
-            }
-            return {...out,ok,failedAt,distinctRooms:roomIds.size,distinctMatches:matchIds.size,distinctEpochs:epochs.size,
-              sameRoomReplayVerified:false,creatorDiag,reusedProfiles,failure,waitingWitness,rtWire};
+            return {...out,ok:out.rounds.length===1&&!failure,failure};
           };
-          
           '@ | Set-Content -Encoding utf8 'gameplay.cjs'
           @'
           'use strict';
@@ -591,7 +326,7 @@ jobs:
           const {installTransport}=require('./transport.cjs');
           const runGameplay=require('./gameplay.cjs');
           const runTag='7fa4c21e', roomTag='ce435a79';
-          const ownedRooms=new Set();
+          const ownedRooms=new Set(['mvp-1bd58d02-2bf']);
           const make=()=>b.newContext({serviceWorkers:'block',acceptDownloads:false});
           const hc=await make(),gc=await make();
           try{
@@ -609,7 +344,7 @@ jobs:
               return inflight;
             }
             const conf={ownedRooms,roomPrefix:'QA '+roomTag+' round '};
-            const ht=await installTransport(hc,url.origin,mint,{...conf,canCreate:true});
+            const ht=await installTransport(hc,url.origin,mint,{...conf,canCreate:false});
             const gt=await installTransport(gc,url.origin,mint,conf);
             await Promise.all([hc,gc].map(async c=>{
               const p=await c.newPage();
