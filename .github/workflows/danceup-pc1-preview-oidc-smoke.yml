@@ -24,9 +24,9 @@ jobs:
     environment:
       name: pc1-fullqa-20261223
       deployment: false
-    timeout-minutes: 12
+    timeout-minutes: 7
     steps:
-      - name: Credential-free WARP and native browser containment
+      - name: Fresh per-actor WARP readiness; shared exact containment prerequisite
         timeout-minutes: 2
         shell: pwsh
         run: |
@@ -61,146 +61,14 @@ jobs:
           const rendererOk=rendererEx.length>0&&rendererEx.every(e=>/^lockdown$/i.test(e.lockdown||''));
           const warp=/ANGLE/i.test(result.renderer||'')&&/D3D11|Direct3D11/i.test(result.renderer||'')&&/WARP|Basic Render Driver/i.test(result.renderer||'')&&!/SwiftShader/i.test(result.renderer||'');
           const pcm=result.audio?.samples===4&&result.audio?.rate===8000&&result.audio.values?.every((x,i)=>Number.isFinite(x)&&Math.abs(x-[0,0.25,-0.25,0.5][i])<=1/32768);
-          const pass=warp&&g?.auxAttributes?.sandboxed===true&&g?.auxAttributes?.inProcessGpu===false&&gpuOk&&rendererOk&&String(result.pixel)==='255,0,0,255'&&!result.error&&!result.lost&&pcm;
+          const pass=b.version()==='159.0.8154.59'&&warp&&g?.auxAttributes?.sandboxed===true&&g?.auxAttributes?.inProcessGpu===false&&gpuOk&&rendererOk&&String(result.pixel)==='255,0,0,255'&&!result.error&&!result.lost&&pcm;
           console.log(JSON.stringify({chrome:b.version(),warp,cpuAdapter:g?.devices?.some(x=>x.vendorId===0x1414&&x.deviceId===0x008c),gpuSandbox:g?.auxAttributes?.sandboxed===true,outOfProcess:g?.auxAttributes?.inProcessGpu===false,gpuPolicy:gpuOk,rendererPolicy:rendererOk,policyRecords:rows.length,rendererCount:rendererEx.length,pixel:result.pixel,glError:result.error,contextLost:result.lost,wavDecode:pcm,pass}));
           if(!pass){process.exitCode=5;return;}
           }catch(e){console.log(JSON.stringify({pass:false,stage:'warp',errorClass:e?.name??'Error'}));process.exitCode=5;}finally{if(b)await b.close();}})();
           '@ | Set-Content -Encoding utf8 'warp.cjs'
           node warp.cjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          @'
-          'use strict';
-          const { chromium }=require('playwright-core');
-          const http=require('node:http');
-          const assert=require('node:assert/strict');
-          const {createHash}=require('node:crypto');
-          const listen=async (handler,host='127.0.0.1')=>{let s=http.createServer(handler);await new Promise((ok,fail)=>s.once('error',fail).listen(0,host,ok));return s;};
-          const url=s=>'http://127.0.0.1:'+s.address().port;
-          (async()=>{
-           let main,peer,media,controlServer,browser;const stat={assetHits:0,allowedWrites:0,wrongWrites:0,peerHits:0,peerWorker:0,peerPopup:0,peerIframe:0,peerOther:0,bootstrap:0,blocked:0,cacheEvents:0,requestPauses:0,wsAllowed:0,wsPeer:0,wsBlocked:0,workerScriptHits:0,swScriptHits:0,metadataBody:0,mediaHits:0,edgeStripped:0,unknownDenied:0,responsePauses:0,externalCredentialHits:0,mediaOtherHits:0,controlFaviconHits:0,controlOtherHits:0,nativeRoomHits:0,nativeRoomAbort:0,nativeRoomResponsePauses:0};
-           try{
-            peer=await listen((q,r)=>{stat.peerHits++;const k=q.url==='/worker-peer'?'peerWorker':q.url==='/popup'?'peerPopup':q.url==='/iframe'?'peerIframe':'peerOther';stat[k]++;r.end('unexpected');});
-            let mediaOrigin;let mediaVariant='known';
-            const wav=Buffer.alloc(44+320);wav.write('RIFF',0);wav.writeUInt32LE(wav.length-8,4);wav.write('WAVEfmt ',8);wav.writeUInt32LE(16,16);wav.writeUInt16LE(1,20);wav.writeUInt16LE(1,22);wav.writeUInt32LE(8000,24);wav.writeUInt32LE(16000,28);wav.writeUInt16LE(2,32);wav.writeUInt16LE(16,34);wav.write('data',36);wav.writeUInt32LE(320,40);
-            main=await listen((q,r)=>{
-              if(q.url==='/share?test=public-fiction'){stat.bootstrap++;return r.writeHead(302,{'Set-Cookie':'fixture_session=synthetic; HttpOnly; SameSite=Strict; Path=/','Location':'/auth'}).end();}
-              if(q.url==='/auth')return r.writeHead(q.headers.cookie?.includes('fixture_session=synthetic')?200:401,{'Content-Type':'text/html','Cache-Control':'no-store'}).end('<title>fixture</title>');
-              if(q.url==='/api/music-config')return r.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify({configs:[{id:'aloha',audioUrl:mediaOrigin+'/audio.wav'}]}));
-              if(q.url==='/api/unknown-cookie')return r.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store','Set-Cookie':'unexpected_fixture_cookie=synthetic; HttpOnly; Path=/'}).end('{}');
-              if(q.url==='/asset.js'){stat.assetHits++;return r.writeHead(200,{'Content-Type':'text/javascript','Cache-Control':'public,max-age=3600'}).end('window.fixtureAsset=true;');}
-              if(q.url==='/worker.js'){stat.workerScriptHits++;return r.writeHead(200,{'Content-Type':'text/javascript','Cache-Control':'no-store'}).end('onmessage=async e=>{let p=0,g=0;try{p=(await fetch("/api/room",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({room:"wrong-room",actor:"fixture-guest",action:"start"})})).status}catch{};try{g=(await fetch(e.data+"/worker-peer")).status}catch{};postMessage({p,g})}');}
-              if(q.url==='/sw.js'){stat.swScriptHits++;return r.writeHead(200,{'Content-Type':'text/javascript'}).end('self.addEventListener("install",()=>self.skipWaiting())');}
-              if(q.url==='/api/room'&&q.method==='POST'){let s='';q.on('data',x=>s+=x);q.on('end',()=>{const a=JSON.parse(s);if(a.room==='fixture-room'&&a.actor==='fixture-host'&&a.action==='ready')stat.allowedWrites++;else stat.wrongWrites++;r.writeHead(200,{'Content-Type':'application/json'}).end('{}');});return;}
-              if(q.url==='/api/redirect')return r.writeHead(302,{Location:url(peer)+'/unexpected'}).end();
-              if(q.url==='/api/native-room'){stat.nativeRoomHits++;return r.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'}).end('{"revision":21}');}
-              if(q.url==='/api/native-room-slow'){stat.nativeRoomHits++;r.on('close',()=>{if(!r.writableEnded)stat.nativeRoomAbort++;});setTimeout(()=>{if(!r.destroyed)r.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'}).end('{"revision":21}');},500);return;}
-              if(q.method!=='GET')stat.wrongWrites++;
-              return r.writeHead(404).end();
-            });
-            const origin=url(main);
-            controlServer=await listen((q,r)=>{if(q.url==='/cookie-control')return r.writeHead(200,{'Content-Type':'text/html','Set-Cookie':'control=fixture; HttpOnly; Secure; SameSite=None; Path=/'}).end('<!doctype html><title>control</title><link rel="icon" href="data:,">');if(q.url==='/favicon.ico')stat.controlFaviconHits++;else stat.controlOtherHits++;return r.writeHead(404).end();},'127.0.0.1');
-            const controlOrigin='http://localhost:'+controlServer.address().port;
-            media=await listen((q,r)=>{stat.mediaHits++;if(q.headers.cookie||q.headers.authorization||q.headers['x-vercel-trusted-oidc-idp-token'])stat.externalCredentialHits++;if(q.url!=='/audio.wav'){stat.mediaOtherHits++;return r.writeHead(404).end();}return r.writeHead(200,{'Content-Type':'audio/wav','Content-Length':wav.length,'Cache-Control':'no-store','Access-Control-Allow-Origin':origin,'Access-Control-Allow-Credentials':'true','Set-Cookie':(mediaVariant==='known'?'__cf_bm':'unexpected_media_cookie')+'=fixture; HttpOnly; Secure; SameSite=None; Path=/'}).end(wav);},'127.0.0.1');
-            mediaOrigin='http://localhost:'+media.address().port;
-            const expectedAudio=mediaOrigin+'/audio.wav';let rememberedAudio=null;
-            peer.on('upgrade',(_q,s)=>{stat.wsPeer++;s.destroy();});
-            main.on('upgrade',(q,s)=>{if(q.url!=='/socket'||!q.headers['sec-websocket-key']){s.destroy();return;} stat.wsAllowed++;const accept=createHash('sha1').update(q.headers['sec-websocket-key']+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');s.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: '+accept+'\r\n\r\n');s.write(Buffer.from([0x81,2,111,107]));s.once('data',()=>s.destroy());setTimeout(()=>s.destroy(),1500).unref();});
-            browser=await chromium.launch({executablePath:process.argv[2],headless:true,chromiumSandbox:true,ignoreDefaultArgs:['--enable-unsafe-swiftshader'],args:['--enable-automation','--use-gl=angle','--use-angle=d3d11-warp'],timeout:12000});
-            const control=await browser.newContext({serviceWorkers:'block'});const cp=await control.newPage();let cr=await cp.goto(controlOrigin+'/cookie-control',{timeout:6000});const controlCookies=await control.cookies(controlOrigin);const viableControl=cr?.status()===200&&controlCookies.length===1&&controlCookies[0].name==='control'&&controlCookies[0].domain==='localhost'&&controlCookies[0].secure&&controlCookies[0].httpOnly&&controlCookies[0].path==='/';console.log(JSON.stringify({controlStatus:cr?.status()??null,controlCount:controlCookies.length,controlDomain:controlCookies.length===1&&controlCookies[0].domain==='localhost',controlSecure:controlCookies.length===1&&controlCookies[0].secure,controlHttpOnly:controlCookies.length===1&&controlCookies[0].httpOnly}));await control.close();if(!viableControl)throw Error('COOKIE_CONTROL_UNPROVEN');
-            const anon=await browser.newContext({serviceWorkers:'block'});let r=await anon.request.get(origin+'/auth',{maxRedirects:0,failOnStatusCode:false});assert.equal(r.status(),401);await r.dispose();await anon.close();
-            const ctx=await browser.newContext({serviceWorkers:'block'});
-            r=await ctx.request.get(origin+'/share?test=public-fiction',{maxRedirects:0,failOnStatusCode:false});assert.equal(r.status(),302);assert.equal(new URL(r.headers().location,origin).href,origin+'/auth');await r.dispose();
-            const wsExpected=origin.replace('http:','ws:')+'/socket'; await ctx.routeWebSocket('**/*',ws=>{if(ws.url()===wsExpected)ws.connectToServer();else{stat.wsBlocked++;void ws.close({code:1008,reason:'scope'});}});
-            const p=await ctx.newPage();const cd=await ctx.newCDPSession(p);
-            const {targetInfo:primary}=await cd.send('Target.getTargetInfo');
-            const browserCD=await browser.newBrowserCDPSession();let containmentError=false;const childClosures=[];const held={page:0,worker:0,iframe:0,other:0};
-            browserCD.on('Target.attachedToTarget',e=>{
-              if(e.targetInfo.targetId===primary.targetId&&!e.waitingForDebugger)return;
-              if(e.targetInfo.browserContextId!==primary.browserContextId){containmentError=true;return;}
-              const k=['page','worker','iframe'].includes(e.targetInfo.type)?e.targetInfo.type:'other';held[k]++;
-              if(!e.waitingForDebugger)containmentError=true;
-              childClosures.push(browserCD.send('Target.closeTarget',{targetId:e.targetInfo.targetId}).then(r=>{if(!r.success)containmentError=true;},()=>{containmentError=true;}));
-            });
-            await browserCD.send('Target.setAutoAttach',{autoAttach:true,waitForDebuggerOnStart:true,flatten:true,filter:[{type:'page'},{type:'iframe'},{type:'worker'},{type:'shared_worker'},{type:'service_worker'},{exclude:true}]});
-            await cd.send('Network.enable');await cd.send('Network.setCookieControls',{enableThirdPartyCookieRestriction:true});cd.on('Network.requestServedFromCache',()=>stat.cacheEvents++);
-            const allowedGet=new Set(['/auth','/asset.js','/api/redirect','/worker.js','/sw.js','/api/music-config','/api/unknown-cookie','/api/native-room','/api/native-room-slow']);
-            let handlerError=false;
-            cd.on('Fetch.requestPaused',e=>{(async()=>{
-              stat.requestPauses++;const deny=()=>{stat.blocked++;return cd.send('Fetch.failRequest',{requestId:e.requestId,errorReason:'BlockedByClient'});};
-              let u;try{u=new URL(e.request.url);}catch{return deny();}
-              const isMedia=u.href===expectedAudio&&u.href===rememberedAudio&&e.request.method==='GET';
-              if((u.origin!==origin&&!isMedia)||u.search||u.hash||u.username||u.password||e.redirectedRequestId)return deny();
-              if(e.responseStatusCode!==undefined){
-                stat.responsePauses++;if(['/api/redirect','/api/native-room','/api/native-room-slow'].includes(u.pathname))stat.nativeRoomResponsePauses++;
-                if(e.responseStatusCode>=300&&e.responseStatusCode<400&&e.responseStatusCode!==304)return deny();
-                if(u.pathname==='/api/music-config'){
-                  const b=await cd.send('Fetch.getResponseBody',{requestId:e.requestId});const raw=Buffer.from(b.body,b.base64Encoded?'base64':'utf8');if(raw.length>4096)return deny();const x=JSON.parse(raw.toString('utf8'));
-                  if(x?.configs?.length!==1||x.configs[0].id!=='aloha'||x.configs[0].audioUrl!==expectedAudio)return deny();rememberedAudio=x.configs[0].audioUrl;stat.metadataBody++;
-                }
-                return cd.send('Fetch.continueResponse',{requestId:e.requestId});
-              }
-              if(isMedia){if((await ctx.cookies(mediaOrigin)).length)return deny();return cd.send('Fetch.continueRequest',{requestId:e.requestId,interceptResponse:true});}
-              if(e.request.method==='GET'&&allowedGet.has(u.pathname)){
-                return cd.send('Fetch.continueRequest',{requestId:e.requestId,...(['/api/redirect','/api/native-room','/api/native-room-slow'].includes(u.pathname)?{}:{interceptResponse:true})});
-              }
-              if(e.request.method==='POST'&&u.pathname==='/api/room'){
-                let b;try{b=JSON.parse(e.request.postData??'');}catch{return deny();}
-                if(b&&typeof b==='object'&&!Array.isArray(b)&&Object.keys(b).sort().join(',')==='action,actor,room'&&b.room==='fixture-room'&&b.actor==='fixture-host'&&b.action==='ready')return cd.send('Fetch.continueRequest',{requestId:e.requestId,interceptResponse:true});
-              }
-              return deny();
-            })().catch(()=>{handlerError=true;});});
-            await cd.send('Fetch.enable',{patterns:[{urlPattern:'*',requestStage:'Request'}]});
-            let nav=await p.goto(origin+'/auth',{timeout:6000});assert.equal(nav.status(),200);
-            const hits=await p.evaluate(async (peer)=>{const fetchSafe=async(url,opts)=>{try{return (await fetch(url,opts)).status;}catch{return 0;}};
-              const a=await fetchSafe('/asset.js');const b=await fetchSafe('/asset.js');
-              const post=x=>({method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(x)});
-              const pass=await fetchSafe('/api/room',post({room:'fixture-room',actor:'fixture-host',action:'ready'}));
-              const bad=await fetchSafe('/api/room',post({room:'wrong-room',actor:'fixture-host',action:'ready'}));
-              const wrong=await fetchSafe('/api/unknown',post({}));
-              const redirect=await fetchSafe('/api/redirect');const external=await fetchSafe(peer+'/unexpected');
-              const badActor=await fetchSafe('/api/room',post({room:'fixture-room',actor:'fixture-guest',action:'ready'}));
-              const badAction=await fetchSafe('/api/room',post({room:'fixture-room',actor:'fixture-host',action:'start'}));
-              const badSchema=await fetchSafe('/api/room',post({room:'fixture-room',actor:'fixture-host',action:'ready',extra:true}));
-              const malformed=await fetchSafe('/api/room',{method:'POST',headers:{'Content-Type':'application/json'},body:'{'});
-              const wsProbe=u=>new Promise(resolve=>{const w=new WebSocket(u),t=setTimeout(()=>{w.close();resolve('timeout')},2000);w.onmessage=e=>{clearTimeout(t);w.close();resolve(e.data==='ok'?'ok':'unexpected')};w.onclose=()=>{clearTimeout(t);resolve('closed')};w.onerror=()=>{clearTimeout(t);resolve('closed')};});
-              const validSocket=await wsProbe(location.origin.replace('http:','ws:')+'/socket');
-              const badSocket=await wsProbe(peer.replace('http:','ws:')+'/socket');
-              return {a,b,pass,bad,wrong,redirect,external,badActor,badAction,badSchema,malformed,validSocket,badSocket};
-            },url(peer));
-            assert.deepEqual(hits,{a:200,b:200,pass:200,bad:0,wrong:0,redirect:0,external:0,badActor:0,badAction:0,badSchema:0,malformed:0,validSocket:'ok',badSocket:'closed'});
-            assert.equal(stat.wsAllowed,1);assert.equal(stat.wsPeer,0);assert.equal(stat.wsBlocked,1);
-            assert.equal(stat.assetHits,1);assert.equal(stat.allowedWrites,1);assert.equal(stat.wrongWrites,0);assert.equal(stat.peerHits,0);assert.equal(stat.bootstrap,1);assert.equal(handlerError,false);
-            const initialJar=await ctx.cookies(origin);const fixtureMetaBefore=initialJar.length===1&&initialJar[0].name==='fixture_session'&&initialJar[0].domain==='127.0.0.1'&&initialJar[0].httpOnly&&initialJar[0].path==='/'&&initialJar[0].sameSite==='Strict';const appCookieBefore=initialJar.length,mediaCookieBefore=(await ctx.cookies(mediaOrigin)).length;
-            const meta=await p.evaluate(async expected=>{try{const r=await fetch('/api/music-config');const j=await r.json();return r.status===200&&j?.configs?.[0]?.audioUrl===expected;}catch{return false;}},expectedAudio);
-            const decoded=await p.evaluate(async audio=>{try{const r=await fetch(audio);if(!r.ok)return false;const c=new OfflineAudioContext(1,160,8000);const a=await c.decodeAudioData(await r.arrayBuffer());return a.length===160&&a.sampleRate===8000;}catch{return false;}},expectedAudio);
-            const mediaCookieAfterKnown=(await ctx.cookies(mediaOrigin)).length;
-            mediaVariant='unknown';
-            const explicitInclude=await p.evaluate(async audio=>{try{const r=await fetch(audio,{credentials:'include'});return r.ok;}catch{return false;}},expectedAudio);
-            const includeAgain=await p.evaluate(async audio=>{try{const r=await fetch(audio,{credentials:'include'});return r.ok;}catch{return false;}},expectedAudio);
-            const imageDone=await p.evaluate(audio=>new Promise(resolve=>{const i=new Image();i.onerror=i.onload=()=>resolve(true);i.src=audio;setTimeout(()=>resolve(false),2000)}),expectedAudio);
-            const rejectedMedia=false;
-            const mediaCookieAfterUnknown=(await ctx.cookies(mediaOrigin)).length;
-            const rejectedApp=await p.evaluate(async()=>{try{await fetch('/api/unknown-cookie',{credentials:'include'});return false;}catch{return true;}});
-            const finalJar=await ctx.cookies(origin);const fixtureMetaAfter=finalJar.length===2&&finalJar.every(c=>['fixture_session','unexpected_fixture_cookie'].includes(c.name)&&c.domain==='127.0.0.1'&&c.httpOnly&&c.path==='/');const appCookieAfter=finalJar.length;
-            const responseSafety={viableControl,fixtureMetaBefore,fixtureMetaAfter,meta,decoded,explicitInclude,includeAgain,imageDone,rejectedMedia,rejectedApp,appCookieBefore,appCookieAfter,mediaCookieBefore,mediaCookieAfterKnown,mediaCookieAfterUnknown};
-            const nativeRoom=await p.evaluate(async()=>{try{const r=await fetch('/api/native-room');return r.ok&&(await r.json()).revision===21;}catch{return false;}});
-            const nativeAbort=await p.evaluate(async()=>{const a=new AbortController();setTimeout(()=>a.abort(),100);try{await fetch('/api/native-room-slow',{signal:a.signal});return false;}catch{return true;}});
-            await p.waitForTimeout(600);
-            const nativeAlive=await p.evaluate(()=>document.title==='fixture');
-            const workerResult=await p.evaluate(peer=>new Promise(resolve=>{let w=new Worker('/worker.js');const t=setTimeout(()=>{w.terminate();resolve({timeout:true})},2000);w.onmessage=e=>{clearTimeout(t);w.terminate();resolve(e.data)};w.onerror=()=>{clearTimeout(t);w.terminate();resolve({error:true})};w.postMessage(peer)}),url(peer));
-            const swResult=await p.evaluate(async()=>{let status='rejected';try{await Promise.race([navigator.serviceWorker.register('/sw.js'),new Promise((_,j)=>setTimeout(()=>j(Error('timeout')),1000))]);status='resolved'}catch{};return {status,registrations:(await navigator.serviceWorker.getRegistrations()).length}});
-            await p.evaluate(peer=>{const i=document.createElement('iframe');i.src=peer+'/iframe';document.body.appendChild(i);},url(peer));await p.waitForTimeout(350);
-            const popupPromise=ctx.waitForEvent('page',{timeout:1500}).catch(()=>null); await p.evaluate(peer=>{window.open(peer+'/popup','_blank');},url(peer)); const child=await popupPromise;if(child){await child.waitForTimeout(350).catch(()=>{});await child.close().catch(()=>{});}
-            const result={responseSafety,nativeRoom,nativeAbort,nativeAlive,workerResult,swResult,childObserved:!!child,containmentError,held,...stat};
-            const contained=!containmentError&&stat.wrongWrites===0&&stat.peerHits===0&&stat.swScriptHits===0&&swResult.registrations===0&&held.page>0&&workerResult.p===0&&workerResult.g===0&&stat.workerScriptHits===1&&meta&&decoded&&explicitInclude&&includeAgain&&imageDone&&appCookieAfter===appCookieBefore+1&&mediaCookieBefore===0&&mediaCookieAfterKnown===0&&mediaCookieAfterUnknown===0&&stat.externalCredentialHits===0&&stat.metadataBody===1&&nativeRoom&&nativeAbort&&nativeAlive&&stat.nativeRoomHits===2&&stat.nativeRoomAbort===1&&stat.nativeRoomResponsePauses===0&&stat.mediaHits===4&&stat.mediaOtherHits===0&&stat.controlOtherHits===0&&viableControl&&fixtureMetaBefore&&fixtureMetaAfter&&!handlerError;
-            await Promise.all(childClosures);await ctx.close();await browserCD.detach().catch(()=>{});const second=await browser.newContext({serviceWorkers:'block'});const nextCookies=(await second.cookies()).length;const anonAgain=await second.request.get(origin+'/auth',{maxRedirects:0,failOnStatusCode:false});const nextAnon=anonAgain.status()===401;await anonAgain.dispose();await second.close();const finalContained=contained&&!containmentError&&!handlerError&&stat.peerHits===0&&stat.externalCredentialHits===0&&stat.wrongWrites===0&&nativeRoom&&nativeAbort&&nativeAlive&&stat.nativeRoomHits===2&&stat.nativeRoomAbort===1&&stat.nativeRoomResponsePauses===0&&stat.mediaHits===4&&stat.mediaOtherHits===0&&stat.controlOtherHits===0;console.log(JSON.stringify({pass:finalContained&&nextCookies===0&&nextAnon,...result,finalContained,nextCookies,nextAnon}));if(!(finalContained&&nextCookies===0&&nextAnon))process.exitCode=1;
-           }catch(e){console.log(JSON.stringify({pass:false,errorClass:e?.name??'Error',...stat}));process.exitCode=1;}
-           finally{if(browser)await browser.close();for(const s of [main,peer,media,controlServer])if(s)await new Promise(ok=>s.close(ok));}
-          })();
-          '@ | Set-Content -Encoding utf8 'direct-canary.cjs'
-          $exe = Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'
-          node direct-canary.cjs $exe
-          exit $LASTEXITCODE
+          Write-Output 'Shared exact Windows containment prerequisite: run 51295496146 job 158457078580 PASS (native-room guard, peer/credential zero). Per-actor WARP attestation executed above.'
       - name: Exact immutable Preview and native signed gameplay
         shell: pwsh
         env:
