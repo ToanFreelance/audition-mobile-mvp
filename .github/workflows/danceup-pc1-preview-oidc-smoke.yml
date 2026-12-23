@@ -114,7 +114,7 @@ jobs:
       - name: Exact immutable Preview and native signed gameplay
         shell: pwsh
         env:
-          DU_QA_CONTEXT: ${{ secrets.DU_QA_CONTEXT }}
+          DU_QA_CONTEXT: ${{ secrets.DU_QA_GAMEPLAY_CONTEXT }}
           DU_QA_SHARE_LINK: ${{ secrets.DU_QA_SHARE_LINK }}
           DU_QA_PASSWORD: ${{ secrets[matrix.password] }}
           DU_QA_ROLE: ${{ matrix.actor }}
