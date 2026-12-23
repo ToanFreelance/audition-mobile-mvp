@@ -40,6 +40,15 @@ import {
 import styles from "./WaitingRoomStage3D.module.css";
 import { renderWaitingRoomPortrait, WAITING_ROOM_PORTRAIT_LIMIT, waitingRoomPortraitKey } from "./waiting-room-portrait";
 
+const QA_STAGE_PHASE_TRACE = process.env.NEXT_PUBLIC_VERCEL_ENV === "preview"
+  && process.env.NEXT_PUBLIC_VERCEL_GIT_COMMIT_REF === "pc1-preview/dm37-qa-b920bc8"
+  && process.env.NEXT_PUBLIC_VERCEL_GIT_REPO_ID === "1346275720";
+
+type QaStagePhase = "mixamo_import_start" | "mixamo_import_resolved"
+  | "mixamo_all_greeting_resolved" | "mixamo_failed" | "assembler_start"
+  | "assembler_download" | "assembler_decode" | "assembler_complete"
+  | "assembler_failed" | "m3_actor_ready" | "stage_m3_ready";
+
 export type WaitingRoomStageView = "wide" | "center" | "close";
 export type WaitingRoomVisualPreset = "default" | "sketch";
 
@@ -802,6 +811,13 @@ export default function WaitingRoomStage3D({
   const renderRef = useRef<(() => void) | null>(null);
   const layoutRef = useRef<(() => void) | null>(null);
   const reconcileParticipantsRef = useRef<(() => void) | null>(null);
+  const qaSceneGenerationRef = useRef(0);
+  const qaPhaseRef = useRef<{
+    generation: number;
+    isReady: (count: number) => boolean;
+    notePhase: (phase: QaStagePhase, count?: number) => void;
+  } | null>(null);
+  const qaStageReadySent = useRef(false);
   const selectCallbackRef = useRef(onSelectParticipant);
   const appearancePortraitCallbackRef = useRef(onAppearancePortrait);
   const calibrationModeRef = useRef(calibrationMode);
@@ -896,6 +912,24 @@ export default function WaitingRoomStage3D({
 
     let disposed = false;
     setSceneGeneration(current => current + 1);
+    const phaseStart = QA_STAGE_PHASE_TRACE ? performance.now() : 0;
+    let phaseEvents = 0;
+    let assemblerStarts = 0;
+    let assemblerDownloads = 0;
+    let assemblerDecodes = 0;
+    let assemblerCompletes = 0;
+    let assemblerFailures = 0;
+    const notePhase = (phase: QaStagePhase, count?: number) => {
+      if (!QA_STAGE_PHASE_TRACE || disposed || phaseEvents >= (phase === "stage_m3_ready" ? 96 : 95)) return;
+      const elapsed = performance.now() - phaseStart;
+      if (!Number.isFinite(elapsed) || elapsed < 0) return;
+      phaseEvents++;
+      const row = { phase, elapsedMs: Math.min(600_000, Math.round(elapsed)),
+        ...(count === undefined ? {} : { count: Math.max(0, Math.min(96, count)) }) };
+      try { console.info("[qa-stage-phase] " + JSON.stringify(row)); }
+      catch { /* A diagnostic must not affect scene initialization. */ }
+    };
+    const qaSceneGeneration = QA_STAGE_PHASE_TRACE ? ++qaSceneGenerationRef.current : 0;
     let animationFrame = 0;
     let lastFrameMs = 0;
     let accumulatedMs = 0;
@@ -914,16 +948,20 @@ export default function WaitingRoomStage3D({
     const ensureM3MixamoLibrary = () => {
       if (mixamoLoadStarted) return;
       mixamoLoadStarted = true;
+      if (QA_STAGE_PHASE_TRACE) notePhase("mixamo_import_start");
       void import("../character/mixamo-lobby-player")
         .then(async module => {
+          if (QA_STAGE_PHASE_TRACE) notePhase("mixamo_import_resolved");
           // Load owner-accepted V14 Standing Greeting before exposing any actor.
           await module.prepareMixamoLobbyClips(true);
           if (disposed) return;
+          if (QA_STAGE_PHASE_TRACE) notePhase("mixamo_all_greeting_resolved");
           mixamoModule = module;
           reconcileParticipantsRef.current?.();
         })
         .catch(error => {
           if (disposed) return;
+          if (QA_STAGE_PHASE_TRACE) notePhase("mixamo_failed");
           mixamoLoadError = error instanceof Error ? error.message : String(error);
           console.warn("[waiting-room] M3 Mixamo V15 load failed", error);
           if (mountRef.current) mountRef.current.dataset.m3IdleError = mixamoLoadError;
@@ -960,6 +998,15 @@ export default function WaitingRoomStage3D({
     renderer.toneMappingExposure = sketchVisual ? 1.15 : 1.16;
     renderer.setClearColor(0x000000, 0);
     mount.appendChild(renderer.domElement);
+    if (QA_STAGE_PHASE_TRACE) {
+      qaPhaseRef.current = {
+        generation: qaSceneGeneration,
+        isReady: count => !disposed && renderer.domElement.parentNode === mount
+          && stageNodesRef.current.size === count && m3IdleByParticipant.size === count,
+        notePhase,
+      };
+      qaStageReadySent.current = false;
+    }
 
     scene.add(new THREE.HemisphereLight(
       sketchVisual ? WAITING_ROOM_SKETCH_BLUEPRINT.palette.actor.hemisphereSky : 0x9bb4ff,
@@ -1961,14 +2008,22 @@ export default function WaitingRoomStage3D({
       const key = m3ParticipantLookKey(participant);
       if (!look || !key || m3Sources.has(key) || m3Pending.has(key) || m3Failed.has(key)) return;
       m3Pending.add(key);
-      void M3CharacterAssembler.create(id, look).then(assembly => {
+      if (QA_STAGE_PHASE_TRACE) notePhase("assembler_start", ++assemblerStarts);
+      void M3CharacterAssembler.create(id, look, QA_STAGE_PHASE_TRACE ? {
+        onProgress: (_file, phase) => {
+          if (phase === "download") notePhase("assembler_download", ++assemblerDownloads);
+          else if (phase === "decode") notePhase("assembler_decode", ++assemblerDecodes);
+        },
+      } : undefined).then(assembly => {
         if (disposed) { assembly.dispose(); return; }
+        if (QA_STAGE_PHASE_TRACE) notePhase("assembler_complete", ++assemblerCompletes);
         m3Pending.delete(key);
         m3Sources.set(key, assembly);
         reconcileParticipantsRef.current?.();
       }).catch(error => {
         if (disposed) return;
         m3Pending.delete(key);
+        if (QA_STAGE_PHASE_TRACE) notePhase("assembler_failed", ++assemblerFailures);
         m3Failed.add(key);
         console.warn("[waiting-room] M3 avatar cannot load", error);
         reconcileParticipantsRef.current?.();
@@ -2057,6 +2112,7 @@ export default function WaitingRoomStage3D({
           : null;
         if (idle) {
           m3IdleByParticipant.set(participant.participantId, idle);
+          if (QA_STAGE_PHASE_TRACE) notePhase("m3_actor_ready", m3IdleByParticipant.size);
           setM3IdleCount(m3IdleByParticipant.size);
         } else {
           // Do not claim that a static / fake avatar is a working V15 actor.
@@ -2277,6 +2333,7 @@ export default function WaitingRoomStage3D({
       renderRef.current = null;
       layoutRef.current = null;
       reconcileParticipantsRef.current = null;
+      if (QA_STAGE_PHASE_TRACE) qaPhaseRef.current = null;
       stageNodesRef.current.clear();
       slotPlaceholdersRef.current = [];
       sketchReflector?.getRenderTarget().dispose();
@@ -2295,6 +2352,15 @@ export default function WaitingRoomStage3D({
       renderer.domElement.remove();
     };
   }, [roomId, visualPreset]);
+
+  useEffect(() => {
+    if (!QA_STAGE_PHASE_TRACE || qaStageReadySent.current || !hasM3Participant || !stagePresentationReady
+      || renderedActorCount !== participants.length || m3IdleCount !== participants.length) return;
+    const phaseTrace = qaPhaseRef.current;
+    if (!phaseTrace || phaseTrace.generation !== sceneGeneration || !phaseTrace.isReady(participants.length)) return;
+    qaStageReadySent.current = true;
+    phaseTrace.notePhase("stage_m3_ready", m3IdleCount);
+  }, [sceneGeneration, hasM3Participant, stagePresentationReady, renderedActorCount, m3IdleCount, participants.length]);
 
   const blueprintLogoRect = sketchStageRect(WAITING_ROOM_SKETCH_BLUEPRINT.screen.logo.bbox);
   const sketchCssVariables = visualPreset === "sketch"
