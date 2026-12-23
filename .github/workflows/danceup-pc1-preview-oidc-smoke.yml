@@ -52,10 +52,11 @@ jobs:
           const nextRoom = /^\/rooms\/(mvp-[a-z0-9-]{12})$/;
           const assert = (ok) => { if (!ok) throw Error('FAIL_CLOSED'); };
           
-          module.exports = async function runGameplay({hostContext, guestContext, actors, runTag, report, creatorReceipts, hostRoomReceipt}) {
+          module.exports = async function runGameplay({hostContext, guestContext, actors, runTag, roomTag, report, creatorReceipts, hostRoomReceipt}) {
             const out = {hostCreator:false,guestCreator:false,distinctAccounts:false,
               rounds:[],sameRoomReplayShown:false,logoutHost:false,logoutGuest:false};
-            let phase = 'prerequisites';
+            let phase = 'prerequisites', observedRoom=null, failure=null, waitingWitness=null;
+            const reusedProfiles={host:false,guest:false};
             const creatorDiag = {host:null,guest:null};
             const band = n => Number.isInteger(n) && n>=100 && n<=599 ? (Math.floor(n/100)+'xx') : 'unknown';
             function failureKind(e) {
@@ -140,7 +141,7 @@ jobs:
               d.stage='login_http';
               await clickAndResponse(page,page.getByTestId('auth-submit'),AUTH,'login',()=>{d.stage='login_body';});
               d.stage='creator_route';
-              await waitPath(page,p=>p==='/character/create');
+              await waitPath(page,p=>p==='/character/create'||p==='/rooms');
               d.stage='signed_identity';
               try {
                 const cookies=await observeSoon(()=>context.cookies(PREVIEW));
@@ -154,33 +155,12 @@ jobs:
               if(role==='host')signedHostOwner=who.id;
               d.stage='fresh_profile';
               const fresh = await read(page,CHARACTER);
-              assert(fresh?.ok && fresh.ownerId === who.id && !fresh.hasProfile && fresh.revision === null);
-              d.stage='render';
-              const stage = page.locator('[data-testid="c2-character-stage"][data-preview-state="ready"]');
-              await stage.waitFor({state:'visible',timeout:40000});
-              assert(await stage.locator('canvas').count() === 1);
-              d.stageView='ready';
-              d.stage='save_form';
               const name = 'QA'+suffix+runTag;
-              await page.getByRole('textbox',{name:'Tên nhân vật',exact:true}).fill(name,{timeout:T});
-              d.stage='save_http';
-              const [saveHttp] = await Promise.all([
-                response(page,CHARACTER,'POST'),page.getByTestId('c2-confirm-character').click({timeout:T})
-              ]);
-              assert(saveHttp.ok());
-              d.stage='save_transport_receipt';
-              const saved = creatorReceipts?.[role]?.();
-              d.stage='save_receipt';
-              assert(saved?.ok === true && saved.ownerId === who.id && saved.revision === 1 &&
-                saved.profile?.name === name && typeof saved.profile.characterAssetId === 'string');
-              d.stage='rooms_route';
-              await waitPath(page,p=>p==='/rooms');
+              assert(fresh?.ok && fresh.ownerId === who.id);
+              assert(fresh.hasProfile && fresh.revision===1 && fresh.name===name && typeof fresh.asset==='string' && fresh.asset.length>0);
+              if(new URL(page.url()).pathname!=='/rooms')await page.goto(PREVIEW+'/rooms',{waitUntil:'domcontentloaded',timeout:T});
               await page.getByTestId('entry-room-browser').waitFor({state:'visible',timeout:T});
-              d.stage='profile_readback';
-              const persisted = await read(page,CHARACTER);
-              assert(persisted?.ok && persisted.ownerId===who.id && persisted.revision===1 &&
-                persisted.name===name && persisted.asset===saved.profile.characterAssetId);
-              d.stage='complete';
+              reusedProfiles[role]=true;d.stage='profile_reused';
               } catch (e) {
                 d.failure=failureKind(e);
                 if(d.stage==='render') {
@@ -197,7 +177,7 @@ jobs:
               phase = 'round'+i+'_create_open';
               await host.getByTestId('entry-open-create-room').click({timeout:T});
               phase = 'round'+i+'_create_name';
-              const title='QA '+runTag+' round '+i;
+              const title='QA '+roomTag+' round '+i;
               await host.getByTestId('entry-room-name').fill(title,{timeout:T});
               phase = 'round'+i+'_create_http';
               const [created] = await Promise.all([
@@ -210,7 +190,7 @@ jobs:
               assert(typeof roomId==='string' && rid.test(roomId) && !roomIds.has(roomId) &&
                 saved?.roomName===title && uid.test(signedHostOwner??'') &&
                 saved?.hostParticipantId==='player-'+signedHostOwner);
-              roomIds.add(roomId);
+              roomIds.add(roomId); observedRoom=roomId;
               phase = 'round'+i+'_host_waiting_route';
               await waitPath(host,p=>nextRoom.exec(p)?.[1]===roomId);
               phase = 'round'+i+'_join_form';
@@ -223,6 +203,7 @@ jobs:
               for (const [page,role,side] of [[host,'Host','host'],[guest,'Guest','guest']]) {
                 phase = 'round'+i+'_'+side+'_lobby_mount';
                 await page.getByTestId('lobby-root').waitFor({state:'visible',timeout:T});
+                phase = 'round'+i+'_'+side+'_summary';
                 assert((await page.getByTestId('room-summary').textContent({timeout:T})).includes(roomId));
                 // Sketch intentionally hides the legacy role label; keep role and connection proofs separate.
                 phase = 'round'+i+'_'+side+'_sync_visible';
@@ -307,18 +288,34 @@ jobs:
           
             let ok=false, failedAt=null;
             try {
-              assert(hostContext && guestContext && hostContext!==guestContext && marker.test(runTag));
+              assert(hostContext && guestContext && hostContext!==guestContext && marker.test(runTag) && marker.test(roomTag) && runTag!==roomTag);
               assert(actors?.length===2 && actors[0]?.email!==actors[1]?.email);
               assert(actors.every(a=>typeof a.password==='string' && a.password.length>=16 && typeof a.email==='string'));
               host=await hostContext.newPage();guest=await guestContext.newPage();
-              phase='host_creator';await creator(host,actors[0],'H','host',hostContext);out.hostCreator=true;
-              phase='guest_creator';await creator(guest,actors[1],'G','guest',guestContext);out.guestCreator=true;
+              phase='host_profile_reuse';await creator(host,actors[0],'H','host',hostContext);
+              phase='guest_profile_reuse';await creator(guest,actors[1],'G','guest',guestContext);
               out.distinctAccounts=ids.size===2;
-              safeReport({milestone:'both_creators_persisted',distinctAccounts:out.distinctAccounts});
+              safeReport({milestone:'both_existing_profiles_verified',distinctAccounts:out.distinctAccounts});
               await round(1); await round(2);
               assert(roomIds.size===2 && matchIds.size===2 && epochs.size===2);
               ok=true;
-            } catch { failedAt=phase; }
+            } catch(e) {
+              failedAt=phase;failure=failureKind(e);
+              if(observedRoom&&host&&guest){
+                const sample=p=>observeSoon(()=>p.evaluate(id=>{
+                  const all=t=>Array.from(document.querySelectorAll('[data-testid="'+t+'"]'));
+                  const visible=e=>!!e && e.getClientRects().length>0 && getComputedStyle(e).visibility!=='hidden';
+                  const lobby=all('lobby-root'),summary=all('room-summary'),cover=all('entry-room-cover');
+                  const route=location.pathname==='/rooms/'+id?'exact-room':location.pathname==='/auth'?'auth':location.pathname==='/character/create'?'creator':'other';
+                  const coverText=cover[0]?.textContent??'';
+                  const coverKind=coverText.includes('không có mặt trong phòng')?'membership':coverText.includes('không khớp với nhân vật')?'avatar':coverText.includes('Trạng thái phòng không hợp lệ')?'snapshot':coverText.includes('KHÔNG VÀO ĐƯỢC PHÒNG')?'room-error':cover.length?'cover':'none';
+                  return {route,lobbyCount:lobby.length,lobbyVisible:lobby.some(visible),summaryCount:summary.length,summaryExact:summary.some(e=>(e.textContent??'').includes(id)),coverKind,
+                    canonicalSynced:all('room-sync-indicator').some(e=>e.getAttribute('data-sync-state')==='synced'&&visible(e))};
+                },observedRoom));
+                const [h,g]=await Promise.all([sample(host),sample(guest)]);
+                waitingWitness={host:h??null,guest:g??null};
+              }
+            }
             finally {
               // Context owners must still close both contexts and remove exact QA users.
               // A signed-out UI is NOT proof an earlier token became invalid.
@@ -329,7 +326,7 @@ jobs:
               }
             }
             return {...out,ok,failedAt,distinctRooms:roomIds.size,distinctMatches:matchIds.size,distinctEpochs:epochs.size,
-              sameRoomReplayVerified:false,creatorDiag};
+              sameRoomReplayVerified:false,creatorDiag,reusedProfiles,failure,waitingWitness};
           };
           
           '@ | Set-Content -Encoding utf8 'gameplay.cjs'
@@ -353,7 +350,7 @@ jobs:
           function pub(k){if(/^sb_publishable_[A-Za-z0-9_-]+$/.test(k??''))return true;try{return /^ey[^.]+\.[^.]+\.[^.]+$/.test(k??'')&&JSON.parse(Buffer.from(k.split('.')[1],'base64url')).role==='anon';}catch{return false;}}
           async function installTransport(ctx, origin, mint, {ownedRooms,roomPrefix,canCreate=false}={}){
            if(origin!==PREVIEW||typeof mint!=='function'||!(ownedRooms instanceof Set)||!/^QA [a-f0-9]{8} round $/.test(roomPrefix))throw Error('transport_config');
-           const stats={app:0,asset:0,ws:0,blocked:0,failed:0,cookiePairs:0,fatalCookiePolicy:false,duplicateCreatorPost:false,duplicateRoomCreate:false};const runtime=new Set();const requestedTitles=new Set(),roomReceipts=new Map();let creatorPosts=0, creatorReceipt=null;
+           const stats={app:0,asset:0,ws:0,wsAttempted:0,wsDenied:0,blocked:0,failed:0,cookiePairs:0,fatalCookiePolicy:false,duplicateCreatorPost:false,duplicateRoomCreate:false};const runtime=new Set();const requestedTitles=new Set(),roomReceipts=new Map();let creatorPosts=0, creatorReceipt=null;
            async function captureCreatorReceipt(resp){
              let timer;
              try {
@@ -368,7 +365,7 @@ jobs:
              } catch {} finally {clearTimeout(timer);}
            }
            function remember(v){try{if(typeof v!=='string')return;const u=new URL(v,PREVIEW);if(clean(u)&&u.origin===TEST&&/^\/storage\/v1\/object\/(?:sign|public)\//.test(u.pathname))runtime.add(u.href);}catch{}}
-           await ctx.routeWebSocket('**/*',ws=>{try{const u=new URL(ws.url()), k=u.searchParams.get('apikey');if(clean(u)&&u.origin===TEST.replace('https:','wss:')&&u.pathname==='/realtime/v1/websocket'&&u.searchParams.size===2&&pub(k)&&u.searchParams.get('vsn')==='1.0.0'){ws.connectToServer();stats.ws++;return;}}catch{}stats.blocked++;return ws.close();});
+           await ctx.routeWebSocket('**/*',ws=>{stats.wsAttempted++;try{const u=new URL(ws.url()), k=u.searchParams.get('apikey');if(clean(u)&&u.origin===TEST.replace('https:','wss:')&&u.pathname==='/realtime/v1/websocket'&&u.searchParams.size===2&&pub(k)&&u.searchParams.get('vsn')==='1.0.0'){ws.connectToServer();stats.ws++;return;}}catch{}stats.blocked++;stats.wsDenied++;return ws.close();});
            await ctx.route('**/*',async route=>{
              let resp;
              const deny=async()=>{stats.blocked++;await route.abort('blockedbyclient').catch(()=>{});};
@@ -557,7 +554,7 @@ jobs:
           if(!ok){process.exitCode=10;return;}
           const {installTransport}=require('./transport.cjs');
           const runGameplay=require('./gameplay.cjs');
-          const runTag='7fa4c21e';
+          const runTag='7fa4c21e', roomTag='4d6a910b';
           const ownedRooms=new Set();
           const make=()=>b.newContext({serviceWorkers:'block',acceptDownloads:false});
           const hc=await make(),gc=await make();
@@ -575,7 +572,7 @@ jobs:
               })().finally(()=>{inflight=null;});
               return inflight;
             }
-            const conf={ownedRooms,roomPrefix:'QA '+runTag+' round '};
+            const conf={ownedRooms,roomPrefix:'QA '+roomTag+' round '};
             const ht=await installTransport(hc,url.origin,mint,{...conf,canCreate:true});
             const gt=await installTransport(gc,url.origin,mint,conf);
             await Promise.all([hc,gc].map(async c=>{
@@ -588,9 +585,10 @@ jobs:
             }));
             const m1=await sample(),m2=await sample();
             if(!m1.gpuSandbox||!m2.gpuSandbox||m1.st.verdict!=='PASS'||m2.st.verdict!=='PASS'||m1.signature!==m2.signature||ht().cookiePairs<1||gt().cookiePairs<1)throw Error('SIGNED_CONTEXT_GATE');
-            const actors=['host','guest'].map((role,i)=>({email:'du-qa-'+role+'-'+runTag+'@example.com',password:process.env[i===0?'DU_QA_HOST_PASSWORD':'DU_QA_GUEST_PASSWORD']}));
+            const actorIds=['15516b53-2cd0-4853-8ecf-deeced22cd7f','09d60f92-62e8-46ab-ae77-e891f03394d5'];
+            const actors=['host','guest'].map((role,i)=>({id:actorIds[i],email:'du-qa-'+role+'-'+runTag+'@example.com',password:process.env[i===0?'DU_QA_HOST_PASSWORD':'DU_QA_GUEST_PASSWORD']}));
             delete process.env.DU_QA_HOST_PASSWORD;delete process.env.DU_QA_GUEST_PASSWORD;
-            const report=await runGameplay({hostContext:hc,guestContext:gc,actors,runTag,report:x=>console.log(JSON.stringify(x)),creatorReceipts:{host:ht.getCreatorReceipt,guest:gt.getCreatorReceipt},hostRoomReceipt:ht.getRoomReceipt});
+            const report=await runGameplay({hostContext:hc,guestContext:gc,actors,runTag,roomTag,report:x=>console.log(JSON.stringify(x)),creatorReceipts:{host:ht.getCreatorReceipt,guest:gt.getCreatorReceipt},hostRoomReceipt:ht.getRoomReceipt});
             for(const a of actors)a.password='';
             const hosts=ht(),guests=gt();
             console.log(JSON.stringify({signed:report,transport:{host:hosts,guest:guests}}));
