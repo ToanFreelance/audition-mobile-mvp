@@ -73,6 +73,7 @@ import PreparingStagePanel from "./PreparingStagePanel";
 import { recordC3StartCheckpoint } from "./c3-start-trace";
 import { PerformanceDiagnostics, performanceDiagnosticsEnabled } from "../diagnostics/performance-diagnostics";
 import WaitingRoomStage3D, {
+  qaM3StageRosterKey,
   type WaitingRoomCalibrationLayout,
   type WaitingRoomStageView,
   type WaitingRoomVisualPreset,
@@ -81,6 +82,10 @@ import WaitingRoomGoldenTraceSvg, { type WaitingRoomGoldenTraceMode } from "./Wa
 import styles from "./WaitingRoomPanel.module.css";
 import GoldenWaitingDockSkin from "./GoldenWaitingDockSkin";
 import { WAITING_ROOM_PORTRAIT_LIMIT, waitingRoomPortraitKey } from "./waiting-room-portrait";
+
+const QA_PINNED_RELEASE_WARMUP = process.env.NEXT_PUBLIC_VERCEL_ENV === "preview"
+  && process.env.NEXT_PUBLIC_VERCEL_GIT_COMMIT_REF === "pc1-preview/dm37-qa-b920bc8"
+  && process.env.NEXT_PUBLIC_VERCEL_GIT_REPO_ID === "1346275720";
 
 type PanelKind = "song" | "stage" | "player" | null;
 type SyncClientRole = "host" | "guest";
@@ -580,7 +585,12 @@ export default function WaitingRoomPanel({
   // frozen PRELOADING remains the sole LOADED authority.
   const waitingWarmupEnabled = Boolean(syncOptions && canonicalVerified
     && browserOnline && room.status === "waiting" && !leftRoom && !leaveIntentPending && !startIntentPending);
-  const assetWarmup = useLobbyAssetWarmup(room, waitingWarmupEnabled);
+  const [qaWarmupRosterKey, setQaWarmupRosterKey] = useState<string | null>(null);
+  const currentQaRosterKey = QA_PINNED_RELEASE_WARMUP
+    ? qaM3StageRosterKey(room.roomId, visualPreset, room.participants) : null;
+  const assetWarmup = useLobbyAssetWarmup(room, waitingWarmupEnabled
+    && (!QA_PINNED_RELEASE_WARMUP || !room.participants.some(participant => isM3CatalogAvatar(participant.avatar))
+      || qaWarmupRosterKey === currentQaRosterKey));
   const warmClock = useLobbyClockWarmup(syncKey, waitingWarmupEnabled, sampleLobbyServerClock);
   const audioWarmup = useLobbyAudioWarmup(leftRoom ? null : syncKey, room.selectedSongId,
     gameplayAudioContextRef.current, waitingWarmupEnabled, audioActivationNonce);
@@ -3200,6 +3210,7 @@ export default function WaitingRoomPanel({
           {/* START intent releases the costly Waiting Room WebGL context before
               asynchronous manifest resolution/asset preload begins on Safari. */}
           {hasVerifiedRoomOnce && !startIntentPending && !matchStartSession && <WaitingRoomStage3D
+            onQaStageReady={QA_PINNED_RELEASE_WARMUP ? setQaWarmupRosterKey : undefined}
             roomArtworkReady={showRoomArtwork ? roomArtworkReady : undefined}
             canReloadRoom={room.status === "waiting" && !room.matchStart && !frozenMatchManifest
               && !leftRoom && !leaveIntentPending && !manualHostTransferPending && !readyIntentPending && !stagePending}

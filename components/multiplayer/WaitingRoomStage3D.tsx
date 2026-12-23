@@ -80,6 +80,7 @@ type Props = {
   onCalibrationLayoutChange?: (layout: WaitingRoomCalibrationLayout) => void;
   onSelectParticipant?: (participant: RoomParticipant) => void;
   onAppearancePortrait?: (roomId: string, appearanceKey: string, src: string) => void;
+  onQaStageReady?: (rosterKey: string | null) => void;
 };
 
 type StageNode = {
@@ -150,6 +151,14 @@ function m3ParticipantLook(participant: RoomParticipant) {
 function m3ParticipantLookKey(participant: RoomParticipant): string | null {
   const look = m3ParticipantLook(participant);
   return look ? participantCharacterAssetId(participant) + ":" + JSON.stringify(look) : null;
+}
+
+/** QA stage witness only: stable across Ready, role/slot, song and revisions. */
+export function qaM3StageRosterKey(roomId: string, visualPreset: WaitingRoomVisualPreset, participants: readonly RoomParticipant[]): string {
+  const identities = participants.map(participant => JSON.stringify([
+    participant.participantId, participantCharacterAssetId(participant), m3ParticipantLookKey(participant),
+  ])).sort();
+  return JSON.stringify([roomId, visualPreset, identities]);
 }
 
 function participantUsesFemaleFallback(participant: RoomParticipant) {
@@ -796,6 +805,7 @@ export default function WaitingRoomStage3D({
   onCalibrationLayoutChange,
   onSelectParticipant,
   onAppearancePortrait,
+  onQaStageReady,
 }: Props) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [danceUpDecorReady, setDanceUpDecorReady] = useState(false);
@@ -814,7 +824,7 @@ export default function WaitingRoomStage3D({
   const qaSceneGenerationRef = useRef(0);
   const qaPhaseRef = useRef<{
     generation: number;
-    isReady: (count: number) => boolean;
+    isReady: (currentParticipants: readonly RoomParticipant[]) => boolean;
     notePhase: (phase: QaStagePhase, count?: number) => void;
   } | null>(null);
   const qaStageReadySent = useRef(false);
@@ -1003,8 +1013,15 @@ export default function WaitingRoomStage3D({
     if (QA_STAGE_PHASE_TRACE) {
       qaPhaseRef.current = {
         generation: qaSceneGeneration,
-        isReady: count => !disposed && renderer.domElement.parentNode === mount
-          && stageNodesRef.current.size === count && m3IdleByParticipant.size === count,
+        isReady: currentParticipants => !disposed && renderer.domElement.parentNode === mount
+          && stageNodesRef.current.size === currentParticipants.length
+          && m3IdleByParticipant.size === currentParticipants.length
+          && currentParticipants.every(participant => {
+            const node = stageNodesRef.current.get(participant.participantId);
+            return node?.characterAssetId === participantCharacterAssetId(participant)
+              && node.appearanceKey === m3ParticipantLookKey(participant)
+              && m3IdleByParticipant.has(participant.participantId);
+          }),
         notePhase,
       };
       qaStageReadySent.current = false;
@@ -2358,14 +2375,29 @@ export default function WaitingRoomStage3D({
     };
   }, [roomId, visualPreset]);
 
+  const qaRosterKey = QA_STAGE_PHASE_TRACE
+    ? qaM3StageRosterKey(roomId, visualPreset, participants) : "";
+  useLayoutEffect(() => {
+    if (!QA_STAGE_PHASE_TRACE) return;
+    onQaStageReady?.(null);
+    return () => onQaStageReady?.(null);
+  }, [roomId, visualPreset, sceneGeneration, qaRosterKey, onQaStageReady]);
   useEffect(() => {
-    if (!QA_STAGE_PHASE_TRACE || qaStageReadySent.current || !hasM3Participant || !stagePresentationReady
-      || renderedActorCount !== participants.length || m3IdleCount !== participants.length) return;
+    if (!QA_STAGE_PHASE_TRACE) return;
     const phaseTrace = qaPhaseRef.current;
-    if (!phaseTrace || phaseTrace.generation !== sceneGeneration || !phaseTrace.isReady(participants.length)) return;
-    qaStageReadySent.current = true;
-    phaseTrace.notePhase("stage_m3_ready", m3IdleCount);
-  }, [sceneGeneration, hasM3Participant, stagePresentationReady, renderedActorCount, m3IdleCount, participants.length]);
+    if (!hasM3Participant || !stagePresentationReady
+      || renderedActorCount !== participants.length || m3IdleCount !== participants.length
+      || !phaseTrace || phaseTrace.generation !== sceneGeneration || !phaseTrace.isReady(participants)) {
+      onQaStageReady?.(null);
+      return;
+    }
+    if (!qaStageReadySent.current) {
+      qaStageReadySent.current = true;
+      phaseTrace.notePhase("stage_m3_ready", m3IdleCount);
+    }
+    // The witness matches the actual current pair, never counts alone.
+    onQaStageReady?.(participants.length === 2 ? qaRosterKey : null);
+  }, [sceneGeneration, hasM3Participant, stagePresentationReady, renderedActorCount, m3IdleCount, participants, qaRosterKey, onQaStageReady]);
 
   const blueprintLogoRect = sketchStageRect(WAITING_ROOM_SKETCH_BLUEPRINT.screen.logo.bbox);
   const sketchCssVariables = visualPreset === "sketch"

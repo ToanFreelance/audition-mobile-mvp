@@ -28,6 +28,34 @@ import type { PresentationResourceReadiness } from "../../multiplayer/match-star
 import { selectLobbyMusicConfig } from "../../multiplayer/lobby-song-config";
 
 const GAMEPLAY_CONFIG_VERSION = "solo-easy-locked-v1";
+const QA_PINNED_RELEASE_WARMUP = process.env.NEXT_PUBLIC_VERCEL_ENV === "preview"
+  && process.env.NEXT_PUBLIC_VERCEL_GIT_COMMIT_REF === "pc1-preview/dm37-qa-b920bc8"
+  && process.env.NEXT_PUBLIC_VERCEL_GIT_REPO_ID === "1346275720";
+
+type FrozenQaPhase = "music" | "published-release" | "identity" | "audio" | "legacy-characters"
+  | "m3-wardrobe" | "m3-retarget" | "base-animations" | "dance-fallback" | "finish-fallback";
+function qaAssetErrorKind(error: unknown): string {
+  if (error instanceof SyntaxError) return "json-syntax";
+  if (error instanceof TypeError) return "type-error";
+  if (!(error instanceof Error)) return "unknown";
+  if (error.name === "AbortError" || error.name === "TimeoutError") return error.name;
+  if (error.name === "PublishedAnimationTransportError") return "published-transport";
+  return "error";
+}
+function qaAssetNote(label: string, row: object): void {
+  try { console.info(label + " " + JSON.stringify(row)); }
+  catch { /* QA diagnostics do not affect asset readiness. */ }
+}
+function traceFrozenQa<T>(phase: FrozenQaPhase, work: () => Promise<T>): Promise<T> {
+  if (!QA_PINNED_RELEASE_WARMUP) return work();
+  const started = performance.now();
+  const finish = (outcome: string) => qaAssetNote("[qa-frozen-assets]", { phase, outcome,
+    elapsedMs: Math.min(600_000, Math.round(performance.now() - started)) });
+  return work().then(result => { finish("ok"); return result; }, error => {
+    finish(qaAssetErrorKind(error));
+    throw error;
+  });
+}
 
 type MusicConfigResponse = {
   config?: MusicConfig | null;
@@ -347,14 +375,16 @@ export async function preloadFrozenLobbyMatch(
   }
 
   const [music, published] = await Promise.all([
-    resolveFrozenLobbyMusic(manifest),
+    traceFrozenQa("music", () => resolveFrozenLobbyMusic(manifest)),
     manifest.content.animationReleaseVersion > 0
-      ? loadPublishedDanceRelease(false, manifest.content.animationReleaseVersion)
+      ? traceFrozenQa("published-release", () => loadPublishedDanceRelease(false, manifest.content.animationReleaseVersion))
       : Promise.resolve(null),
   ]);
-  const identity = await frozenContentIdentity(music, published, characterRuntimeVersion);
-  assertFrozenContent(manifest, identity);
-  await preloadLobbyAudioBytes(music.audioUrl);
+  await traceFrozenQa("identity", async () => {
+    const identity = await frozenContentIdentity(music, published, characterRuntimeVersion);
+    assertFrozenContent(manifest, identity);
+  });
+  await traceFrozenQa("audio", () => preloadLobbyAudioBytes(music.audioUrl));
 
   // Keep legacy fallback semantics. M3 selected wardrobe bytes must all load.
   const characterUrls = new Set(
@@ -363,25 +393,29 @@ export async function preloadFrozenLobbyMatch(
   );
   let characterReadiness: PresentationResourceReadiness = "ready";
   try {
-    for (const url of characterUrls) await preloadAssetBytes(url, "Character model");
+    await traceFrozenQa("legacy-characters", async () => {
+      for (const url of characterUrls) await preloadAssetBytes(url, "Character model");
+    });
   } catch (error) {
     console.warn("[lobby-preload] legacy character warmup failed; fallback remains allowed", error);
     characterReadiness = "fallback-ready";
   }
-  for (const file of m3Files.values()) {
-    // Persistent bytes are reused by M3CharacterAssembler during countdown.
-    await loadM3AssetBytes(file.family, file.file);
-  }
-  if (hasM3) await preloadAssetBytes(HUMAN_CHARACTER_ASSET_URL, "M3 retarget source");
+  await traceFrozenQa("m3-wardrobe", async () => {
+    for (const file of m3Files.values()) {
+      // Persistent bytes are reused by M3CharacterAssembler during countdown.
+      await loadM3AssetBytes(file.family, file.file);
+    }
+  });
+  if (hasM3) await traceFrozenQa("m3-retarget", () => preloadAssetBytes(HUMAN_CHARACTER_ASSET_URL, "M3 retarget source"));
 
   let animationReadiness: PresentationResourceReadiness = "ready";
   try {
-    await preloadAssetBytes(HUMAN_ANIMATION_LIBRARY_URL, "Base animation library");
+    await traceFrozenQa("base-animations", () => preloadAssetBytes(HUMAN_ANIMATION_LIBRARY_URL, "Base animation library"));
     // Match the exact optional CMU sources used by M3GameplayQaActor when no
     // frozen published dance/Finish clips exist; no new animation scheduler.
-    if (hasM3 && !published) await preloadAssetBytes(HUMAN_DANCE_MOCAP_URL, "M3 Dance 01–08 fallback");
+    if (hasM3 && !published) await traceFrozenQa("dance-fallback", () => preloadAssetBytes(HUMAN_DANCE_MOCAP_URL, "M3 Dance 01–08 fallback"));
     if (!hasM3 || !published?.finalSourceClips.length) {
-      await preloadAssetBytes(HUMAN_FINISH_MOCAP_URL, "Finish animation fallback");
+      await traceFrozenQa("finish-fallback", () => preloadAssetBytes(HUMAN_FINISH_MOCAP_URL, "Finish animation fallback"));
     }
   } catch (error) {
     if (hasM3) throw error;
@@ -464,6 +498,26 @@ export async function warmWaitingRoomAssets(
   // replacing the current published library. The authoritative loader parses
   // and validates the frozen release after START.
   tasks.push({ id: "published-animation", run: async () => {
+    if (QA_PINNED_RELEASE_WARMUP) {
+      try {
+        const identity = await loadPublishedDanceReleaseIdentity();
+        if (signal.aborted) return;
+        if (!identity) throw new Error("QA published animation identity unavailable.");
+        const published = await loadPublishedDanceRelease(false, identity.releaseVersion);
+        if (signal.aborted) return;
+        if (!published || published.info.releaseVersion !== identity.releaseVersion
+          || published.info.sourceAssetIds.length !== identity.sourceAssetIds.length
+          || !published.info.sourceAssetIds.every((id, index) => id === identity.sourceAssetIds[index])) {
+          throw new Error("QA published animation identity mismatch.");
+        }
+        qaAssetNote("[qa-published-warmup]", { outcome: "validated",
+          version: published.info.releaseVersion, clips: published.info.sourceAssetIds.length });
+      } catch (error) {
+        if (!signal.aborted) qaAssetNote("[qa-published-warmup]", { outcome: qaAssetErrorKind(error) });
+        throw error;
+      }
+      return;
+    }
     const identity = await loadPublishedDanceReleaseIdentity();
     if (signal.aborted) return;
     if (!identity) {
@@ -478,6 +532,9 @@ export async function warmWaitingRoomAssets(
     });
     await consumeAssetResponse(response, "Warmup published animation");
   }});
+  // QA validates the pinned real release first, then keeps the ordinary
+  // optional serial warmup. Do not gate READY on unrelated optional assets.
+  if (QA_PINNED_RELEASE_WARMUP) tasks.unshift(tasks.pop()!);
   // Keep every generation serial and deduplicated; no large parallel reads.
   return runLobbyWarmupTasks(tasks, signal, onProgress);
 }
