@@ -177,10 +177,21 @@ async function decode(asset: EncodedAsset): Promise<MixamoDecoded> {
 export async function prepareMixamoLobbyClips(productionGreeting = false): Promise<void> {
   if (!loadPromise) {
     loadPromise = (async () => {
-      const values = await Promise.all(Object.values(loaders).map(async importClip => {
-        const asset = (await importClip()).default as EncodedAsset;
-        return [cacheKey(asset.rig, asset.id as MixamoGesture), await decode(asset)] as const;
-      }));
+      const entries = Object.values(loaders);
+      const values: Array<readonly [string, MixamoDecoded]> = [];
+      // Bound dynamic chunk/decompression pressure on the first M3 mount.
+      // Preserve the complete ordered clip set and publish the cache atomically.
+      for (let offset = 0; offset < entries.length; offset += 3) {
+        const batch = await Promise.allSettled(entries.slice(offset, offset + 3).map(async importClip => {
+          const asset = (await importClip()).default as EncodedAsset;
+          return [cacheKey(asset.rig, asset.id as MixamoGesture), await decode(asset)] as const;
+        }));
+        // Drain already-started imports before a failed load can be retried.
+        for (const result of batch) {
+          if (result.status === "rejected") throw result.reason;
+          values.push(result.value);
+        }
+      }
       for (const [key, value] of values) decoded.set(key, value);
     })().catch(error => { loadPromise = null; decoded.clear(); throw error; });
   }
