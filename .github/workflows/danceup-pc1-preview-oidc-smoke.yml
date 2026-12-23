@@ -1,4 +1,4 @@
-name: DanceUp PC1 native room reads and signed QA
+name: DanceUp PC1 separated Windows actors QA
 on:
   push:
     branches: [pc1-preview/dm37-qa-b920bc8]
@@ -11,6 +11,15 @@ concurrency:
 jobs:
   readiness:
     if: github.repository_id == '1346275720' && github.ref == 'refs/heads/pc1-preview/dm37-qa-b920bc8' && github.event_name == 'push' && github.run_attempt == 1
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - actor: host
+            password: DU_QA_HOST_PASSWORD
+          - actor: guest
+            password: DU_QA_GUEST_PASSWORD
     runs-on: windows-2025
     environment:
       name: pc1-fullqa-20261223
@@ -23,16 +32,16 @@ jobs:
       - name: Exact Preview WARP readiness and signed QA
         shell: pwsh
         env:
-          DU_QA_HOST_PASSWORD: ${{ secrets.DU_QA_HOST_PASSWORD }}
-          DU_QA_GUEST_PASSWORD: ${{ secrets.DU_QA_GUEST_PASSWORD }}
+          DU_QA_ROLE: ${{ matrix.actor }}
+          DU_QA_PASSWORD: ${{ secrets[matrix.password] }}
         run: |
           $root = Join-Path $env:RUNNER_TEMP 'du-warp'
           New-Item -ItemType Directory -Path $root -Force | Out-Null
           Set-Location $root
           Remove-Item Env:DEBUG,Env:PWDEBUG,Env:NODE_DEBUG -ErrorAction SilentlyContinue
-          $hostPw = $env:DU_QA_HOST_PASSWORD
-          $guestPw = $env:DU_QA_GUEST_PASSWORD
-          Remove-Item Env:DU_QA_HOST_PASSWORD,Env:DU_QA_GUEST_PASSWORD -ErrorAction SilentlyContinue
+          $actorPw = $env:DU_QA_PASSWORD
+          Remove-Item Env:DU_QA_PASSWORD -ErrorAction SilentlyContinue
+          if (($env:DU_QA_ROLE -ne 'host' -and $env:DU_QA_ROLE -ne 'guest') -or -not $actorPw) { exit 6 }
           npm install --ignore-scripts --no-audit --no-fund playwright-core@1.62.1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           @'
@@ -43,117 +52,82 @@ jobs:
           const origin='https://audition-mobile-kk8los74h-toan-freelances-projects.vercel.app';
           const room='mvp-1bd58d02-2bf';
           const eq=(v)=>{if(!v)throw Error('SCOPE_OR_WITNESS');};
-          module.exports=async ({hostContext,guestContext,actors,report,mint})=>{
-            let stage='login',failure=null,closing=false;
+          module.exports=async ({page:p,actor,report,mint})=>{
+            const role=actor.role;if(!['host','guest'].includes(role))throw Error('ROLE');
+            let stage='identity',closing=false,failure=null;
+            const out={role,logout:false,round:null,ok:false};
             const loop=monitorEventLoopDelay({resolution:20});loop.enable();
-            const nodeLag=phase=>{report({loopPhase:phase,p95Ms:Math.round(loop.percentile(95)/1e6),maxMs:Math.round(loop.max/1e6)});loop.reset();};
             const errors=new Set(['ERR_ABORTED','ERR_FAILED','ERR_TIMED_OUT','ERR_BLOCKED_BY_CLIENT','ERR_NAME_NOT_RESOLVED','ERR_CONNECTION_RESET','ERR_CONNECTION_CLOSED','ERR_CONNECTION_TIMED_OUT','ERR_CERT_AUTHORITY_INVALID','ERR_SSL_PROTOCOL_ERROR','ERR_HTTP2_PROTOCOL_ERROR']);
-            const out={rounds:[],logoutHost:false,logoutGuest:false,sameRoomReplayVerified:false};
-            const pages=await Promise.all([hostContext.newPage(),guestContext.newPage()]);
-            await Promise.all(pages.map((p,i)=>attachNativeReads(p,mint,i?'guest':'host',room,report)));
-            for(const p of pages)await p.addInitScript(()=>{
-              const sample={ticks:0,maxGapMs:0,ge250ms:0,visibility:document.visibilityState};let last=performance.now();
+            await attachNativeReads(p,mint,role,room,report);
+            await p.addInitScript(()=>{
+              const sample={ticks:0,maxGapMs:0,ge250ms:0};let last=performance.now();
               Object.defineProperty(window,'__duQaHeartbeat',{value:sample});
-              setInterval(()=>{const now=performance.now(),gap=now-last;last=now;sample.ticks++;sample.maxGapMs=Math.max(sample.maxGapMs,Math.round(gap));if(gap>=250)sample.ge250ms++;sample.visibility=document.visibilityState;},100);
+              setInterval(()=>{const now=performance.now(),gap=now-last;last=now;sample.ticks++;sample.maxGapMs=Math.max(sample.maxGapMs,Math.round(gap));if(gap>=250)sample.ge250ms++;},100);
             });
-            const beat=async(phase)=>{await Promise.all(pages.map(async(p,i)=>{try{const v=await Promise.race([p.evaluate(()=>{const h=window.__duQaHeartbeat;return h?{ticks:h.ticks,maxGapMs:h.maxGapMs,ge250ms:h.ge250ms,visibility:h.visibility==='visible'?'visible':'other'}:null;}),new Promise(ok=>setTimeout(()=>ok(null),1500))]);report({pageHeartbeat:true,phase,role:i?'guest':'host',sample:v});}catch{report({pageHeartbeat:true,phase,role:i?'guest':'host',sample:null});}}));nodeLag(phase);};
-            pages.forEach((p,i)=>{
-              let socketCount=0;
-              p.on('websocket',ws=>{
-                let x;try{x=new URL(ws.url());}catch{return;}
-                if(x.origin!=='wss://uaosdkrfxidiwqljmelg.supabase.co'||x.pathname!=='/realtime/v1/websocket')return;
-                const index=++socketCount, role=i?'guest':'host';let joinRef=null,joinTopic=null,budget=8;
-                const event=(direction,payload)=>{try{if(typeof payload!=='string'||payload.length>65536||budget<=0)return;const v=JSON.parse(payload);if(!v||typeof v!=='object'||Array.isArray(v)||typeof v.event!=='string')return;
-                  if(direction==='sent'&&v.event==='phx_join'&&typeof v.ref==='string'&&typeof v.topic==='string'){joinRef=v.ref;joinTopic=v.topic;budget--;report({wsWitness:true,role,index,event:'join_sent'});}
-                  if(direction==='received'&&v.event==='phx_reply'&&joinRef!==null&&joinTopic===v.topic&&v.ref===joinRef){budget--;report({wsWitness:true,role,index,event:'matched_join_reply',status:['ok','error','timeout'].includes(v.payload?.status)?v.payload.status:'other'});}
-                  if(direction==='received'&&v.event==='presence_state'&&joinTopic!==null&&v.topic===joinTopic){budget--;report({wsWitness:true,role,index,event:'presence_state'});}
-                }catch{}};
-                ws.on('framesent',e=>event('sent',e.payload));ws.on('framereceived',e=>event('received',e.payload));ws.on('close',()=>report({wsWitness:true,role,index,event:'closed',teardown:closing}));
-              });
-              const t=new WeakMap(), role=i?'guest':'host';let budget=36;
-              p.on('request',r=>{const u=new URL(r.url());if(r.method()!=='GET'||u.origin!==origin)return;const kind=u.pathname==='/api/multiplayer/realtime-config'?'config':u.pathname==='/api/multiplayer/room'&&u.searchParams.get('roomId')===room?'snapshot':null;if(kind)t.set(r,{kind,seq:requestSequence(r),start:performance.now()});});
-              const note=(event,r,status)=>{const w=t.get(r);if(!w||budget--<=0)return;const raw=event==='failed'?r.failure()?.errorText?.match(/net::(ERR_[A-Z0-9_]+)/)?.[1]:null;report({qaTiming:true,role,kind:w.kind,seq:w.seq,edge:'browser',event,status,teardown:closing,error:event==='failed'?(errors.has(raw)?raw:'OTHER'):null,ms:Math.round(performance.now()-w.start)});};
-              p.on('response',s=>note('headers',s.request(),s.status()));
-              p.on('requestfinished',r=>note('finished',r,null));
-              p.on('requestfailed',r=>note('failed',r,null));
+            const beat=async phase=>{
+              let v=null;try{v=await Promise.race([p.evaluate(()=>{const h=window.__duQaHeartbeat;return h?{ticks:h.ticks,maxGapMs:h.maxGapMs,ge250ms:h.ge250ms}:null;}),new Promise(ok=>setTimeout(()=>ok(null),1500))]);}catch{}
+              report({pageHeartbeat:true,role,phase,sample:v,p95Ms:Math.round(loop.percentile(95)/1e6),maxMs:Math.round(loop.max/1e6)});loop.reset();
+            };
+            const t=new WeakMap();let budget=50,socketCount=0;
+            p.on('request',r=>{const u=new URL(r.url());if(r.method()!=='GET'||u.origin!==origin)return;const kind=u.pathname==='/api/multiplayer/realtime-config'?'config':u.pathname==='/api/multiplayer/room'&&u.searchParams.get('roomId')===room?'snapshot':null;if(kind)t.set(r,{kind,seq:requestSequence(r),start:performance.now()});});
+            const note=(event,r,status)=>{const w=t.get(r);if(!w||budget--<=0)return;const raw=event==='failed'?r.failure()?.errorText?.match(/net::(ERR_[A-Z0-9_]+)/)?.[1]:null;report({qaTiming:true,role,kind:w.kind,seq:w.seq,edge:'browser',event,status,teardown:closing,error:event==='failed'?(errors.has(raw)?raw:'OTHER'):null,ms:Math.round(performance.now()-w.start)});};
+            p.on('response',s=>note('headers',s.request(),s.status()));
+            p.on('requestfinished',r=>note('finished',r,null));
+            p.on('requestfailed',r=>note('failed',r,null));
+            p.on('websocket',ws=>{
+              let x;try{x=new URL(ws.url());}catch{return;}
+              if(x.origin!=='wss://uaosdkrfxidiwqljmelg.supabase.co'||x.pathname!=='/realtime/v1/websocket')return;
+              const index=++socketCount;let joinRef=null,joinTopic=null,budget=8;
+              const event=(direction,payload)=>{try{if(typeof payload!=='string'||payload.length>65536||budget<=0)return;const v=JSON.parse(payload);if(!v||typeof v!=='object'||Array.isArray(v)||typeof v.event!=='string')return;
+                if(direction==='sent'&&v.event==='phx_join'&&typeof v.ref==='string'&&typeof v.topic==='string'){joinRef=v.ref;joinTopic=v.topic;budget--;report({wsWitness:true,role,index,event:'join_sent'});}
+                if(direction==='received'&&v.event==='phx_reply'&&joinRef!==null&&joinTopic===v.topic&&v.ref===joinRef){budget--;report({wsWitness:true,role,index,event:'matched_join_reply',status:['ok','error','timeout'].includes(v.payload?.status)?v.payload.status:'other'});}
+                if(direction==='received'&&v.event==='presence_state'&&joinTopic!==null&&v.topic===joinTopic){budget--;report({wsWitness:true,role,index,event:'presence_state'});}
+              }catch{}};
+              ws.on('framesent',e=>event('sent',e.payload));ws.on('framereceived',e=>event('received',e.payload));ws.on('close',()=>report({wsWitness:true,role,index,event:'closed',teardown:closing}));
             });
-            const readAuth=async p=>p.evaluate(async()=>{const r=await fetch('/api/auth',{cache:'no-store',credentials:'same-origin',redirect:'error'});if(!r.ok)return null;const j=await r.json();return {id:j.user?.id??null,authenticated:j.authenticated===true};});
-            const observe=async (p,label)=>{try{const b=await p.screenshot({timeout:3500,animations:'allow'});report({localScreenshot:label,sha256:createHash('sha256').update(b).digest('hex'),bytes:b.length});}catch{report({localScreenshot:label,unavailable:true});}};
+            const readAuth=async()=>p.evaluate(async()=>{const r=await fetch('/api/auth',{cache:'no-store',credentials:'same-origin',redirect:'error'});if(!r.ok)return null;const j=await r.json();return {id:j.user?.id??null,authenticated:j.authenticated===true};});
+            const mark=milestone=>report({milestone,role});
+            const observe=async label=>{try{const b=await p.screenshot({timeout:3500,animations:'allow'});report({localScreenshot:label,role,sha256:createHash('sha256').update(b).digest('hex'),bytes:b.length});}catch{report({localScreenshot:label,role,unavailable:true});}};
             try{
-              await Promise.all(pages.map(async (p,i)=>{
-                await p.goto(origin+'/auth',{waitUntil:'domcontentloaded',timeout:25000});
-                const before=await readAuth(p);eq(before&&before.id===null&&!before.authenticated);
-                await p.getByTestId('auth-email').fill(actors[i].email,{timeout:15000});
-                await p.getByTestId('auth-password').fill(actors[i].password,{timeout:15000});
-                await Promise.all([p.waitForURL(origin+'/rooms',{timeout:25000}),p.getByTestId('auth-submit').click({timeout:15000})]);
-                const who=await readAuth(p);eq(who?.authenticated&&who.id===actors[i].id);
-              }));
-              const [host,guest]=pages;
-              const synced=p=>p.locator('[data-testid="room-sync-indicator"][data-sync-state="synced"]');
-              const openRoom=async p=>{
-                await p.goto(origin+'/rooms/'+room,{waitUntil:'domcontentloaded',timeout:25000});
-                await p.getByTestId('lobby-root').waitFor({state:'visible',timeout:25000});
-                eq((await p.getByTestId('room-summary').textContent({timeout:5000})).includes(room));
-              };
-              stage='host_first';
-              const hostStarted=performance.now();await openRoom(host);
-              const hostSolo=await synced(host).waitFor({state:'visible',timeout:60000}).then(()=>true,e=>{if(e?.name==='TimeoutError')return false;throw e;});
-              report({milestone:'host_only_observation',syncedBeforeGuest:hostSolo,ms:Math.round(performance.now()-hostStarted)});
-              await beat('host_only_before_guest');
-              stage='guest_second';
-              await openRoom(guest);
-              report({milestone:'guest_room_mounted',msSinceHostStarted:Math.round(performance.now()-hostStarted)});
-              stage='actual_sync_and_ready';
-              await Promise.all(pages.map(p=>synced(p).waitFor({state:'visible',timeout:85000})));
-              report({milestone:'both_existing_waiting_rooms_synced'});
-              await beat('both_synced');
-              await guest.getByTestId('ready-button').click({timeout:12000});
-              stage='host_start';
-              await host.getByTestId('start-button').click({timeout:18000});
-              stage='play';
-              const playing=p=>p.locator('[data-testid="multiplayer-gameplay-live"][data-room-status="playing"][data-audio-ended="0"]');
-              await Promise.all(pages.map(p=>playing(p).waitFor({state:'visible',timeout:65000})));
-              const [a,b]=await Promise.all(pages.map(p=>playing(p).getAttribute('data-match-id')));
-              const [x,y]=await Promise.all(pages.map(p=>p.getByTestId('gameplay-start-at-server-ms').textContent({timeout:8000})));
-              eq(a&&a===b&&Number(x)>0&&x===y);
-              await Promise.all(pages.map(async p=>{await p.getByTestId('gameplay-entry-curtain').waitFor({state:'hidden',timeout:20000});await p.keyboard.press('ArrowLeft');await p.keyboard.press('Space');}));
-              await beat('gameplay_3d_active');
-              stage='natural_results';
-              const results=p=>p.getByTestId('gameplay-audio-ended');
-              await Promise.all(pages.map(p=>results(p).getByText('DANCE COMPLETE · AUDIO END',{exact:true}).waitFor({state:'visible',timeout:230000})));
-              out.rounds.push({sameMatch:true,sameEpoch:true,naturalResultsOnBoth:true});
-              await Promise.all(pages.map((p,i)=>observe(p,i?'guest_results':'host_results')));
+              eq(p.url()===origin+'/auth');const before=await readAuth();eq(before&&before.id===null&&!before.authenticated);
+              stage='login';
+              await p.getByTestId('auth-email').fill(actor.email,{timeout:15000});
+              await p.getByTestId('auth-password').fill(actor.password,{timeout:15000});
+              await Promise.all([p.waitForURL(origin+'/rooms',{timeout:25000}),p.getByTestId('auth-submit').click({timeout:15000})]);actor.password='';
+              const who=await readAuth();eq(who?.authenticated&&who.id===actor.id);mark('identity_verified');
+              stage='room_navigation';await p.goto(origin+'/rooms/'+room,{waitUntil:'domcontentloaded',timeout:25000});mark('room_domcontentloaded');
+              stage='room_mount';await p.getByTestId('lobby-root').waitFor({state:'visible',timeout:25000});mark('room_lobby_visible');
+              stage='room_witness';eq((await p.getByTestId('room-summary').textContent({timeout:5000})).includes(room));mark('room_identity_verified');
+              stage='room_sync';await p.locator('[data-testid="room-sync-indicator"][data-sync-state="synced"]').waitFor({state:'visible',timeout:85000});mark('room_synced');await beat('room_synced');
+              if(role==='guest'){
+                stage='guest_ready';const ready=p.getByTestId('ready-button');
+                eq((await ready.textContent({timeout:12000})).trim()==='✓ SẴN SÀNG');
+                await ready.click({timeout:12000});
+                await p.waitForFunction(()=>document.querySelector('[data-testid="ready-button"]')?.textContent?.includes('ĐÃ SẴN SÀNG'),undefined,{timeout:18000});mark('guest_ready_visible');
+              }else{
+                stage='host_wait_real_guest';const strip=p.getByTestId('waiting-room-avatar-strip');
+                await strip.getByRole('button',{name:/, Sẵn sàng$/}).waitFor({state:'visible',timeout:180000});
+                await p.locator('[data-testid="room-sync-indicator"][data-sync-state="synced"]').waitFor({state:'visible',timeout:10000});
+                stage='host_start';await p.getByTestId('start-button').click({timeout:18000});mark('host_start_clicked');
+              }
+              stage='play';const playing=p.locator('[data-testid="multiplayer-gameplay-live"][data-room-status="playing"][data-audio-ended="0"]');
+              await playing.waitFor({state:'visible',timeout:180000});const id=await playing.getAttribute('data-match-id');
+              const epoch=Number(await p.getByTestId('gameplay-start-at-server-ms').textContent({timeout:8000}));eq(id&&Number.isFinite(epoch)&&epoch>0);
+              const matchHash=createHash('sha256').update(id).digest('hex');report({milestone:'playing',role,matchHash,epoch});
+              await p.getByTestId('gameplay-entry-curtain').waitFor({state:'hidden',timeout:20000});await p.keyboard.press('ArrowLeft');await p.keyboard.press('Space');await beat('gameplay_3d_active');
+              stage='natural_results';const results=p.getByTestId('gameplay-audio-ended');await results.getByText('DANCE COMPLETE · AUDIO END',{exact:true}).waitFor({state:'visible',timeout:230000});
+              const score=await results.getByRole('heading',{level:1}).textContent({timeout:5000});
+              out.round={matchHash,epoch,naturalResults:true,scoreRendered:/^[0-9.,]+$/.test(score?.trim()??'')};await observe('results');
             }catch(e){
-              failure={stage,kind:e?.name==='TimeoutError'?'timeout':e?.message==='SCOPE_OR_WITNESS'?'scope_or_witness':'other'};
-              await beat('failure_'+stage);
-              if(['actual_sync_and_ready','guest_second','host_first'].includes(stage))await Promise.all(pages.map(async(p,i)=>{
-                let reason='unavailable';
-                try{
-                  const panel=p.getByTestId('room-settings-panel');
-                  if(!await panel.isVisible())await p.getByTestId('room-settings-button').click({timeout:3500});
-                  reason=await panel.evaluate(el=>{
-                    const t=el.textContent??'';
-                    return /timed out|aborted|aborterror/i.test(t)?'deadline':/Realtime config failed/i.test(t)?'config_http':/JSON|Unexpected token/i.test(t)?'parse':/Local sync participant|không còn trong phòng/i.test(t)?'membership':/Invalid URL|Supabase URL must use/i.test(t)?'url':/publishable key is required/i.test(t)?'key':/WebSocket is unavailable/i.test(t)?'socket_unavailable':'other';
-                  },undefined,{timeout:3500});
-                }catch{}
-                report({waitingRoomSyncDiagnostic:true,role:i?'guest':'host',reason});
-              }));
-              await Promise.all(pages.map((p,i)=>observe(p,i?'guest_failure':'host_failure')));
+              failure={stage,kind:e?.name==='TimeoutError'?'timeout':e?.message==='SCOPE_OR_WITNESS'?'scope_or_witness':'other'};await beat('failure_'+stage);await observe('failure');
             }finally{
-              closing=true;loop.disable();
-              const x=await Promise.allSettled(pages.map(async p=>{
-                await p.goto(origin+'/auth?account=1',{waitUntil:'domcontentloaded',timeout:15000});
-                const who=await readAuth(p);
-                if(who?.authenticated){
-                  await p.getByTestId('auth-logout').click({timeout:9000});
-                  await p.getByTestId('auth-email').waitFor({state:'visible',timeout:9000});
-                }
-                const final=await readAuth(p);return !!final&&!final.authenticated&&final.id===null;
-              }));
-              out.logoutHost=x[0].status==='fulfilled'&&x[0].value;
-              out.logoutGuest=x[1].status==='fulfilled'&&x[1].value;
+              actor.password='';closing=true;loop.disable();
+              try{await p.goto(origin+'/auth?account=1',{waitUntil:'domcontentloaded',timeout:15000});
+                const who=await readAuth();if(who?.authenticated){await p.getByTestId('auth-logout').click({timeout:9000});await p.getByTestId('auth-email').waitFor({state:'visible',timeout:9000});}
+                const final=await readAuth();out.logout=!!final&&!final.authenticated&&final.id===null;
+              }catch{}
             }
-            return {...out,ok:out.rounds.length===1&&!failure,failure};
+            return {...out,ok:!!out.round?.naturalResults&&out.round?.scoreRendered&&!failure,failure};
           };
           '@ | Set-Content -Encoding utf8 'gameplay.cjs'
           @'
@@ -254,10 +228,7 @@ jobs:
                  if(u.search||headers.origin!==PREVIEW||!/^application\/json(?:;|$)/i.test(headers['content-type']??''))return deny();
                  const b=req.postDataJSON();if(!b||typeof b!=='object')return deny();action=b.action;
                  if(p==='/api/auth'){if(!['login','logout'].includes(action))return deny();}
-                 else if(p==='/api/account/character'){
-                   if(creatorPosts!==0){stats.duplicateCreatorPost=true;creatorReceipt=null;return deny();}
-                   creatorPosts=1;
-                 }
+                 else if(p==='/api/account/character')return deny();
                  else if(p===ROOM){
                    if(action==='create'){
                      if(!canCreate||![roomPrefix+'1',roomPrefix+'2'].includes(b.roomName))return deny();
@@ -429,7 +400,9 @@ jobs:
           const runTag='7fa4c21e', roomTag='ce435a79';
           const ownedRooms=new Set(['mvp-1bd58d02-2bf']);
           const make=()=>b.newContext({serviceWorkers:'block',acceptDownloads:false});
-          const hc=await make(),gc=await make();
+          await p.close();
+          const role=process.env.DU_QA_ROLE;if(!['host','guest'].includes(role))throw Error('BAD_ROLE');
+          const c=await make();
           try{
             let value=tok,expiry=claims.exp,inflight=null;
             async function mint(){
@@ -445,27 +418,26 @@ jobs:
               return inflight;
             }
             const conf={ownedRooms,roomPrefix:'QA '+roomTag+' round '};
-            const ht=await installTransport(hc,url.origin,mint,{...conf,canCreate:false,diagRole:'host'});
-            const gt=await installTransport(gc,url.origin,mint,{...conf,diagRole:'guest'});
-            await Promise.all([hc,gc].map(async c=>{
-              const p=await c.newPage();
-              const r=await p.goto(url.href,{waitUntil:'domcontentloaded',timeout:25000});
-              if(r?.status()!==200||p.url()!==url.href)throw Error('SIGNED_CONTEXT_MOUNT');
-              await p.getByTestId('auth-email').waitFor({state:'visible',timeout:10000});
-              const anon=await p.evaluate(async()=>{const r=await fetch('/api/auth',{credentials:'same-origin',cache:'no-store',redirect:'error'});if(!r.ok)return false;const x=await r.json();return x?.authenticated===false&&x.user===null;});
-              if(!anon)throw Error('CONTEXT_NOT_ANONYMOUS');
-            }));
+            const trn=await installTransport(c,url.origin,mint,{...conf,canCreate:false,diagRole:role});
+            const actorPage=await c.newPage();
+            const r=await actorPage.goto(url.href,{waitUntil:'domcontentloaded',timeout:25000});
+            if(r?.status()!==200||actorPage.url()!==url.href)throw Error('SIGNED_CONTEXT_MOUNT');
+            await actorPage.getByTestId('auth-email').waitFor({state:'visible',timeout:10000});
+            const anon=await actorPage.evaluate(async()=>{const r=await fetch('/api/auth',{credentials:'same-origin',cache:'no-store',redirect:'error'});if(!r.ok)return false;const x=await r.json();return x?.authenticated===false&&x.user===null;});
+            if(!anon)throw Error('CONTEXT_NOT_ANONYMOUS');
             const m1=await sample(),m2=await sample();
-            if(!m1.gpuSandbox||!m2.gpuSandbox||m1.st.verdict!=='PASS'||m2.st.verdict!=='PASS'||m1.signature!==m2.signature||ht().cookiePairs<1||gt().cookiePairs<1)throw Error('SIGNED_CONTEXT_GATE');
-            const actorIds=['15516b53-2cd0-4853-8ecf-deeced22cd7f','09d60f92-62e8-46ab-ae77-e891f03394d5'];
-            const actors=['host','guest'].map((role,i)=>({id:actorIds[i],email:'du-qa-'+role+'-'+runTag+'@example.com',password:process.env[i===0?'DU_QA_HOST_PASSWORD':'DU_QA_GUEST_PASSWORD']}));
-            delete process.env.DU_QA_HOST_PASSWORD;delete process.env.DU_QA_GUEST_PASSWORD;
-            const report=await runGameplay({hostContext:hc,guestContext:gc,actors,mint,runTag,roomTag,report:x=>console.log(JSON.stringify(x)),creatorReceipts:{host:ht.getCreatorReceipt,guest:gt.getCreatorReceipt},hostRoomReceipt:ht.getRoomReceipt});
-            for(const a of actors)a.password='';
-            const hosts=ht(),guests=gt();
-            console.log(JSON.stringify({signed:report,transport:{host:hosts,guest:guests}}));
-            if(!report.ok||!report.logoutHost||!report.logoutGuest||hosts.ws<1||guests.ws<1||hosts.fatalCookiePolicy||guests.fatalCookiePolicy||hosts.duplicateCreatorPost||guests.duplicateCreatorPost||hosts.duplicateRoomCreate||guests.duplicateRoomCreate)process.exitCode=11;
-          }finally{await Promise.allSettled([hc.close(),gc.close()]);}
+            if(!m1.gpuSandbox||!m2.gpuSandbox||m1.st.verdict!=='PASS'||m2.st.verdict!=='PASS'||m1.signature!==m2.signature||trn().cookiePairs<1)throw Error('SIGNED_CONTEXT_GATE');
+            await d.close();
+            const actorIds={host:'15516b53-2cd0-4853-8ecf-deeced22cd7f',guest:'09d60f92-62e8-46ab-ae77-e891f03394d5'};
+            const actor={role,id:actorIds[role],email:'du-qa-'+role+'-'+runTag+'@example.com',password:process.env.DU_QA_PASSWORD};
+            delete process.env.DU_QA_PASSWORD;
+            if(!actor.password)throw Error('MISSING_SCOPED_SECRET');
+            const report=await runGameplay({page:actorPage,actor,mint,report:x=>console.log(JSON.stringify(x))});
+            actor.password='';
+            const transport=trn();
+            console.log(JSON.stringify({signed:report,transport}));
+            if(!report.ok||!report.logout||transport.ws<1||transport.fatalCookiePolicy||transport.duplicateCreatorPost||transport.duplicateRoomCreate)process.exitCode=11;
+          }finally{await c.close();}
           }catch(e){console.log('probe_status='+(e.message.includes('WebGL2 null')?'WEBGL2_NULL':e.message.includes('unsafe_args')?'UNSAFE_ARGS':'LAUNCH_OR_ATTESTATION_FAILED'));process.exitCode=6;}finally{if(b)await b.close();}})();
           '@ | Set-Content -Encoding utf8 'probe.cjs'
           @'
@@ -533,9 +505,7 @@ jobs:
           $exe = Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'
           node compat.cjs $exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $env:DU_QA_HOST_PASSWORD = $hostPw
-          $env:DU_QA_GUEST_PASSWORD = $guestPw
-          $hostPw = $null
-          $guestPw = $null
+          $env:DU_QA_PASSWORD = $actorPw
+          $actorPw = $null
           node probe.cjs
           exit $LASTEXITCODE
