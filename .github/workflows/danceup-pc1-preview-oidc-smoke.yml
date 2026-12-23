@@ -1,4 +1,4 @@
-name: DanceUp Direct Browser scoped setup and gameplay
+name: DanceUp Direct Browser second fresh match
 on:
   push:
     branches: [pc1-preview/dm37-qa-b920bc8]
