@@ -49,7 +49,7 @@ jobs:
           const {createHash}=require('node:crypto');
           const {monitorEventLoopDelay}=require('node:perf_hooks');
           const {requestSequence,attachNativeReads}=require('./transport.cjs');
-          const origin='https://audition-mobile-q0v68mm4b-toan-freelances-projects.vercel.app';
+          const origin='https://audition-mobile-pphw1cpwz-toan-freelances-projects.vercel.app';
           const room='mvp-1bd58d02-2bf';
           const eq=(v)=>{if(!v)throw Error('SCOPE_OR_WITNESS');};
           module.exports=async ({page:p,actor,report,mint})=>{
@@ -139,9 +139,18 @@ jobs:
               stage='login';
               await p.getByTestId('auth-email').fill(actor.email,{timeout:15000});
               await p.getByTestId('auth-password').fill(actor.password,{timeout:15000});
+              const loginStart=performance.now();
               await Promise.all([p.waitForURL(origin+'/rooms',{timeout:25000}),p.getByTestId('auth-submit').click({timeout:15000})]);actor.password='';
               const who=await readAuth();eq(who?.authenticated&&who.id===actor.id);mark('identity_verified');
               if(role==='guest'){c3Baseline=await readC3();eq(c3Baseline!==null);report({milestone:'c3_baseline',role,count:c3Baseline.length});}
+              stage='profile_cache_prewarm';
+              const warmStart=performance.now();
+              const witness=p.locator('[data-testid="entry-room-browser"][data-qa-m3-profile-cache="ready"], [data-testid="entry-room-browser"][data-qa-m3-profile-cache="partial"]');
+              await witness.waitFor({state:'visible',timeout:60000});
+              const cacheStatus=await witness.getAttribute('data-qa-m3-profile-cache');
+              const cached=Number(await witness.getAttribute('data-qa-m3-profile-cached')),total=Number(await witness.getAttribute('data-qa-m3-profile-total'));
+              report({profileCacheWitness:true,role,status:cacheStatus==='ready'?'ready':'partial',cached:Number.isInteger(cached)&&cached>=0&&cached<=12?cached:null,total:Number.isInteger(total)&&total>=0&&total<=12?total:null,elapsedMs:Math.round(performance.now()-warmStart)});
+              eq(cacheStatus==='ready'&&Number.isInteger(total)&&total>0&&total<=12&&cached===total);
               stage='room_navigation';await p.goto(origin+'/rooms/'+room,{waitUntil:'domcontentloaded',timeout:25000});mark('room_domcontentloaded');
               stage='room_mount';await p.getByTestId('lobby-root').waitFor({state:'visible',timeout:25000});mark('room_lobby_visible');
               stage='room_witness';eq((await p.getByTestId('room-summary').textContent({timeout:5000})).includes(room));mark('room_identity_verified');
@@ -153,7 +162,7 @@ jobs:
               await scene.waitFor({state:'visible',timeout:60000});mark('stage_flag_ready');
               stage='real_canvas_visible';await scene.locator('canvas').waitFor({state:'visible',timeout:10000});mark('canvas_visible');
               stage='real_3d_badge';await scene.getByText('3D READY',{exact:true}).waitFor({state:'attached',timeout:10000});
-              report({milestone:'real_waiting_room_3d_ready',role,scene:true,actorCount:2,m3IdleCount:2});await beat('real_waiting_room_3d_ready');
+              report({milestone:'real_waiting_room_3d_ready',role,scene:true,actorCount:2,m3IdleCount:2,loginToStageMs:Math.round(performance.now()-loginStart)});await beat('real_waiting_room_3d_ready');
               stage='verified_pinned_release_parse';
               // The app must load and parse the actual pinned release and validate its identity/ordered clips.
               // CacheStorage presence alone is not evidence. Keep the existing 60s gate; no synthetic data.
@@ -198,7 +207,7 @@ jobs:
           '@ | Set-Content -Encoding utf8 'gameplay.cjs'
           @'
           'use strict';
-          const PREVIEW='https://audition-mobile-q0v68mm4b-toan-freelances-projects.vercel.app';
+          const PREVIEW='https://audition-mobile-pphw1cpwz-toan-freelances-projects.vercel.app';
           const TEST='https://uaosdkrfxidiwqljmelg.supabase.co';
           const ROOM='/api/multiplayer/room';
           const READ=new Set(['/api/auth','/api/account/character',ROOM,'/api/multiplayer/clock','/api/multiplayer/realtime-config','/api/music-config','/api/stage-runtime','/api/qa/published-animation']);
@@ -390,7 +399,7 @@ jobs:
           const pass=warp&&g?.auxAttributes?.sandboxed===true&&g?.auxAttributes?.inProcessGpu===false&&gpuOk&&rendererOk&&String(result.pixel)==='255,0,0,255'&&!result.error&&!result.lost&&pcm;
           console.log(JSON.stringify({chrome:b.version(),warp,cpuAdapter:g?.devices?.some(x=>x.vendorId===0x1414&&x.deviceId===0x008c),gpuSandbox:g?.auxAttributes?.sandboxed===true,outOfProcess:g?.auxAttributes?.inProcessGpu===false,gpuPolicy:gpuOk,rendererPolicy:rendererOk,policyRecords:rows.length,rendererCount:rendererEx.length,pixel:result.pixel,glError:result.error,contextLost:result.lost,wavDecode:pcm,pass}));
           if(!pass){process.exitCode=5;return;}
-          const url=new URL('https://audition-mobile-q0v68mm4b-toan-freelances-projects.vercel.app/auth');
+          const url=new URL('https://audition-mobile-pphw1cpwz-toan-freelances-projects.vercel.app/auth');
           const neg=await fetch(url,{redirect:'manual',signal:AbortSignal.timeout(15000)});
           const loc=new URL(neg.headers.get('location')||url.href,url);
           const denied=(neg.status===302&&loc.origin==='https://vercel.com'&&loc.pathname.includes('/sso'))||neg.status===401;
