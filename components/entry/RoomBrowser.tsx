@@ -17,6 +17,16 @@ type Section = "rooms" | "friends" | "shop" | "bag";
 type Filter = "all" | "solo" | "team" | "playing";
 type IconName = "home" | "shop" | "bag" | "friends" | "plus" | "person" | "refresh" | "enter" | "sparkle" | "music" | "settings";
 type DisplayRoom = { id: string; title: string; players: number; capacity: number; full: boolean; mode: "solo" | "team" };
+const QA_M3_PROFILE_CACHE_WITNESS = process.env.NEXT_PUBLIC_VERCEL_ENV === "preview"
+  && process.env.NEXT_PUBLIC_VERCEL_GIT_COMMIT_REF === "pc1-preview/dm37-qa-b920bc8"
+  && process.env.NEXT_PUBLIC_VERCEL_GIT_REPO_ID === "1346275720";
+type QaM3WarmupWitness = {
+  participantId: string;
+  appearance: string;
+  status: "warming" | "ready" | "partial";
+  cached: number;
+  total: number;
+};
 const API = "/api/multiplayer/room";
 const ACCOUNT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const CREATE_MODES = [
@@ -127,6 +137,7 @@ const isTeamMode = (modeId: string) => modeId.toLowerCase().includes("team");
 
 export default function RoomBrowser() {
   const [identity, setIdentity] = useState<EntryIdentity | null>(null);
+  const [qaM3Warmup, setQaM3Warmup] = useState<QaM3WarmupWitness | null>(null);
   const [accountState, setAccountState] = useState<"checking" | "account" | "error">("checking");
   const [initialized, setInitialized] = useState(false);
   const [rooms, setRooms] = useState<RoomSummary[]>([]);
@@ -187,6 +198,7 @@ export default function RoomBrowser() {
   }, [beginRefresh]);
   useEffect(() => {
     let cancelled = false;
+    if (QA_M3_PROFILE_CACHE_WITNESS) setQaM3Warmup(null);
     const params = new URLSearchParams(window.location.search);
     setJoinId(params.get("room")?.trim() ?? "");
     void (async () => {
@@ -219,12 +231,31 @@ export default function RoomBrowser() {
               // server-authoritative account look only. No profile/PII is
               // stored in Cache Storage, and navigating into Waiting Room
               // reuses the same in-flight download if still pending.
+              const witnessIdentity = QA_M3_PROFILE_CACHE_WITNESS
+                ? { participantId: "player-" + auth.user.id, appearance: JSON.stringify(look) } : null;
+              if (witnessIdentity) setQaM3Warmup({ ...witnessIdentity,
+                status: "warming", cached: 0, total: 0 });
               void import("../character/m3-asset-cache")
-                .then(module => Promise.allSettled([
-                  module.warmM3AppearanceAssets(catalog!.id, look),
-                  module.warmM3GreetingAsset(),
-                ]))
-                .catch(() => { /* Waiting Room can retry via normal asset loading. */ });
+                .then(async module => {
+                  const results = await Promise.allSettled([
+                    module.warmM3AppearanceAssets(catalog!.id, look),
+                    module.warmM3GreetingAsset(),
+                  ]);
+                  if (!witnessIdentity || cancelled) return;
+                  // Witness only existing prewarm; no extra fetch or cache injection.
+                  const check = await module.inspectM3AppearanceCache(catalog!.id, look);
+                  if (cancelled) return;
+                  const complete = results[0].status === "fulfilled"
+                    && check.total > 0 && check.cached === check.total;
+                  setQaM3Warmup({ ...witnessIdentity, status: complete ? "ready" : "partial",
+                    cached: check.cached, total: check.total });
+                })
+                .catch(() => {
+                  if (witnessIdentity && !cancelled) {
+                    setQaM3Warmup({ ...witnessIdentity, status: "partial", cached: 0, total: 0 });
+                  }
+                  /* Waiting Room can retry via normal asset loading. */
+                });
             }
           }
         } else if (auth?.authenticated === false && auth.user === null) {
@@ -374,8 +405,17 @@ export default function RoomBrowser() {
   const isRoomSection = section === "rooms";
   const sectionLabel = section === "friends" ? "Bạn bè" : section === "shop" ? "Shop" : "Túi đồ";
 
+  // Keep the authenticated profile witness in memory; expose only the
+  // cache state and counts, never participant identity or appearance.
+  const qaCurrentWarmup = QA_M3_PROFILE_CACHE_WITNESS && accountState === "account"
+    && !loggingOut && qaM3Warmup?.participantId === identity.participantId
+    && qaM3Warmup.appearance === JSON.stringify(parseM3LobbyAppearance(identity.profile.characterAssetId, identity.profile))
+    ? qaM3Warmup : null;
   return (
-    <main className={styles.shell} data-testid="entry-room-browser">
+    <main className={styles.shell} data-testid="entry-room-browser"
+      data-qa-m3-profile-cache={qaCurrentWarmup?.status}
+      data-qa-m3-profile-cached={qaCurrentWarmup?.cached}
+      data-qa-m3-profile-total={qaCurrentWarmup?.total}>
       <div className={styles.app}>
         <div className={styles.content}>
           <header className={styles.playerBar}>
