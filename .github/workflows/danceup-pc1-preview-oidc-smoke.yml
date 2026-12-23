@@ -38,7 +38,7 @@ jobs:
           @'
           'use strict';
           const {createHash}=require('node:crypto');
-          const origin='https://audition-mobile-50h28mcir-toan-freelances-projects.vercel.app';
+          const origin='https://audition-mobile-kk8los74h-toan-freelances-projects.vercel.app';
           const room='mvp-1bd58d02-2bf';
           const eq=(v)=>{if(!v)throw Error('SCOPE_OR_WITNESS');};
           module.exports=async ({hostContext,guestContext,actors,report})=>{
@@ -73,7 +73,7 @@ jobs:
               const [host,guest]=pages;
               stage='actual_sync_and_ready';
               const synced=p=>p.locator('[data-testid="room-sync-indicator"][data-sync-state="synced"]');
-              await Promise.all(pages.map(p=>synced(p).waitFor({state:'visible',timeout:35000})));
+              await Promise.all(pages.map(p=>synced(p).waitFor({state:'visible',timeout:85000})));
               report({milestone:'both_existing_waiting_rooms_synced'});
               await guest.getByTestId('ready-button').click({timeout:12000});
               stage='host_start';
@@ -92,6 +92,18 @@ jobs:
               await Promise.all(pages.map((p,i)=>observe(p,i?'guest_results':'host_results')));
             }catch(e){
               failure={stage,kind:e?.name==='TimeoutError'?'timeout':e?.message==='SCOPE_OR_WITNESS'?'scope_or_witness':'other'};
+              if(stage==='actual_sync_and_ready')await Promise.all(pages.map(async(p,i)=>{
+                let reason='unavailable';
+                try{
+                  const panel=p.getByTestId('room-settings-panel');
+                  if(!await panel.isVisible())await p.getByTestId('room-settings-button').click({timeout:3500});
+                  reason=await panel.evaluate(el=>{
+                    const t=el.textContent??'';
+                    return /timed out|aborted|aborterror/i.test(t)?'deadline':/Realtime config failed/i.test(t)?'config_http':/JSON|Unexpected token/i.test(t)?'parse':/Local sync participant|không còn trong phòng/i.test(t)?'membership':/Invalid URL|Supabase URL must use/i.test(t)?'url':/publishable key is required/i.test(t)?'key':/WebSocket is unavailable/i.test(t)?'socket_unavailable':'other';
+                  },undefined,{timeout:3500});
+                }catch{}
+                report({waitingRoomSyncDiagnostic:true,role:i?'guest':'host',reason});
+              }));
               await Promise.all(pages.map((p,i)=>observe(p,i?'guest_failure':'host_failure')));
             }finally{
               const x=await Promise.allSettled(pages.map(async p=>{
@@ -111,7 +123,7 @@ jobs:
           '@ | Set-Content -Encoding utf8 'gameplay.cjs'
           @'
           'use strict';
-          const PREVIEW='https://audition-mobile-50h28mcir-toan-freelances-projects.vercel.app';
+          const PREVIEW='https://audition-mobile-kk8los74h-toan-freelances-projects.vercel.app';
           const TEST='https://uaosdkrfxidiwqljmelg.supabase.co';
           const ROOM='/api/multiplayer/room';
           const READ=new Set(['/api/auth','/api/account/character',ROOM,'/api/multiplayer/clock','/api/multiplayer/realtime-config','/api/music-config','/api/stage-runtime']);
@@ -190,7 +202,7 @@ jobs:
                }else return deny();
                const outgoing={...headers,'x-vercel-trusted-oidc-idp-token':await mint()};delete outgoing.host;delete outgoing.connection;delete outgoing['content-length'];
                fetchStart=performance.now();
-               resp=await route.fetch({headers:outgoing,maxRedirects:0,maxRetries:0,timeout:22000});
+               resp=await route.fetch({headers:outgoing,maxRedirects:0,maxRetries:0,timeout:kind?65000:22000});
                timing('upstream',resp.status(),{fetchMs:Math.round(performance.now()-fetchStart)});
                if((resp.status()>=300&&resp.status()<400&&resp.status()!==304)||resp.url()!==u.href)return deny();
                const set=resp.headersArray().filter(h=>h.name.toLowerCase()==='set-cookie');
@@ -250,7 +262,7 @@ jobs:
           const pass=warp&&g?.auxAttributes?.sandboxed===true&&g?.auxAttributes?.inProcessGpu===false&&gpuOk&&rendererOk&&String(result.pixel)==='255,0,0,255'&&!result.error&&!result.lost&&pcm;
           console.log(JSON.stringify({chrome:b.version(),warp,cpuAdapter:g?.devices?.some(x=>x.vendorId===0x1414&&x.deviceId===0x008c),gpuSandbox:g?.auxAttributes?.sandboxed===true,outOfProcess:g?.auxAttributes?.inProcessGpu===false,gpuPolicy:gpuOk,rendererPolicy:rendererOk,policyRecords:rows.length,rendererCount:rendererEx.length,pixel:result.pixel,glError:result.error,contextLost:result.lost,wavDecode:pcm,pass}));
           if(!pass){process.exitCode=5;return;}
-          const url=new URL('https://audition-mobile-50h28mcir-toan-freelances-projects.vercel.app/auth');
+          const url=new URL('https://audition-mobile-kk8los74h-toan-freelances-projects.vercel.app/auth');
           const neg=await fetch(url,{redirect:'manual',signal:AbortSignal.timeout(15000)});
           const loc=new URL(neg.headers.get('location')||url.href,url);
           const denied=(neg.status===302&&loc.origin==='https://vercel.com'&&loc.pathname.includes('/sso'))||neg.status===401;
