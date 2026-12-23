@@ -14,7 +14,7 @@ import {
   CHARACTER_CATALOG_VERSION,
   resolveCharacterAssetUrl,
 } from "../character/character-catalog";
-import { loadPublishedDanceRelease, loadPublishedDanceReleaseIdentity, PUBLISHED_DANCE_BUNDLE_URL } from "../character/published-animation-library";
+import { loadPublishedDanceRelease, loadPublishedDanceReleaseIdentity, PUBLISHED_DANCE_BUNDLE_URL, publishedDanceReleaseCacheKey } from "../character/published-animation-library";
 import { avatarCharacterAssetId } from "../../multiplayer/avatar-character";
 import { m3SelectedAssetFiles, loadM3AssetBytes, m3CacheKey } from "../character/m3-asset-cache";
 import { fetchPersistentAsset, isPersistentAssetCached } from "../../lib/persistent-asset-cache";
@@ -471,7 +471,7 @@ export async function warmWaitingRoomAssets(
       return;
     }
     const version = identity.releaseVersion;
-    const key = "animation-full-release:" + version;
+    const key = publishedDanceReleaseCacheKey(version);
     if (await isPersistentAssetCached(key) || signal.aborted) return;
     const response = await fetchPersistentAsset(PUBLISHED_DANCE_BUNDLE_URL + "?release=" + version, {
       cacheKey: key, request: { signal, headers: { Accept: "application/json" } },

@@ -115,6 +115,10 @@ export type PublishedDanceLibraryResult = {
 
 let cachedPublishedDanceRelease: LoadedPublishedDanceRelease | null = null;
 
+export function publishedDanceReleaseCacheKey(releaseVersion: number): string {
+  return (USE_QA_ANIMATION_PROJECTION ? "qa-animation-full-release:" : "animation-full-release:") + releaseVersion;
+}
+
 /**
  * Fetches a versioned immutable animation bundle. A retry uses a new signal
  * and refreshes the cached response only on the retry attempt.
@@ -124,7 +128,7 @@ async function fetchVersionedDanceBundle(releaseVersion: number, forceRefresh: b
     (signal, attempt) => fetchPersistentAsset(
       PUBLISHED_DANCE_BUNDLE_URL + "?release=" + releaseVersion,
       {
-        cacheKey: (USE_QA_ANIMATION_PROJECTION ? "qa-animation-full-release:" : "animation-full-release:") + releaseVersion,
+        cacheKey: publishedDanceReleaseCacheKey(releaseVersion),
         forceRefresh: forceRefresh || attempt > 0,
         request: { headers: { Accept: "application/json" }, signal },
       },
