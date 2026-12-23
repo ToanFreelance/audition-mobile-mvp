@@ -49,7 +49,7 @@ jobs:
           const {createHash}=require('node:crypto');
           const {monitorEventLoopDelay}=require('node:perf_hooks');
           const {requestSequence,attachNativeReads}=require('./transport.cjs');
-          const origin='https://audition-mobile-9063lc83a-toan-freelances-projects.vercel.app';
+          const origin='https://audition-mobile-q0v68mm4b-toan-freelances-projects.vercel.app';
           const room='mvp-1bd58d02-2bf';
           const eq=(v)=>{if(!v)throw Error('SCOPE_OR_WITNESS');};
           module.exports=async ({page:p,actor,report,mint})=>{
@@ -198,7 +198,7 @@ jobs:
           '@ | Set-Content -Encoding utf8 'gameplay.cjs'
           @'
           'use strict';
-          const PREVIEW='https://audition-mobile-9063lc83a-toan-freelances-projects.vercel.app';
+          const PREVIEW='https://audition-mobile-q0v68mm4b-toan-freelances-projects.vercel.app';
           const TEST='https://uaosdkrfxidiwqljmelg.supabase.co';
           const ROOM='/api/multiplayer/room';
           const READ=new Set(['/api/auth','/api/account/character',ROOM,'/api/multiplayer/clock','/api/multiplayer/realtime-config','/api/music-config','/api/stage-runtime','/api/qa/published-animation']);
@@ -390,7 +390,7 @@ jobs:
           const pass=warp&&g?.auxAttributes?.sandboxed===true&&g?.auxAttributes?.inProcessGpu===false&&gpuOk&&rendererOk&&String(result.pixel)==='255,0,0,255'&&!result.error&&!result.lost&&pcm;
           console.log(JSON.stringify({chrome:b.version(),warp,cpuAdapter:g?.devices?.some(x=>x.vendorId===0x1414&&x.deviceId===0x008c),gpuSandbox:g?.auxAttributes?.sandboxed===true,outOfProcess:g?.auxAttributes?.inProcessGpu===false,gpuPolicy:gpuOk,rendererPolicy:rendererOk,policyRecords:rows.length,rendererCount:rendererEx.length,pixel:result.pixel,glError:result.error,contextLost:result.lost,wavDecode:pcm,pass}));
           if(!pass){process.exitCode=5;return;}
-          const url=new URL('https://audition-mobile-9063lc83a-toan-freelances-projects.vercel.app/auth');
+          const url=new URL('https://audition-mobile-q0v68mm4b-toan-freelances-projects.vercel.app/auth');
           const neg=await fetch(url,{redirect:'manual',signal:AbortSignal.timeout(15000)});
           const loc=new URL(neg.headers.get('location')||url.href,url);
           const denied=(neg.status===302&&loc.origin==='https://vercel.com'&&loc.pathname.includes('/sso'))||neg.status===401;
