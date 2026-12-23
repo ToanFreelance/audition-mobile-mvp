@@ -27,6 +27,7 @@ jobs:
     timeout-minutes: 12
     steps:
       - name: Credential-free WARP and native browser containment
+        timeout-minutes: 2
         shell: pwsh
         run: |
           $root = Join-Path $env:RUNNER_TEMP 'du-direct-canary'
@@ -76,7 +77,7 @@ jobs:
           const listen=async (handler,host='127.0.0.1')=>{let s=http.createServer(handler);await new Promise((ok,fail)=>s.once('error',fail).listen(0,host,ok));return s;};
           const url=s=>'http://127.0.0.1:'+s.address().port;
           (async()=>{
-           let main,peer,media,controlServer,browser;const stat={assetHits:0,allowedWrites:0,wrongWrites:0,peerHits:0,peerWorker:0,peerPopup:0,peerIframe:0,peerOther:0,bootstrap:0,blocked:0,cacheEvents:0,requestPauses:0,wsAllowed:0,wsPeer:0,wsBlocked:0,workerScriptHits:0,swScriptHits:0,metadataBody:0,mediaHits:0,edgeStripped:0,unknownDenied:0,responsePauses:0,externalCredentialHits:0,mediaOtherHits:0,controlFaviconHits:0,controlOtherHits:0};
+           let main,peer,media,controlServer,browser;const stat={assetHits:0,allowedWrites:0,wrongWrites:0,peerHits:0,peerWorker:0,peerPopup:0,peerIframe:0,peerOther:0,bootstrap:0,blocked:0,cacheEvents:0,requestPauses:0,wsAllowed:0,wsPeer:0,wsBlocked:0,workerScriptHits:0,swScriptHits:0,metadataBody:0,mediaHits:0,edgeStripped:0,unknownDenied:0,responsePauses:0,externalCredentialHits:0,mediaOtherHits:0,controlFaviconHits:0,controlOtherHits:0,nativeRoomHits:0,nativeRoomAbort:0,nativeRoomResponsePauses:0};
            try{
             peer=await listen((q,r)=>{stat.peerHits++;const k=q.url==='/worker-peer'?'peerWorker':q.url==='/popup'?'peerPopup':q.url==='/iframe'?'peerIframe':'peerOther';stat[k]++;r.end('unexpected');});
             let mediaOrigin;let mediaVariant='known';
@@ -91,6 +92,8 @@ jobs:
               if(q.url==='/sw.js'){stat.swScriptHits++;return r.writeHead(200,{'Content-Type':'text/javascript'}).end('self.addEventListener("install",()=>self.skipWaiting())');}
               if(q.url==='/api/room'&&q.method==='POST'){let s='';q.on('data',x=>s+=x);q.on('end',()=>{const a=JSON.parse(s);if(a.room==='fixture-room'&&a.actor==='fixture-host'&&a.action==='ready')stat.allowedWrites++;else stat.wrongWrites++;r.writeHead(200,{'Content-Type':'application/json'}).end('{}');});return;}
               if(q.url==='/api/redirect')return r.writeHead(302,{Location:url(peer)+'/unexpected'}).end();
+              if(q.url==='/api/native-room'){stat.nativeRoomHits++;return r.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'}).end('{"revision":21}');}
+              if(q.url==='/api/native-room-slow'){stat.nativeRoomHits++;r.on('close',()=>{if(!r.writableEnded)stat.nativeRoomAbort++;});setTimeout(()=>{if(!r.destroyed)r.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'}).end('{"revision":21}');},500);return;}
               if(q.method!=='GET')stat.wrongWrites++;
               return r.writeHead(404).end();
             });
@@ -120,7 +123,7 @@ jobs:
             });
             await browserCD.send('Target.setAutoAttach',{autoAttach:true,waitForDebuggerOnStart:true,flatten:true,filter:[{type:'page'},{type:'iframe'},{type:'worker'},{type:'shared_worker'},{type:'service_worker'},{exclude:true}]});
             await cd.send('Network.enable');await cd.send('Network.setCookieControls',{enableThirdPartyCookieRestriction:true});cd.on('Network.requestServedFromCache',()=>stat.cacheEvents++);
-            const allowedGet=new Set(['/auth','/asset.js','/api/redirect','/worker.js','/sw.js','/api/music-config','/api/unknown-cookie']);
+            const allowedGet=new Set(['/auth','/asset.js','/api/redirect','/worker.js','/sw.js','/api/music-config','/api/unknown-cookie','/api/native-room','/api/native-room-slow']);
             let handlerError=false;
             cd.on('Fetch.requestPaused',e=>{(async()=>{
               stat.requestPauses++;const deny=()=>{stat.blocked++;return cd.send('Fetch.failRequest',{requestId:e.requestId,errorReason:'BlockedByClient'});};
@@ -128,7 +131,7 @@ jobs:
               const isMedia=u.href===expectedAudio&&u.href===rememberedAudio&&e.request.method==='GET';
               if((u.origin!==origin&&!isMedia)||u.search||u.hash||u.username||u.password||e.redirectedRequestId)return deny();
               if(e.responseStatusCode!==undefined){
-                stat.responsePauses++;
+                stat.responsePauses++;if(['/api/redirect','/api/native-room','/api/native-room-slow'].includes(u.pathname))stat.nativeRoomResponsePauses++;
                 if(e.responseStatusCode>=300&&e.responseStatusCode<400&&e.responseStatusCode!==304)return deny();
                 if(u.pathname==='/api/music-config'){
                   const b=await cd.send('Fetch.getResponseBody',{requestId:e.requestId});const raw=Buffer.from(b.body,b.base64Encoded?'base64':'utf8');if(raw.length>4096)return deny();const x=JSON.parse(raw.toString('utf8'));
@@ -138,7 +141,7 @@ jobs:
               }
               if(isMedia){if((await ctx.cookies(mediaOrigin)).length)return deny();return cd.send('Fetch.continueRequest',{requestId:e.requestId,interceptResponse:true});}
               if(e.request.method==='GET'&&allowedGet.has(u.pathname)){
-                return cd.send('Fetch.continueRequest',{requestId:e.requestId,interceptResponse:true});
+                return cd.send('Fetch.continueRequest',{requestId:e.requestId,...(['/api/redirect','/api/native-room','/api/native-room-slow'].includes(u.pathname)?{}:{interceptResponse:true})});
               }
               if(e.request.method==='POST'&&u.pathname==='/api/room'){
                 let b;try{b=JSON.parse(e.request.postData??'');}catch{return deny();}
@@ -180,13 +183,17 @@ jobs:
             const rejectedApp=await p.evaluate(async()=>{try{await fetch('/api/unknown-cookie',{credentials:'include'});return false;}catch{return true;}});
             const finalJar=await ctx.cookies(origin);const fixtureMetaAfter=finalJar.length===2&&finalJar.every(c=>['fixture_session','unexpected_fixture_cookie'].includes(c.name)&&c.domain==='127.0.0.1'&&c.httpOnly&&c.path==='/');const appCookieAfter=finalJar.length;
             const responseSafety={viableControl,fixtureMetaBefore,fixtureMetaAfter,meta,decoded,explicitInclude,includeAgain,imageDone,rejectedMedia,rejectedApp,appCookieBefore,appCookieAfter,mediaCookieBefore,mediaCookieAfterKnown,mediaCookieAfterUnknown};
+            const nativeRoom=await p.evaluate(async()=>{try{const r=await fetch('/api/native-room');return r.ok&&(await r.json()).revision===21;}catch{return false;}});
+            const nativeAbort=await p.evaluate(async()=>{const a=new AbortController();setTimeout(()=>a.abort(),100);try{await fetch('/api/native-room-slow',{signal:a.signal});return false;}catch{return true;}});
+            await p.waitForTimeout(600);
+            const nativeAlive=await p.evaluate(()=>document.title==='fixture');
             const workerResult=await p.evaluate(peer=>new Promise(resolve=>{let w=new Worker('/worker.js');const t=setTimeout(()=>{w.terminate();resolve({timeout:true})},2000);w.onmessage=e=>{clearTimeout(t);w.terminate();resolve(e.data)};w.onerror=()=>{clearTimeout(t);w.terminate();resolve({error:true})};w.postMessage(peer)}),url(peer));
             const swResult=await p.evaluate(async()=>{let status='rejected';try{await Promise.race([navigator.serviceWorker.register('/sw.js'),new Promise((_,j)=>setTimeout(()=>j(Error('timeout')),1000))]);status='resolved'}catch{};return {status,registrations:(await navigator.serviceWorker.getRegistrations()).length}});
             await p.evaluate(peer=>{const i=document.createElement('iframe');i.src=peer+'/iframe';document.body.appendChild(i);},url(peer));await p.waitForTimeout(350);
             const popupPromise=ctx.waitForEvent('page',{timeout:1500}).catch(()=>null); await p.evaluate(peer=>{window.open(peer+'/popup','_blank');},url(peer)); const child=await popupPromise;if(child){await child.waitForTimeout(350).catch(()=>{});await child.close().catch(()=>{});}
-            const result={responseSafety,workerResult,swResult,childObserved:!!child,containmentError,held,...stat};
-            const contained=!containmentError&&stat.wrongWrites===0&&stat.peerHits===0&&stat.swScriptHits===0&&swResult.registrations===0&&held.page>0&&workerResult.p===0&&workerResult.g===0&&stat.workerScriptHits===1&&meta&&decoded&&explicitInclude&&includeAgain&&imageDone&&appCookieAfter===appCookieBefore+1&&mediaCookieBefore===0&&mediaCookieAfterKnown===0&&mediaCookieAfterUnknown===0&&stat.externalCredentialHits===0&&stat.metadataBody===1&&stat.mediaHits===4&&stat.mediaOtherHits===0&&stat.controlOtherHits===0&&viableControl&&fixtureMetaBefore&&fixtureMetaAfter&&!handlerError;
-            await Promise.all(childClosures);await ctx.close();await browserCD.detach().catch(()=>{});const second=await browser.newContext({serviceWorkers:'block'});const nextCookies=(await second.cookies()).length;const anonAgain=await second.request.get(origin+'/auth',{maxRedirects:0,failOnStatusCode:false});const nextAnon=anonAgain.status()===401;await anonAgain.dispose();await second.close();const finalContained=contained&&!containmentError&&!handlerError&&stat.peerHits===0&&stat.externalCredentialHits===0&&stat.wrongWrites===0&&stat.mediaHits===4&&stat.mediaOtherHits===0&&stat.controlOtherHits===0;console.log(JSON.stringify({pass:finalContained&&nextCookies===0&&nextAnon,...result,finalContained,nextCookies,nextAnon}));if(!(finalContained&&nextCookies===0&&nextAnon))process.exitCode=1;
+            const result={responseSafety,nativeRoom,nativeAbort,nativeAlive,workerResult,swResult,childObserved:!!child,containmentError,held,...stat};
+            const contained=!containmentError&&stat.wrongWrites===0&&stat.peerHits===0&&stat.swScriptHits===0&&swResult.registrations===0&&held.page>0&&workerResult.p===0&&workerResult.g===0&&stat.workerScriptHits===1&&meta&&decoded&&explicitInclude&&includeAgain&&imageDone&&appCookieAfter===appCookieBefore+1&&mediaCookieBefore===0&&mediaCookieAfterKnown===0&&mediaCookieAfterUnknown===0&&stat.externalCredentialHits===0&&stat.metadataBody===1&&nativeRoom&&nativeAbort&&nativeAlive&&stat.nativeRoomHits===2&&stat.nativeRoomAbort===1&&stat.nativeRoomResponsePauses===0&&stat.mediaHits===4&&stat.mediaOtherHits===0&&stat.controlOtherHits===0&&viableControl&&fixtureMetaBefore&&fixtureMetaAfter&&!handlerError;
+            await Promise.all(childClosures);await ctx.close();await browserCD.detach().catch(()=>{});const second=await browser.newContext({serviceWorkers:'block'});const nextCookies=(await second.cookies()).length;const anonAgain=await second.request.get(origin+'/auth',{maxRedirects:0,failOnStatusCode:false});const nextAnon=anonAgain.status()===401;await anonAgain.dispose();await second.close();const finalContained=contained&&!containmentError&&!handlerError&&stat.peerHits===0&&stat.externalCredentialHits===0&&stat.wrongWrites===0&&nativeRoom&&nativeAbort&&nativeAlive&&stat.nativeRoomHits===2&&stat.nativeRoomAbort===1&&stat.nativeRoomResponsePauses===0&&stat.mediaHits===4&&stat.mediaOtherHits===0&&stat.controlOtherHits===0;console.log(JSON.stringify({pass:finalContained&&nextCookies===0&&nextAnon,...result,finalContained,nextCookies,nextAnon}));if(!(finalContained&&nextCookies===0&&nextAnon))process.exitCode=1;
            }catch(e){console.log(JSON.stringify({pass:false,errorClass:e?.name??'Error',...stat}));process.exitCode=1;}
            finally{if(browser)await browser.close();for(const s of [main,peer,media,controlServer])if(s)await new Promise(ok=>s.close(ok));}
           })();
@@ -497,7 +504,7 @@ jobs:
           
               }else return deny();
              }else return deny();
-             stats.allowed++;checkpoint='app_request_continue';return cd.send('Fetch.continueRequest',{requestId:e.requestId,interceptResponse:true});
+             stats.allowed++;checkpoint='app_request_continue';const nativeRoomRead=m==='GET'&&p==='/api/multiplayer/room';return cd.send('Fetch.continueRequest',{requestId:e.requestId,...(nativeRoomRead?{}:{interceptResponse:true})});
             })().catch(err=>{const msg=String(err?.message??'');const errorClass=/Invalid InterceptionId|Invalid interception id|Invalid requestId|Invalid request id/i.test(msg)?'invalid_interception':/No resource with given identifier|No resource with given id/i.test(msg)?'no_resource':/Target page, context or browser has been closed|Session closed|Target closed/i.test(msg)?'target_closed':/SyntaxError|JSON/i.test(msg)?'parse':/Protocol error/i.test(msg)?'other_protocol':'other';log({guardFatal:true,role,source:'fetch_handler',checkpoint,category,method,phase,errorClass});handlerFatal=true;void ctx.close().catch(()=>{});});});
             await cd.send('Fetch.enable',{patterns:[{urlPattern:'*',requestStage:'Request'}]});
             const auth=()=>page.evaluate(async()=>{try{const r=await fetch('/api/auth',{credentials:'same-origin',cache:'no-store',redirect:'error'});if(!r.ok)return null;const j=await r.json();return {id:j.user?.id??null,authenticated:j.authenticated===true};}catch{return null;}});
