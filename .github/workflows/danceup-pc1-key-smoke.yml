@@ -1,0 +1,316 @@
+name: DanceUp bounded successor storage smoke
+"on":
+  push:
+    branches: [pc1-preview/dm37-qa-b920bc8]
+    paths:
+      - '.github/workflows/danceup-pc1-key-smoke.yml'
+permissions: {}
+concurrency:
+  group: danceup-pc1-fullqa-20261223
+  cancel-in-progress: false
+jobs:
+  storage-smoke:
+    if: >-
+      github.repository_id == '1346275720' && github.ref == 'refs/heads/pc1-preview/dm37-qa-b920bc8' && github.event_name == 'push' && github.event.deleted == false && github.event.head_commit.message == 'qa: bounded successor storage smoke' && github.run_attempt == 1
+    runs-on: windows-2025
+    environment:
+      name: pc1-key-smoke-20261223
+      deployment: false
+    timeout-minutes: 8
+    steps:
+      - name: Credential-free WARP and native browser containment
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'du-direct-canary'
+          New-Item -ItemType Directory -Path $root -Force | Out-Null
+          Set-Location $root
+          Remove-Item Env:DEBUG,Env:PWDEBUG,Env:NODE_DEBUG -ErrorAction SilentlyContinue
+          npm install --ignore-scripts --no-audit --no-fund playwright-core@1.62.1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          @'
+          const {chromium}=require('playwright-core');
+          const path=require('node:path');
+          (async()=>{let b;
+          try {
+          const exe=path.join(process.env.ProgramFiles,'Google','Chrome','Application','chrome.exe');
+          b=await chromium.launch({env:Object.fromEntries(Object.entries(process.env).filter(([k,v])=>typeof v==='string'&&!/^(DU_QA_|ACTIONS_ID_TOKEN_REQUEST_)/i.test(k))),executablePath:exe,headless:true,chromiumSandbox:true,ignoreDefaultArgs:['--enable-unsafe-swiftshader'],args:['--enable-automation','--use-gl=angle','--use-angle=d3d11-warp'],timeout:12000});
+          const ctl=await b.newBrowserCDPSession();
+          const av=(await ctl.send('Browser.getBrowserCommandLine')).arguments;
+          if(av.some(x=>/^--(?:no-sandbox|disable-(?:gpu|setuid|namespace|seccomp-filter)-sandbox|enable-unsafe-swiftshader|single-process|in-process-gpu)(?:=|$)/.test(x))) throw Error('unsafe_args');
+          const p=await b.newPage({offline:true});await p.setContent('<canvas width=2 height=2></canvas>');const result=await p.evaluate(async()=>{const gl=document.querySelector('canvas').getContext('webgl2');if(!gl)throw Error('WebGL2 null');const pr=gl.createProgram();for(const [type,code] of [[gl.VERTEX_SHADER,'#version 300 es\nvoid main(){vec2 p[3]=vec2[3](vec2(-1.,-1.),vec2(3.,-1.),vec2(-1.,3.));gl_Position=vec4(p[gl_VertexID],0.,1.);}'],[gl.FRAGMENT_SHADER,'#version 300 es\nprecision highp float;out vec4 pixel;void main(){pixel=vec4(1.,0.,0.,1.);}']]){const s=gl.createShader(type);gl.shaderSource(s,code);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));gl.attachShader(pr,s);}gl.linkProgram(pr);if(!gl.getProgramParameter(pr,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(pr));gl.clearColor(0,1,0,1);gl.clear(gl.COLOR_BUFFER_BIT);gl.useProgram(pr);gl.bindVertexArray(gl.createVertexArray());gl.drawArrays(gl.TRIANGLES,0,3);const pixel=new Uint8Array(4);gl.readPixels(0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,pixel);const ext=gl.getExtension('WEBGL_debug_renderer_info');const wav=new ArrayBuffer(52),v=new DataView(wav);for(const [o,s] of [[0,'RIFF'],[8,'WAVE'],[12,'fmt '],[36,'data']])for(let i=0;i<4;i++)v.setUint8(o+i,s.charCodeAt(i));v.setUint32(4,44,true);v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,8000,true);v.setUint32(28,16000,true);v.setUint16(32,2,true);v.setUint16(34,16,true);v.setUint32(40,8,true);[0,8192,-8192,16384].forEach((x,i)=>v.setInt16(44+2*i,x,true));const ctx=new OfflineAudioContext(1,4,8000);const audio=await ctx.decodeAudioData(wav);return {renderer:ext?gl.getParameter(ext.UNMASKED_RENDERER_WEBGL):null,pixel:[...pixel],error:gl.getError(),lost:gl.isContextLost(),audio:{samples:audio.length,rate:audio.sampleRate,values:[...audio.getChannelData(0)]}};});
+          const g=(await ctl.send('SystemInfo.getInfo')).gpu;
+          const d=await b.newPage({offline:true});
+          await d.goto('chrome://sandbox',{waitUntil:'domcontentloaded',timeout:8000});
+          await d.waitForFunction(()=>document.getElementById('raw-info')?.textContent?.includes('\npolicies: '),{},{timeout:6500});
+          const rows=await d.evaluate(()=>{const raw=document.getElementById('raw-info')?.textContent??'';const key='\npolicies: ';const i=raw.indexOf(key);if(i<0)return [];const policies=JSON.parse(raw.slice(i+key.length));if(!Array.isArray(policies))return [];return policies.filter(p=>p&&Number.isInteger(p.processId)&&typeof p.lockdownLevel==='string').map(p=>({id:String(p.processId),lockdown:p.lockdownLevel,job:String(p.jobLevel??'')}));});
+          const processes=(await ctl.send('SystemInfo.getProcessInfo')).processInfo;
+          const targets=processes.filter(x=>/^(gpu|renderer)$/i.test(x.type));
+          const evidence=targets.map(x=>({type:x.type,...rows.find(y=>y.id===String(x.id))}));
+          const gpuEx=evidence.filter(x=>/^gpu$/i.test(x.type));
+          const rendererEx=evidence.filter(x=>/^renderer$/i.test(x.type));
+          const gpuOk=gpuEx.length===1&&gpuEx.every(e=>/^(lockdown|limited|restricted)$/i.test(e.lockdown||'')&&e.job&&!/none|unprotected|unsandboxed/i.test(e.job));
+          const rendererOk=rendererEx.length>0&&rendererEx.every(e=>/^lockdown$/i.test(e.lockdown||''));
+          const warp=/ANGLE/i.test(result.renderer||'')&&/D3D11|Direct3D11/i.test(result.renderer||'')&&/WARP|Basic Render Driver/i.test(result.renderer||'')&&!/SwiftShader/i.test(result.renderer||'');
+          const pcm=result.audio?.samples===4&&result.audio?.rate===8000&&result.audio.values?.every((x,i)=>Number.isFinite(x)&&Math.abs(x-[0,0.25,-0.25,0.5][i])<=1/32768);
+          const pass=warp&&g?.auxAttributes?.sandboxed===true&&g?.auxAttributes?.inProcessGpu===false&&gpuOk&&rendererOk&&String(result.pixel)==='255,0,0,255'&&!result.error&&!result.lost&&pcm;
+          console.log(JSON.stringify({chrome:b.version(),warp,cpuAdapter:g?.devices?.some(x=>x.vendorId===0x1414&&x.deviceId===0x008c),gpuSandbox:g?.auxAttributes?.sandboxed===true,outOfProcess:g?.auxAttributes?.inProcessGpu===false,gpuPolicy:gpuOk,rendererPolicy:rendererOk,policyRecords:rows.length,rendererCount:rendererEx.length,pixel:result.pixel,glError:result.error,contextLost:result.lost,wavDecode:pcm,pass}));
+          if(!pass){process.exitCode=5;return;}
+          }catch(e){console.log(JSON.stringify({pass:false,stage:'warp',errorClass:e?.name??'Error'}));process.exitCode=5;}finally{if(b)await b.close();}})();
+          '@ | Set-Content -Encoding utf8 'warp.cjs'
+          node warp.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: One synthetic actor storage write/readback
+        shell: pwsh
+        env:
+          DU_QA_CONTEXT: ${{ secrets.DU_QA_CONTEXT }}
+          DU_QA_SHARE_LINK: ${{ secrets.DU_QA_SHARE_LINK_IMMUTABLE }}
+          DU_QA_PASSWORD: ${{ secrets.DU_QA_PASSWORD }}
+        run: |
+          Set-Location (Join-Path $env:RUNNER_TEMP 'du-direct-canary')
+          Remove-Item Env:DEBUG,Env:PWDEBUG,Env:NODE_DEBUG -ErrorAction SilentlyContinue
+          @'
+          'use strict';
+          const { chromium } = require('playwright-core');
+          const path = require('node:path');
+          const keyset = (x, list) => !!x && typeof x === 'object' && !Array.isArray(x) &&
+            Object.keys(x).sort().join('|') === list.split(' ').sort().join('|');
+          const codes = new Set([
+            'CONFIG_SCOPE', 'INPUT_ABSENT', 'SHARE_SCOPE', 'UNSAFE_ARGS',
+            'ANONYMOUS_NOT_PROTECTED', 'BOOTSTRAP_COOKIE_SCOPE', 'DIRECT_AUTH_GATE',
+            'ACTOR_SCOPE', 'EMPTY_PROFILE_REQUIRED', 'ACTOR_RECHECK', 'SAVE_RECEIPT',
+            'SAVE_READBACK', 'LOGOUT_READBACK',
+          ]);
+          function checked(ok, code) { if (!ok) throw Error(code); }
+          function loadScope(raw) {
+            try {
+              const x = JSON.parse(raw || 'null');
+              checked(keyset(x, 'origin actor') && keyset(x.actor, 'id email'), 'CONFIG_SCOPE');
+              const u = new URL(x.origin);
+              checked(u.protocol === 'https:' && u.origin === x.origin && u.hostname.endsWith('.vercel.app')
+                && !u.username && !u.password && !u.hash && !u.search, 'CONFIG_SCOPE');
+              checked(typeof x.actor.id === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(x.actor.id)
+                && typeof x.actor.email === 'string' && /^[a-z0-9._+-]{8,100}@example\.com$/.test(x.actor.email), 'CONFIG_SCOPE');
+              checked(/^[0-9]{1,18}$/.test(process.env.GITHUB_RUN_ID || '') &&
+                process.env.GITHUB_RUN_ATTEMPT === '1', 'CONFIG_SCOPE');
+              return Object.freeze({ origin: u.origin, actor: Object.freeze(x.actor) });
+            } catch { throw Error('CONFIG_SCOPE'); }
+          }
+          const log = o => console.log(JSON.stringify(o));
+          // Exact default creator Drophunter appearance/wardrobe on approved base.
+          // A synthetic, non-identifying name; no account identity comes from the profile.
+          const profile = Object.freeze({
+            version: 1, gender: 'female', characterAssetId: 'm3-drophunter', hairStyle: 'short',
+            hairColor: 'original', skinTone: 'originalskin', face: 'basic-01',
+            m3Outfit: Object.freeze({ top: 'shirt', bottom: 'casualshorts' }), name: 'KeySmoke',
+          });
+          const profileMatches = x => keyset(x, 'version gender characterAssetId hairStyle hairColor skinTone face m3Outfit name')
+            && keyset(x.m3Outfit, 'top bottom')
+            && Object.entries(profile).every(([k, v]) => k === 'm3Outfit'
+              ? x.m3Outfit.top === v.top && x.m3Outfit.bottom === v.bottom : x[k] === v);
+          async function main() {
+            let raw = process.env.DU_QA_CONTEXT, share = process.env.DU_QA_SHARE_LINK, pw = process.env.DU_QA_PASSWORD;
+            delete process.env.DU_QA_CONTEXT; delete process.env.DU_QA_SHARE_LINK; delete process.env.DU_QA_PASSWORD;
+            let stage = 'scope', browser, ctx, page, ctl, cd, expected, auth, actorId, origin;
+            let authWitness = false, mutationAllowed = false, admitted = 0, attempted = false,
+              handlerFatal = false, receipt = false, readback = false, logout = false, closed = false;
+            const stats = { allowed: 0, blocked: 0, peer: 0, childClosed: 0 };
+            const childClosures = [];
+            const postSeen = new Set();
+            try {
+              const scope = loadScope(raw);
+              raw = '';
+              ({ origin } = scope); actorId = scope.actor.id;
+              const actorEmail = scope.actor.email;
+              checked(typeof share === 'string' && !!share && typeof pw === 'string' &&
+                /^[\x21-\x7e]{28}$/.test(pw), 'INPUT_ABSENT');
+              const url = new URL(share); share = '';
+              checked(url.origin === origin && ['/', '/auth'].includes(url.pathname) &&
+                !url.username && !url.password && !url.hash && url.searchParams.size === 1 &&
+                url.searchParams.has('_vercel_share') && !!url.searchParams.get('_vercel_share'), 'SHARE_SCOPE');
+              stage = 'browser';
+              browser = await chromium.launch({
+                env: Object.fromEntries(Object.entries(process.env).filter(([k, v]) =>
+                  typeof v === 'string' && !/^(DU_QA_|ACTIONS_ID_TOKEN_REQUEST_|ACTIONS_RUNTIME_TOKEN$|GITHUB_TOKEN$)/i.test(k))),
+                executablePath: path.join(process.env.ProgramFiles, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+                headless: true, chromiumSandbox: true, ignoreDefaultArgs: ['--enable-unsafe-swiftshader'],
+                args: ['--enable-automation', '--use-gl=angle', '--use-angle=d3d11-warp'], timeout: 12000,
+              });
+              ctl = await browser.newBrowserCDPSession();
+              const av = (await ctl.send('Browser.getBrowserCommandLine')).arguments;
+              checked(!av.some(x => /^--(?:no-sandbox|disable-(?:gpu|setuid|namespace|seccomp-filter)-sandbox|enable-unsafe-swiftshader|single-process|in-process-gpu)(?:=|$)/.test(x)), 'UNSAFE_ARGS');
+              stage = 'anonymous';
+              const anon = await browser.newContext({ serviceWorkers: 'block', acceptDownloads: false });
+              const ar = await anon.request.get(origin + '/auth', { maxRedirects: 0, failOnStatusCode: false, timeout: 15000 });
+              const loc = new URL(ar.headers().location || origin, origin);
+              const denied = ar.status() === 401 || (ar.status() === 302 && loc.origin === 'https://vercel.com' && loc.pathname.includes('/sso'));
+              await ar.dispose(); await anon.close();
+              checked(denied, 'ANONYMOUS_NOT_PROTECTED');
+              log({ anonymousProtected: true });
+              stage = 'share_bootstrap';
+              ctx = await browser.newContext({ serviceWorkers: 'block', acceptDownloads: false });
+              const res = await ctx.request.get(url.href, { maxRedirects: 0, failOnStatusCode: false, timeout: 20000 });
+              const status = res.status(), location = res.headers().location;
+              url.search = '';
+              const dest = location ? new URL(location, origin) : null;
+              const clean = dest && dest.origin === origin && !dest.search && !dest.hash &&
+                !dest.username && !dest.password && ['/', '/auth'].includes(dest.pathname);
+              await res.dispose();
+              // Bootstrap cookie metadata before any app login; no app cookies are read/extracted/forwarded.
+              const bootstrap = (await ctx.cookies()).map(({ name, domain, secure, httpOnly, path }) => ({ name, domain, secure, httpOnly, path }));
+              const bootstrapOk = [302,303,307,308].includes(status) && clean && bootstrap.length === 1 &&
+                bootstrap[0].name === '_vercel_jwt' && bootstrap[0].domain === new URL(origin).hostname &&
+                bootstrap[0].secure && bootstrap[0].httpOnly && bootstrap[0].path === '/';
+              log({ bootstrapStatus: status, cleanRedirect: !!clean, hostCookieCount: bootstrap.length, bootstrapOk: !!bootstrapOk });
+              checked(bootstrapOk, 'BOOTSTRAP_COOKIE_SCOPE');
+              await ctx.routeWebSocket('**/*', ws => ws.close({ code: 1008, reason: 'storage smoke' }));
+              page = await ctx.newPage();
+              cd = await ctx.newCDPSession(page);
+              const { targetInfo: primary } = await cd.send('Target.getTargetInfo');
+              ctl.on('Target.attachedToTarget', e => {
+                if (e.targetInfo.targetId === primary.targetId && !e.waitingForDebugger) return;
+                if (e.targetInfo.browserContextId !== primary.browserContextId || !e.waitingForDebugger) { handlerFatal = true; return; }
+                childClosures.push(ctl.send('Target.closeTarget', { targetId: e.targetInfo.targetId })
+                  .then(r => { if (!r.success) handlerFatal = true; else stats.childClosed++; }, () => { handlerFatal = true; }));
+              });
+              await ctl.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true,
+                filter: [{ type: 'page' }, { type: 'iframe' }, { type: 'worker' }, { type: 'shared_worker' }, { type: 'service_worker' }, { exclude: true }] });
+              await cd.send('Network.enable');
+              await cd.send('Network.setCookieControls', { enableThirdPartyCookieRestriction: true });
+              cd.on('Fetch.requestPaused', e => { (async () => {
+                const deny = () => { stats.blocked++; return cd.send('Fetch.failRequest', { requestId: e.requestId, errorReason: 'BlockedByClient' }); };
+                const u = new URL(e.request.url), m = e.request.method, p = u.pathname;
+                const h = Object.fromEntries(Object.entries(e.request.headers).map(([k,v]) => [k.toLowerCase(),v]));
+                if (handlerFatal || u.protocol !== 'https:' || u.origin !== origin || u.username || u.password || u.hash ||
+                  /%(?:2f|5c)|\\/i.test(p) || e.redirectedRequestId) { if (u.origin !== origin) stats.peer++; return deny(); }
+                if (e.responseStatusCode !== undefined || e.responseErrorReason) {
+                  if (e.responseErrorReason || (e.responseStatusCode >= 300 && e.responseStatusCode < 400 && e.responseStatusCode !== 304)) return deny();
+                  return cd.send('Fetch.continueResponse', { requestId: e.requestId });
+                }
+                if (h.authorization || h['proxy-authorization'] || h.apikey || h['x-vercel-trusted-oidc-idp-token'] ||
+                  h['x-vercel-protection-bypass'] || h['x-vercel-set-bypass-cookie']) return deny();
+                if (['GET','HEAD'].includes(m)) {
+                  const allowed = (p === '/auth' && ['', '?account=1'].includes(u.search)) ||
+                    (p === '/character/create' && !u.search) || p.startsWith('/_next/static/') ||
+                    (p === '/favicon.ico' && !u.search) ||
+                    (['/api/auth','/api/account/character'].includes(p) && !u.search);
+                  if (!allowed) return deny();
+                } else if (m === 'POST') {
+                  if (u.search || h.origin !== origin || !/^application\/json(?:;|$)/i.test(h['content-type'] || '')) return deny();
+                  let data; try { data = JSON.parse(e.request.postData || ''); } catch { return deny(); }
+                  if (p === '/api/auth') {
+                    if (data.action === 'login') {
+                      if (postSeen.has('login') || !keyset(data,'action email password') || data.email !== actorEmail ||
+                        !pw || data.password !== pw) return deny();
+                      postSeen.add('login'); pw = '';
+                    } else if (data.action === 'logout') {
+                      if (postSeen.has('logout') || !authWitness || !keyset(data, 'action')) return deny();
+                      postSeen.add('logout');
+                    } else return deny();
+                  } else if (p === '/api/account/character') {
+                    if (!mutationAllowed || !authWitness || admitted !== 0 || !expected ||
+                      !keyset(data, 'expectedOwnerId expectedRevision profile') || data.expectedOwnerId !== actorId ||
+                      data.expectedRevision !== null || !profileMatches(data.profile)) return deny();
+                    admitted++; log({ singleStorageMutationAdmitted: true });
+                  } else return deny();
+                } else return deny();
+                stats.allowed++;
+                return cd.send('Fetch.continueRequest', { requestId: e.requestId, interceptResponse: true });
+              })().catch(() => { handlerFatal = true; void ctx.close().catch(() => {}); }); });
+              await cd.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
+              auth = () => page.evaluate(async () => {
+                try {
+                  const r = await fetch('/api/auth', { credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(15000) });
+                  if (!r.ok) return null;
+                  const j = await r.json(); return { id: j.user?.id ?? null, authenticated: j.authenticated === true };
+                } catch { return null; }
+              });
+              const getProfile = () => page.evaluate(async () => {
+                try {
+                  const r = await fetch('/api/account/character', { credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(15000) });
+                  const j = await r.json(); return { status:r.status, ok:j.ok === true, ownerId:j.ownerId, profile:j.profile, revision:j.revision, updatedAt:j.updatedAt };
+                } catch { return null; }
+              });
+              stage = 'actual_protected_auth';
+              const nav = await page.goto(origin + '/auth', { waitUntil: 'domcontentloaded', timeout: 25000 });
+              const before = await auth();
+              checked(nav?.status() === 200 && page.url() === origin + '/auth' && before && !before.authenticated && before.id === null && !handlerFatal, 'DIRECT_AUTH_GATE');
+              log({ directPreviewAuth:true, anonApp:true });
+              stage = 'app_login';
+              await page.getByTestId('auth-email').fill(actorEmail, { timeout: 15000 });
+              await page.getByTestId('auth-password').fill(pw, { timeout: 15000 });
+              await Promise.all([page.waitForURL(origin + '/character/create', { timeout: 25000 }),
+                page.getByTestId('auth-submit').click({ timeout: 15000 })]);
+              pw = '';
+              const who = await auth();
+              authWitness = !!(who?.authenticated && who.id === actorId && postSeen.has('login') && !handlerFatal);
+              log({ syntheticActorVerified: authWitness }); checked(authWitness, 'ACTOR_SCOPE');
+              stage = 'presave';
+              const prior = await getProfile();
+              const empty = prior?.status === 200 && prior.ok && prior.ownerId === actorId &&
+                prior.revision === null && prior.profile === null && prior.updatedAt === null;
+              log({ presaveEmpty: empty }); checked(empty, 'EMPTY_PROFILE_REQUIRED');
+              const second = await auth();
+              checked(second?.authenticated && second.id === actorId && !handlerFatal, 'ACTOR_RECHECK');
+              stage = 'storage_post_once'; expected = { expectedOwnerId: actorId, expectedRevision: null, profile };
+              mutationAllowed = true; attempted = true;
+              const result = await page.evaluate(async body => {
+                try {
+                  const r = await fetch('/api/account/character', { method:'POST', headers:{'Content-Type':'application/json'},
+                    credentials:'same-origin', redirect:'error', body:JSON.stringify(body), signal:AbortSignal.timeout(22000) });
+                  const j = await r.json().catch(() => null);
+                  return { status:r.status, ok:j?.ok === true, ownerId:j?.ownerId, profile:j?.profile, revision:j?.revision, updatedAt:j?.updatedAt };
+                } catch { return { status:null, ok:false }; }
+              }, expected);
+              mutationAllowed = false;
+              receipt = result.status === 200 && result.ok && result.ownerId === actorId &&
+                result.revision === 1 && profileMatches(result.profile) && typeof result.updatedAt === 'string' && !!result.updatedAt &&
+                admitted === 1 && !handlerFatal;
+              log({ receiptStatus: result.status, revisionOneReceipt:receipt, admitted });
+              // No retry, including unknown receipt: verify canonical state by readback.
+              stage = 'storage_readback';
+              const post = await getProfile();
+              readback = !!(post?.status === 200 && post.ok && post.ownerId === actorId && post.revision === 1 &&
+                profileMatches(post.profile) && typeof post.updatedAt === 'string' && !!post.updatedAt &&
+                (!receipt || post.updatedAt === result.updatedAt) && admitted === 1 && !handlerFatal);
+              log({ revisionOneReadback:readback, exactNormalizedProfile:readback });
+              checked(receipt, 'SAVE_RECEIPT'); checked(readback, 'SAVE_READBACK');
+            } catch(e) {
+              log({ failureStage:stage, scopeError:codes.has(e?.message) ? e.message : 'other' });
+            } finally {
+              raw = ''; pw = ''; share = ''; mutationAllowed = false; expected = null;
+              if (page && auth && actorId && !handlerFatal) {
+                try {
+                  // Login response might have been lost; actual exact identity required before logout.
+                  const before = await auth();
+                  if (before?.authenticated && before.id === actorId) {
+                    authWitness = true;
+                    const code = await page.evaluate(async () => {
+                      try {
+                        const r = await fetch('/api/auth', { method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json'},
+                          body:JSON.stringify({action:'logout'}), redirect:'error', signal:AbortSignal.timeout(10000) });
+                        return r.status;
+                      } catch { return null; }
+                    });
+                    const after = await auth();
+                    logout = code === 200 && !!after && !after.authenticated && after.id === null;
+                  } else if (before && !before.authenticated && before.id === null) {
+                    // Anonymous before login is not logout proof.
+                    logout = false;
+                  }
+                } catch {}
+              }
+              try {
+                await Promise.all(childClosures);
+                if (ctx) await ctx.close();
+                if (browser) await browser.close();
+                closed = true;
+              } catch {}
+              const pass = receipt && readback && admitted === 1 && logout && closed && !handlerFatal;
+              log({ storageSmokePass:pass, attempted, admitted, receipt, readback, logout, closed, handlerFatal, stats });
+              if (!pass) process.exitCode = 1;
+            }
+          }
+          main().catch(() => { log({ storageSmokePass:false, failureStage:'uncaught' }); process.exitCode = 1; });
+          '@ | Set-Content -Encoding utf8 'storage-smoke.cjs'
+          node storage-smoke.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
