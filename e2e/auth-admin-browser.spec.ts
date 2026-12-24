@@ -58,11 +58,13 @@ test("admin test-account one-tap login uses ordinary password sign-in without co
       sawLogin = true;
       await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true }) });
     } else {
-      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ authenticated: true }) });
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ authenticated: true,
+        user: { id: "11111111-1111-4111-8111-111111111111", email } }) });
     }
   });
   await page.route("**/api/account/character", route => route.fulfill({
-    status: 200, contentType: "application/json", body: JSON.stringify({ ok: true, profile: null }),
+    status: 200, contentType: "application/json", body: JSON.stringify({
+      ok: true, ownerId: "11111111-1111-4111-8111-111111111111", profile: null, revision: null }),
   }));
   await page.goto("/admin");
   await page.getByTestId("admin-create-test-user").click();
@@ -180,15 +182,20 @@ test("existing account lands directly in Room Browser without visiting Creator",
   await page.route("**/character/create", route => {
     visits.push("creator"); void route.continue();
   });
-  await page.route("**/api/auth", route => route.fulfill({
-    status: 200, contentType: "application/json",
-    body: JSON.stringify(route.request().method() === "POST"
-      ? { ok: true, user: { id: "11111111-1111-4111-8111-111111111111", email: "qa@example.com" } }
-      : { authenticated: false, user: null }),
-  }));
+  const user = { id: "11111111-1111-4111-8111-111111111111", email: "qa@example.com" };
+  let signedIn = false;
+  await page.route("**/api/auth", route => {
+    const isPost = route.request().method() === "POST";
+    if (isPost) signedIn = true;
+    return route.fulfill({ status: 200, contentType: "application/json",
+      body: JSON.stringify(isPost ? { ok: true, user } : { authenticated: signedIn, user: signedIn ? user : null }) });
+  });
   await page.route("**/api/account/character", route => route.fulfill({
     status: 200, contentType: "application/json", body: JSON.stringify({
-      ok: true, profile: { characterAssetId: "m3-drophunter" }, revision: 1,
+      ok: true, ownerId: user.id, revision: 1,
+      profile: { version: 1, characterAssetId: "m3-drophunter", gender: "female", name: "QA Dancer",
+        hairStyle: "short", hairColor: "original", skinTone: "originalskin", face: "basic-01",
+        m3Outfit: { top: "shirt", bottom: "casualshorts" } },
     }),
   }));
   await page.route("**/api/multiplayer/room?browse=1", route => route.fulfill({
@@ -205,14 +212,17 @@ test("existing account lands directly in Room Browser without visiting Creator",
 test("new account goes directly to Creator without visiting Room Browser first", async ({ page }) => {
   let roomsVisited = 0;
   await page.route("**/rooms", route => { roomsVisited++; void route.continue(); });
-  await page.route("**/api/auth", route => route.fulfill({
-    status: 200, contentType: "application/json",
-    body: JSON.stringify(route.request().method() === "POST"
-      ? { ok: true, user: { id: "11111111-1111-4111-8111-111111111111", email: "qa@example.com" } }
-      : { authenticated: false, user: null }),
-  }));
+  const user = { id: "11111111-1111-4111-8111-111111111111", email: "qa@example.com" };
+  let signedIn = false;
+  await page.route("**/api/auth", route => {
+    const isPost = route.request().method() === "POST";
+    if (isPost) signedIn = true;
+    return route.fulfill({ status: 200, contentType: "application/json",
+      body: JSON.stringify(isPost ? { ok: true, user } : { authenticated: signedIn, user: signedIn ? user : null }) });
+  });
   await page.route("**/api/account/character", route => route.fulfill({
-    status: 200, contentType: "application/json", body: JSON.stringify({ ok: true, profile: null }),
+    status: 200, contentType: "application/json", body: JSON.stringify({
+      ok: true, ownerId: user.id, profile: null, revision: null }),
   }));
   await page.goto("/auth");
   await page.getByTestId("auth-email").fill("qa@example.com");
@@ -220,6 +230,28 @@ test("new account goes directly to Creator without visiting Room Browser first",
   await page.getByTestId("auth-submit").click();
   await expect(page).toHaveURL(/\/character\/create$/);
   expect(roomsVisited).toBe(0);
+});
+
+test("a delayed profile for the former account does not navigate the current session", async ({ page }) => {
+  const user = { id: "11111111-1111-4111-8111-111111111111", email: "qa@example.com" };
+  const other = { id: "22222222-2222-4222-8222-222222222222", email: "other@example.com" };
+  let active = user;
+  await page.route("**/api/auth", route => route.fulfill({ status: 200, contentType: "application/json",
+    body: JSON.stringify({ authenticated: true, user: active }) }));
+  await page.route("**/api/account/character", route => {
+    active = other;
+    return route.fulfill({ status: 200, contentType: "application/json",
+      body: JSON.stringify({ ok: true, ownerId: user.id, profile: null, revision: null }) });
+  });
+  await page.goto("/auth?account=1");
+  await expect(page.getByTestId("auth-user-email")).toHaveText(user.email);
+  await page.getByTestId("auth-enter-game").click();
+  await expect(page.getByTestId("auth-session-retry")).toBeVisible();
+  await expect(page.getByRole("alert")).toContainText("Không xác minh được nhân vật");
+  await expect(page).toHaveURL(/\/auth\?account=1$/);
+  await page.getByRole("button", { name: "THỬ LẠI" }).click();
+  await expect(page.getByTestId("auth-user-email")).toHaveText(other.email);
+  await expect(page).toHaveURL(/\/auth\?account=1$/);
 });
 
 test("account profile API error keeps login onscreen and never falls back to Creator", async ({ page }) => {

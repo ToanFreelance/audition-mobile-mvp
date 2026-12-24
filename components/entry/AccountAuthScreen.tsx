@@ -3,9 +3,8 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import styles from "./AccountAuthScreen.module.css";
 import { EntryField, EntryFrame, EntryGlyph } from "./AccountEntryPresentation";
-import { resolveAccountLanding } from "./account-landing";
+import { parseLandingAccount, resolveAccountLanding, resolveLoginAccount, type LandingAccount as Account } from "./account-landing";
 
-type Account = { id: string; email: string | null };
 type ConfirmationFeedback = { kind: "confirmed" | "expired" };
 const SESSION_CHECK_TIMEOUT_MS = 12_000;
 const SESSION_CHECK_ERROR = "Chưa xác minh được phiên đăng nhập. Hãy kiểm tra kết nối và thử lại.";
@@ -41,6 +40,14 @@ export default function AccountAuthScreen({ recoveryEnabled = false }: { recover
 
   const [sessionCheckFailed, setSessionCheckFailed] = useState(false);
   const [sessionAttempt, setSessionAttempt] = useState(0);
+  // React state disables controls, but a synchronous lock also rejects a
+  // second action before the next render (e.g. rapid login/logout).
+  const actionPending = useRef(false);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   // The URL is scrubbed before adoption, so retain the in-flight outcome
   // across Strict Mode's repeated effect setup without posting tokens twice.
   const confirmation = useRef<Promise<ConfirmationFeedback | null> | null>(null);
@@ -77,6 +84,7 @@ export default function AccountAuthScreen({ recoveryEnabled = false }: { recover
       if (cancelled) return;
       if (new URLSearchParams(window.location.search).get("mode") === "register") setMode("register");
       const timeout = window.setTimeout(() => controller.abort(), SESSION_CHECK_TIMEOUT_MS);
+      let navigating = false;
       try {
         const response = await fetch("/api/auth", {
           cache: "no-store", credentials: "same-origin", signal: controller.signal,
@@ -84,26 +92,31 @@ export default function AccountAuthScreen({ recoveryEnabled = false }: { recover
         if (!response.ok) throw new Error(SESSION_CHECK_ERROR);
         const data = await response.json() as AuthResult | null;
         const explicitAnonymous = data?.authenticated === false && data.user === null;
-        const verifiedAccount = data?.authenticated === true
-          && typeof data.user?.id === "string" && data.user.id.trim().length > 0
-          && (data.user.email === null || typeof data.user.email === "string");
+        const verifiedAccount = data?.authenticated === true ? parseLandingAccount(data.user) : null;
         if (!explicitAnonymous && !verifiedAccount) {
           throw new Error(SESSION_CHECK_ERROR);
         }
         if (cancelled) return;
-        setAccount(verifiedAccount ? data?.user ?? null : null);
+        setAccount(verifiedAccount);
         if (verifiedAccount && callback?.kind !== "expired" &&
             new URLSearchParams(window.location.search).get("account") !== "1") {
           try {
-            const destination = await resolveAccountLanding(requestedRoute());
-            if (!cancelled) window.location.replace(destination);
+            const destination = await resolveAccountLanding(verifiedAccount.id, requestedRoute());
+            if (!cancelled && mounted.current) {
+              window.location.replace(destination);
+              navigating = true;
+            }
           } catch (cause) {
-            if (!cancelled) setError(cause instanceof Error ? cause.message : "Không tải được nhân vật.");
+            if (!cancelled) {
+              setAccount(null);
+              setError(cause instanceof Error ? cause.message : "Không tải được nhân vật.");
+              setSessionCheckFailed(true);
+            }
           }
           return;
         }
         if (callback?.kind === "confirmed") {
-          setMessage(data.authenticated === true
+          setMessage(data?.authenticated === true
             ? "Email đã xác nhận. Tài khoản đã đăng nhập."
             : "Email đã xác nhận. Hãy đăng nhập để vào game.");
         } else if (callback?.kind === "expired") {
@@ -113,7 +126,7 @@ export default function AccountAuthScreen({ recoveryEnabled = false }: { recover
         if (!cancelled) setSessionCheckFailed(true);
       } finally {
         window.clearTimeout(timeout);
-        if (!cancelled) setInitializing(false);
+        if (!cancelled && !navigating) setInitializing(false);
       }
     };
     void initialize();
@@ -121,68 +134,107 @@ export default function AccountAuthScreen({ recoveryEnabled = false }: { recover
   }, [sessionAttempt]);
 
   const retrySessionCheck = () => {
+    if (actionPending.current) return;
     setInitializing(true);
     setSessionCheckFailed(false);
+    setError("");
     setSessionAttempt(previous => previous + 1);
   };
 
+  const beginAction = () => {
+    if (busy || initializing || actionPending.current) return false;
+    actionPending.current = true;
+    setBusy(true);
+    return true;
+  };
+  const endAction = () => {
+    actionPending.current = false;
+    if (mounted.current) setBusy(false);
+  };
+  const landingFailed = (cause: unknown) => {
+    if (!mounted.current) return;
+    setAccount(null);
+    setError(cause instanceof Error ? cause.message : "Không tải được nhân vật.");
+    setSessionCheckFailed(true);
+  };
+
   const resendVerification = async () => {
-    if (!email.trim() || busy) return;
-    setBusy(true); setError(""); setMessage("");
+    if (!email.trim() || !beginAction()) return;
+    setError(""); setMessage("");
     try {
       await authRequest({ action: "resend-confirmation", email });
       setMessage("Yêu cầu đã được tiếp nhận. Nếu email đang chờ xác minh, hãy mở liên kết trong email mới rồi quay lại đăng nhập.");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Không gửi lại được email xác minh.");
-    } finally { setBusy(false); }
+    } finally { endAction(); }
   };
 
   const enterGame = async () => {
-    if (busy) return;
-    setBusy(true); setError("");
+    if (!account || !beginAction()) return;
+    setError("");
+    let navigating = false;
     try {
-      const destination = await resolveAccountLanding(requestedRoute());
-      window.location.replace(destination);
+      const destination = await resolveAccountLanding(account.id, requestedRoute());
+      if (mounted.current) {
+        window.location.replace(destination);
+        navigating = true;
+      }
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Không tải được nhân vật.");
-      setBusy(false);
+      landingFailed(cause);
+    } finally {
+      if (!navigating) endAction();
     }
   };
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
+    if (busy || initializing || actionPending.current) return;
     if (mode === "register" && new TextEncoder().encode(password).byteLength > 72) {
       setMessage(""); setError("Mật khẩu mới tối đa 72 byte UTF-8; ký tự có dấu có thể chiếm nhiều byte.");
       return;
     }
-    setBusy(true); setError(""); setMessage("");
+    if (!beginAction()) return;
+    setError(""); setMessage("");
+    let checkingLanding = false;
+    let navigating = false;
     try {
       const result = await authRequest({ action: mode, email, password });
+      if (!mounted.current) return;
       if (result.pendingConfirmation) {
         setMessage("Đăng ký đã được tiếp nhận. Nếu email xác nhận được bật, hãy mở email và xác nhận rồi đăng nhập.");
         setMode("login");
       } else {
         // Resolve the account-owned character before navigation. Never flash
         // Character Creation only to redirect after its heavy 3D scene mounts.
-        if (result.user?.id) setAccount(result.user);
+        checkingLanding = true;
         setPassword("");
-        const destination = await resolveAccountLanding(requestedRoute());
-        window.location.replace(destination);
+        const verified = await resolveLoginAccount(result.user);
+        if (!mounted.current) return;
+        setAccount(verified);
+        const destination = await resolveAccountLanding(verified.id, requestedRoute());
+        if (mounted.current) {
+          window.location.replace(destination);
+          navigating = true;
+        }
       }
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Có lỗi xác thực.");
-    } finally { setBusy(false); }
+      if (checkingLanding) landingFailed(cause);
+      else if (mounted.current) setError(cause instanceof Error ? cause.message : "Có lỗi xác thực.");
+    } finally {
+      if (!navigating) endAction();
+    }
   };
 
   const logout = async () => {
-    setBusy(true); setError("");
+    if (!beginAction()) return;
+    setError("");
     try {
       await authRequest({ action: "logout" });
       setAccount(null); setPassword("");
       setMessage("Đã đăng xuất trên thiết bị này.");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Không đăng xuất được.");
-    } finally { setBusy(false); }
+    } finally { endAction(); }
   };
 
   const isLogin = mode === "login";
@@ -192,7 +244,7 @@ export default function AccountAuthScreen({ recoveryEnabled = false }: { recover
       subtitle={!account && !isLogin ? "Tạo tài khoản DanceUp ngay" : undefined}>
       {initializing ? <p role="status" className={styles.notice}>Đang xác minh phiên đăng nhập…</p> : sessionCheckFailed ? (
         <div data-testid="auth-session-retry">
-          <p className={styles.error} role="alert">{SESSION_CHECK_ERROR}</p>
+          <p className={styles.error} role="alert">{error || SESSION_CHECK_ERROR}</p>
           <button className={styles.submit} type="button" onClick={retrySessionCheck}>THỬ LẠI</button>
         </div>
       ) : account ? (
@@ -237,7 +289,7 @@ export default function AccountAuthScreen({ recoveryEnabled = false }: { recover
         </>
       )}
       {message && <p role="status" className={styles.notice}>{message}</p>}
-      {error && <p role="alert" className={styles.error}>{error}</p>}
+      {error && !sessionCheckFailed && <p role="alert" className={styles.error}>{error}</p>}
     </EntryFrame>
   );
 }

@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import styles from "./AccountAuthScreen.module.css";
 import admin from "./AdminAccountsScreen.module.css";
-import { resolveAccountLanding } from "./account-landing";
+import { resolveAccountLanding, resolveLoginAccount } from "./account-landing";
 
 type Account = {
   id: string; email: string | null; confirmed: boolean; isTestAccount?: boolean;
@@ -34,7 +34,13 @@ export default function AdminAccountsScreen() {
   const [selectedAction, setSelectedAction] = useState<"delete" | "reset-character" | "reset-qa-password">("delete");
   const [busy, setBusy] = useState(false);
   const [accessCode, setAccessCode] = useState("");
-  const [newTestAccount, setNewTestAccount] = useState<{ email: string; password: string } | null>(null);
+  const [newTestAccount, setNewTestAccount] = useState<{ id: string; email: string; password: string } | null>(null);
+  const testLoginPending = useRef(false);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   const load = async (next = 1) => {
     setLoading(true); setError("");
@@ -93,7 +99,7 @@ export default function AdminAccountsScreen() {
       if (!r.ok || !data.ok || !data.testAccount) {
         throw Error(data.error ?? "Không tạo được tài khoản QA.");
       }
-      setNewTestAccount({ email: data.testAccount.email, password: data.testAccount.password });
+      setNewTestAccount({ id: data.testAccount.id, email: data.testAccount.email, password: data.testAccount.password });
       await load(1);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Không thể tạo tài khoản QA.");
@@ -101,8 +107,10 @@ export default function AdminAccountsScreen() {
   };
 
   const signInTestAccount = async () => {
-    if (!newTestAccount || busy) return;
+    if (!newTestAccount || busy || testLoginPending.current) return;
+    testLoginPending.current = true;
     setBusy(true); setError(""); setNotice("");
+    let navigating = false;
     try {
       // The newly generated credentials only live in this component state.
       // Reuse the normal sign-in API: no privileged impersonation/session bypass.
@@ -112,16 +120,27 @@ export default function AdminAccountsScreen() {
         body: JSON.stringify({ action: "login",
           email: newTestAccount.email, password: newTestAccount.password }),
       });
-      const result = await response.json() as { ok?: boolean; pendingConfirmation?: boolean; error?: string };
+      const result = await response.json() as { ok?: boolean; pendingConfirmation?: boolean; user?: unknown; error?: string };
       if (!response.ok || !result.ok || result.pendingConfirmation) {
         throw Error(result.error ?? "Không thể đăng nhập tài khoản QA.");
       }
-      const destination = await resolveAccountLanding();
-      setNewTestAccount(null);
-      window.location.replace(destination);
+      const verified = await resolveLoginAccount(result.user);
+      if (!mounted.current) return;
+      if (verified.id !== newTestAccount.id) throw Error("Không xác minh được tài khoản QA.");
+      const destination = await resolveAccountLanding(verified.id);
+      if (mounted.current) {
+        setNewTestAccount(null);
+        window.location.replace(destination);
+        navigating = true;
+      }
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Không thể đăng nhập tài khoản QA.");
-    } finally { setBusy(false); }
+      if (mounted.current) setError(cause instanceof Error ? cause.message : "Không thể đăng nhập tài khoản QA.");
+    } finally {
+      if (!navigating) {
+        testLoginPending.current = false;
+        if (mounted.current) setBusy(false);
+      }
+    }
   };
 
   const remove = async () => {
@@ -139,7 +158,7 @@ export default function AdminAccountsScreen() {
       if (!r.ok || !data.ok) throw Error(data.error ?? "Không xóa được tài khoản.");
       if (selectedAction === "reset-qa-password") {
         if (!data.testAccount) throw Error("Không nhận được mật khẩu QA mới.");
-        setNewTestAccount({ email: data.testAccount.email, password: data.testAccount.password });
+        setNewTestAccount({ id: data.testAccount.id, email: data.testAccount.email, password: data.testAccount.password });
       }
       if (selectedAction === "delete" && data.deletedSelf) {
         // Session cookies must be cleared before this email registers again.

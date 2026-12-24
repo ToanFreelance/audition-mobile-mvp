@@ -396,22 +396,97 @@ test("QA account POST forwards only server-generated action when Admin session e
   }
 });
 
+const LANDING_OWNER = "11111111-1111-4111-8111-111111111111";
+const LANDING_OTHER = "22222222-2222-4222-8222-222222222222";
+const LANDING_PROFILE = { version: 1, gender: "male", characterAssetId: "m3-neurohacker",
+  name: "Dancer", hairStyle: "short", hairColor: "original", skinTone: "originalskin",
+  face: "basic-01", m3Outfit: { top: "logotee", bottom: "cargoshorts" } };
+const LANDING_AUTH = { authenticated: true, user: { id: LANDING_OWNER, email: "owner@example.com" } };
+
 test("account-landing always resolves server profile, never reuses a guest local draft", async () => {
   const { resolveAccountLanding } = await import("../components/entry/account-landing");
   const fetchBefore = globalThis.fetch;
   let called = 0;
-  globalThis.fetch = async (_url, init) => {
-    called++;
+  const paths: string[] = [];
+  globalThis.fetch = async (url, init) => {
+    paths.push(String(url));
     expect(init?.cache).toBe("no-store");
     expect(init?.credentials).toBe("same-origin");
+    if (url === "/api/auth") return new Response(JSON.stringify(LANDING_AUTH));
+    expect(url).toBe("/api/account/character");
+    called++;
     return new Response(JSON.stringify({
-      ok: true, profile: called === 1 ? { characterAssetId: "m3-neurohacker" } : null,
+      ok: true, ownerId: LANDING_OWNER, profile: called === 1 ? LANDING_PROFILE : null,
+      revision: called === 1 ? 1 : null,
     }), { status: 200 });
   };
   try {
-    expect(await resolveAccountLanding()).toBe("/rooms");
-    expect(await resolveAccountLanding()).toBe("/character/create");
+    expect(await resolveAccountLanding(LANDING_OWNER, "/rooms?room=qa")).toBe("/rooms?room=qa");
+    expect(await resolveAccountLanding(LANDING_OWNER)).toBe("/character/create");
     expect(called).toBe(2);
+    expect(paths).toEqual(["/api/account/character", "/api/auth", "/api/account/character", "/api/auth"]);
+  } finally { globalThis.fetch = fetchBefore; }
+});
+
+test("account-landing rejects missing, foreign, inconsistent or invalid profile receipts", async () => {
+  const { resolveAccountLanding } = await import("../components/entry/account-landing");
+  const fetchBefore = globalThis.fetch;
+  const receipts = [
+    { ok: true, ownerId: LANDING_OWNER, profile: null, revision: 8 },
+    { ok: true, profile: null, revision: null },
+    { ok: true, ownerId: LANDING_OTHER, profile: null, revision: null },
+    { ok: true, ownerId: LANDING_OTHER, profile: LANDING_PROFILE, revision: 1 },
+    { ok: true, ownerId: LANDING_OWNER, profile: { characterAssetId: "bogus" }, revision: -4 },
+    { ok: true, profile: LANDING_PROFILE },
+    { ok: true, ownerId: LANDING_OWNER, profile: LANDING_PROFILE, revision: null },
+    { ok: true, ownerId: LANDING_OWNER, profile: LANDING_PROFILE, revision: 1.5 },
+    { ok: true, ownerId: LANDING_OWNER, profile: LANDING_PROFILE, revision: Number.MAX_SAFE_INTEGER + 1 },
+    { ok: true, ownerId: LANDING_OWNER, profile: { ...LANDING_PROFILE, characterAssetId: "bogus" }, revision: 1 },
+    { ok: true, ownerId: LANDING_OWNER, profile: { ...LANDING_PROFILE, m3Outfit: { top: "shirt", bottom: "cargoshorts" } }, revision: 1 },
+  ];
+  try {
+    for (const receipt of receipts) {
+      globalThis.fetch = async url => {
+        expect(url).toBe("/api/account/character");
+        return new Response(JSON.stringify(receipt));
+      };
+      await expect(resolveAccountLanding(LANDING_OWNER)).rejects.toThrow("Không xác minh được nhân vật");
+    }
+    globalThis.fetch = async () => { throw new Error("unexpected request"); };
+    await expect(resolveAccountLanding("invalid-owner")).rejects.toThrow("Không xác minh được nhân vật");
+  } finally { globalThis.fetch = fetchBefore; }
+});
+
+test("account-landing rechecks session after a valid profile and rejects a stale owner", async () => {
+  const { resolveAccountLanding } = await import("../components/entry/account-landing");
+  const fetchBefore = globalThis.fetch;
+  try {
+    for (const profile of [null, LANDING_PROFILE]) {
+      globalThis.fetch = async url => new Response(JSON.stringify(url === "/api/account/character"
+        ? { ok: true, ownerId: LANDING_OWNER, profile, revision: profile ? 1 : null }
+        : { authenticated: true, user: { id: LANDING_OTHER, email: null } }));
+      await expect(resolveAccountLanding(LANDING_OWNER)).rejects.toThrow("Không xác minh được nhân vật");
+    }
+  } finally { globalThis.fetch = fetchBefore; }
+});
+
+test("account-landing uses verified login identity or checks the actual session when missing", async () => {
+  const { resolveLoginAccount } = await import("../components/entry/account-landing");
+  const fetchBefore = globalThis.fetch;
+  let reads = 0;
+  try {
+    globalThis.fetch = async url => {
+      expect(url).toBe("/api/auth");
+      reads++;
+      return new Response(JSON.stringify(LANDING_AUTH));
+    };
+    expect(await resolveLoginAccount(LANDING_AUTH.user)).toEqual(LANDING_AUTH.user);
+    expect(reads).toBe(0);
+    expect(await resolveLoginAccount(null)).toEqual(LANDING_AUTH.user);
+    expect(reads).toBe(1);
+    await expect(resolveLoginAccount({ id: LANDING_OTHER })).rejects.toThrow("Chưa xác minh được phiên");
+    globalThis.fetch = async () => new Response(JSON.stringify({ authenticated: false, user: null }));
+    await expect(resolveLoginAccount(undefined)).rejects.toThrow("Chưa xác minh được phiên");
   } finally { globalThis.fetch = fetchBefore; }
 });
 
