@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { textFieldFocus } from "../textFieldFocus";
 import type { RoomState } from "../../multiplayer/types";
 import { getCharacterCatalogEntry } from "../character/character-catalog";
@@ -136,11 +136,13 @@ async function readResponse(response: Response): Promise<RoomResponse> {
 const isTeamMode = (modeId: string) => modeId.toLowerCase().includes("team");
 
 export default function RoomBrowser() {
+  const roomDescriptionPrefix = useId();
   const [identity, setIdentity] = useState<EntryIdentity | null>(null);
   const [qaM3Warmup, setQaM3Warmup] = useState<QaM3WarmupWitness | null>(null);
   const [accountState, setAccountState] = useState<"checking" | "account" | "error">("checking");
   const [initialized, setInitialized] = useState(false);
   const [rooms, setRooms] = useState<RoomSummary[]>([]);
+  const [unconfirmedRooms, setUnconfirmedRooms] = useState<Map<string, number>>(() => new Map());
   const [roomName, setRoomName] = useState("");
   const [createMode, setCreateMode] = useState<CreateModeId>("solo-easy-battle");
   const [joinId, setJoinId] = useState("");
@@ -153,6 +155,10 @@ export default function RoomBrowser() {
   const [section, setSection] = useState<Section>("rooms");
   const [filter, setFilter] = useState<Filter>("all");
   const [createOpen, setCreateOpen] = useState(false);
+  const browserRef = useRef<HTMLElement>(null);
+  const roomHeadingRef = useRef<HTMLHeadingElement>(null);
+  const quickJoinRef = useRef<HTMLButtonElement>(null);
+  const rejectedJoinFocus = useRef<{ roomId: string; origin: "code" | "card" } | null>(null);
   const createDialog = useRef<HTMLDialogElement>(null);
   const createTrigger = useRef<HTMLButtonElement>(null);
 
@@ -189,6 +195,11 @@ export default function RoomBrowser() {
       if (sequence !== refreshSequence.current) return;
       const nextRooms = data.rooms ?? [];
       setRooms(nextRooms);
+      // A browse already in flight when a join was rejected cannot restore availability.
+      setUnconfirmedRooms(previous => {
+        const remaining = new Map([...previous].filter(([, cutoff]) => sequence <= cutoff));
+        return remaining.size === previous.size ? previous : remaining;
+      });
       beginRefresh(nextRooms);
       // Background list refresh must not dismiss an account or room-action error.
       setBrowseError("");
@@ -339,7 +350,21 @@ export default function RoomBrowser() {
       setLoading(false);
     }
   };
-  const join = async (value: string) => {
+  useEffect(() => {
+    const recovery = rejectedJoinFocus.current;
+    if (loading || !recovery) return;
+    rejectedJoinFocus.current = null;
+    // The loading screen unmounts the launcher. Recover only if focus was lost,
+    // preserving any new focus and never opening a mobile keyboard by force.
+    if (document.activeElement !== document.body && document.activeElement !== document.documentElement) return;
+    const launcher = recovery.origin === "code" ? quickJoinRef.current
+      : browserRef.current?.querySelector<HTMLButtonElement>(
+        `[data-room-id="${CSS.escape(recovery.roomId)}"] button`,
+      );
+    (launcher && !launcher.disabled ? launcher : roomHeadingRef.current)?.focus();
+  }, [loading, error]);
+
+  const join = async (value: string, origin: "code" | "card") => {
     if (!identity || loading) return;
     const roomId = value.trim();
     if (!isEntryRoomId(roomId)) {
@@ -357,7 +382,11 @@ export default function RoomBrowser() {
           window.location.assign("/rooms/" + encodeURIComponent(roomId));
           return;
         }
-        if (snapshot.status !== "waiting") throw new Error("Phòng đã bắt đầu.");
+        if (snapshot.status !== "waiting") {
+          const cutoff = refreshSequence.current;
+          setUnconfirmedRooms(previous => new Map(previous).set(roomId, cutoff));
+          throw new Error("Phòng đã bắt đầu.");
+        }
         const free = snapshot.slots.find(slot => slot.state === "open" && slot.slotIndex > 0 && slot.slotIndex < 5);
         if (!free) throw new Error("Phòng đã đầy hoặc không có slot mở.");
         const joined = await readResponse(await fetch(API, {
@@ -379,6 +408,7 @@ export default function RoomBrowser() {
       }
       throw new Error("Phòng thay đổi liên tục. Vui lòng thử lại.");
     } catch (cause) {
+      rejectedJoinFocus.current = { roomId, origin };
       setError(cause instanceof Error ? cause.message : "Không thể tham gia phòng.");
       setLoading(false);
     }
@@ -414,7 +444,7 @@ export default function RoomBrowser() {
     && qaM3Warmup.appearance === JSON.stringify(parseM3LobbyAppearance(identity.profile.characterAssetId, identity.profile))
     ? qaM3Warmup : null;
   return (
-    <main className={styles.shell} data-testid="entry-room-browser"
+    <main ref={browserRef} className={styles.shell} data-testid="entry-room-browser"
       data-qa-m3-profile-cache={qaCurrentWarmup?.status}
       data-qa-m3-profile-cached={qaCurrentWarmup?.cached}
       data-qa-m3-profile-total={qaCurrentWarmup?.total}>
@@ -447,7 +477,7 @@ export default function RoomBrowser() {
             <section className={styles.roomSection} aria-labelledby="room-browser-heading">
               <div className={styles.hero}>
                 <span className={styles.crown} aria-hidden="true"><svg viewBox="0 0 30 24" width="28" height="22"><path d="M2 6l7 6L15 2l6 10 7-6-4 14H6Z" fill="currentColor" /></svg></span>
-                <h1 id="room-browser-heading">Danh sách phòng chờ</h1>
+                <h1 id="room-browser-heading" ref={roomHeadingRef} tabIndex={-1}>Danh sách phòng chờ</h1>
                 <span aria-hidden="true" className={styles.eyebrow}>WAITING LIST</span>
               </div>
               <nav className={styles.filters} aria-label="Bộ lọc phòng">
@@ -457,11 +487,11 @@ export default function RoomBrowser() {
                 ))}
               </nav>
               <form className={styles.joinQuick} {...textFieldFocus} aria-label="Vào phòng bằng mã"
-                onSubmit={event => { event.preventDefault(); void join(joinId); }}>
+                onSubmit={event => { event.preventDefault(); void join(joinId, "code"); }}>
                 <Icon name="enter" size={17} />
                 <input aria-label="Mã phòng" data-testid="entry-room-code" maxLength={64}
                   placeholder="Nhập mã phòng" value={joinId} onChange={event => setJoinId(event.target.value)} />
-                <button type="submit" disabled={loading || !joinId.trim()}>Tham gia</button>
+                <button ref={quickJoinRef} type="submit" disabled={loading || !joinId.trim()}>Tham gia</button>
               </form>
               <div className={styles.listTools}>
                 <button className={styles.refresh} type="button" disabled={refreshing}
@@ -475,25 +505,32 @@ export default function RoomBrowser() {
                 <div className={styles.roomList}>
                   {displayRooms.map(room => {
                     const stage = stages?.get(room.id);
+                    const modeLabel = room.mode === "team" ? "Team" : "Solo";
+                    const unconfirmed = unconfirmedRooms.has(room.id);
+                    const availabilityLabel = unconfirmed ? "Chưa xác nhận" : room.full ? "Đầy phòng" : "Còn chỗ";
+                    const availabilityStyle = unconfirmed ? styles.unknownTag : room.full ? styles.fullTag : styles.waitTag;
+                    const descriptionId = roomDescriptionPrefix + "-room-" + room.id;
                     return (
                       <article key={room.id} className={styles.room} data-room-id={room.id}>
                         <button type="button" className={styles.roomAction} data-testid="entry-join-room"
-                          disabled={loading || room.full} onClick={() => void join(room.id)}
-                          aria-label={`${room.title} · ${stage ? stage.name + " · " : ""}${room.full ? "Đầy phòng" : "Vào phòng"}`}>
+                          disabled={loading || room.full} onClick={() => void join(room.id, "card")}
+                          aria-label={`${room.title} · Mã phòng ${room.id}`}
+                          aria-describedby={descriptionId}>
                           <span className={styles.cover}>
                             <RoomCover key={stage?.id ?? "neutral"} src={stage?.thumbnail} />
                           </span>
                           <span className={styles.roomDetails}>
                             <strong>{room.title}</strong>
-                            <span>{room.mode === "team" ? "Team" : "Solo"} · {room.id}</span>
+                            <span>{modeLabel} · {room.id}</span>
                             <span className={styles.capacity}>
                               <Icon name="person" size={13} /> {room.players}/{room.capacity}
                               {stage && <span className={styles.stageName} data-testid="room-stage-name">{stage.name}</span>}
                             </span>
                           </span>
-                          <span className={room.full ? styles.fullTag : styles.waitTag}>{room.full ? "Đầy phòng" : "Còn chỗ"}</span>
+                          <span className={availabilityStyle}>{availabilityLabel}</span>
                           <span className={styles.chevron} aria-hidden="true">›</span>
                         </button>
+                        <span id={descriptionId} hidden>{`Chế độ ${modeLabel}. ${room.players} trên ${room.capacity} người. ${availabilityLabel}.${stage ? ` Sân khấu ${stage.name}.` : ""}`}</span>
                       </article>
                     );
                   })}

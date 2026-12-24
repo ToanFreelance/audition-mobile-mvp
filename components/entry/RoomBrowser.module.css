@@ -99,8 +99,9 @@
 .roomDetails>span{font-size:10px;color:var(--muted)}
 .capacity{display:inline-flex;align-items:center;gap:4px}
 .stageName{border-left:1px solid #9f8edb80;padding-left:6px;margin-left:2px;color:#99e9ff;font-weight:650;line-height:1.2;overflow-wrap:anywhere}
-.waitTag,.fullTag{white-space:nowrap;font-size:10px;font-weight:750;border:1px solid #128f82;border-radius:20px;color:#8effe7;background:#144642;padding:3px 6px}
+.waitTag,.fullTag,.unknownTag{white-space:nowrap;font-size:10px;font-weight:750;border:1px solid #128f82;border-radius:20px;color:#8effe7;background:#144642;padding:3px 6px}
 .fullTag{border-color:#ab5295;color:#ffc2eb;background:#471a43}
+.unknownTag{border-color:#8e82b6;color:#eee9ff;background:#342b54}
 .chevron{font-size:23px;line-height:1;margin-right:2px}
 .empty,.error{border:1px solid #514a9a;border-radius:11px;padding:11px;margin:6px 0;color:var(--muted);background:#101637b8;font-size:13px}
 .error{border-color:#fd8caf;color:#ffe0eb;background:#4c2140}

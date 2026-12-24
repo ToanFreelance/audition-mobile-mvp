@@ -358,6 +358,17 @@ function activePreloadExit(room: RoomState, participantId: string) {
 type PreloadExitIntent = NonNullable<ReturnType<typeof activePreloadExit>>;
 type PreloadExitNotice = { key: string; message: string; unresolvedRevision?: number };
 
+// Bind a confirmation to the actual canonical actor, target and roster revision.
+function kickIntentKey(room: RoomState, actorParticipantId: string, targetParticipantId: string) {
+  if (room.status !== "waiting" || room.matchStart || room.hostParticipantId !== actorParticipantId
+    || targetParticipantId === actorParticipantId) return null;
+  const actor = room.participants.find(item => item.participantId === actorParticipantId);
+  const target = room.participants.find(item => item.participantId === targetParticipantId);
+  if (!actor || actor.kind !== "human" || actor.role !== "host" || !target || target.role !== "guest") return null;
+  return JSON.stringify([room.roomId, room.revision, actorParticipantId, targetParticipantId,
+    room.participants.map(item => [item.participantId, item.kind, item.role, item.displayName, item.slotIndex])]);
+}
+
 function roomRevisionReason(action: unknown): "participant" | "song" | "mode" | "slot" | "other" {
   if (action === "join" || action === "ready" || action === "leave"
     || action === "kick" || action === "transfer-host") return "participant";
@@ -482,6 +493,8 @@ export default function WaitingRoomPanel({
   const [readyIntentPending, setReadyIntentPending] = useState(false);
   const [leaveIntentPending, setLeaveIntentPending] = useState(false);
   const [manualHostTransferPending, setManualHostTransferPending] = useState(false);
+  const kickPendingRef = useRef(false);
+  const [kickPending, setKickPending] = useState(false);
   const [leftRoom, setLeftRoom] = useState(false);
   const allowRoomRecoveryRef = useRef(true);
   allowRoomRecoveryRef.current = !leftRoom && !leaveIntentPending;
@@ -1132,6 +1145,17 @@ export default function WaitingRoomPanel({
   const selectedParticipant = selectedParticipantId
     ? displayRoom.participants.find(item => item.participantId === selectedParticipantId) ?? null
     : null;
+
+  const kickActorId = syncOptions?.participantId ?? viewParticipantId;
+  const kickLocked = Boolean(frozenMatchManifest || startIntentPending || leaveIntentPending
+    || manualHostTransferPending || readyIntentPending || songPending || stagePending
+    || preloadExitPending || leftRoom || (syncOptions && (!canonicalVerified || !browserOnline
+      || syncOptions.role !== "host" || syncOptions.roomId !== room.roomId)));
+  const kickContextRef = useRef({ syncKey, actorId: kickActorId, targetId: selectedParticipantId, panel, locked: kickLocked });
+  kickContextRef.current = { syncKey, actorId: kickActorId, targetId: selectedParticipantId, panel, locked: kickLocked };
+  const kickAvailable = Boolean(hostView && selectedParticipant && room.status === "waiting"
+    && !room.matchStart && !frozenMatchManifest
+    && kickIntentKey(room, kickActorId, selectedParticipant.participantId));
 
   const exportCalibrationLayout = () => {
     const payload = {
@@ -2650,31 +2674,87 @@ export default function WaitingRoomPanel({
     });
   };
 
-  const kickSelectedParticipant = () => {
-    if (!hostView || !selectedParticipant || selectedParticipant.participantId === room.hostParticipantId) return;
+  const kickSelectedParticipant = async () => {
+    if (!kickAvailable || kickLocked || kickPendingRef.current || !selectedParticipant) return;
+    const clickedRoom = roomRef.current;
+    const actorParticipantId = kickActorId;
     const kickedId = selectedParticipant.participantId;
+    const intent = kickIntentKey(room, actorParticipantId, kickedId);
+    if (!intent) return;
 
+    // Read the live context again after the dialog and canonical GET. A stale
+    // confirm cannot silently migrate to another selection, identity or revision.
+    const stillWritable = () => {
+      const live = kickContextRef.current;
+      return !live.locked && live.panel === "player" && live.syncKey === syncKey
+        && live.actorId === actorParticipantId && live.targetId === kickedId
+        && !songPendingRef.current && !stagePendingRef.current && !readyAttemptRef.current
+        && !preloadExitInFlightRef.current
+        && (!syncOptions || (navigator.onLine !== false && canonicalSyncRef.current?.key === syncKey
+          && canonicalSyncRef.current?.state === "verified" && transportRef.current?.status === "connected"));
+    };
     const resetSelection = () => {
-      setSelectedParticipantId(room.hostParticipantId);
+      // Do not dismiss a different player panel opened while the request was pending.
+      const live = kickContextRef.current;
+      if (live.panel !== "player" || live.targetId !== kickedId || live.syncKey !== syncKey
+        || live.actorId !== actorParticipantId) return;
+      setSelectedParticipantId(actorParticipantId);
       setPanel(null);
       setViewMode("center");
       setStagePage(0);
     };
 
-    if (syncOptions) {
-      void runServerMutation({
-        action: "kick",
-        expectedRevision: room.revision,
-        actorParticipantId: room.hostParticipantId,
-        participantId: kickedId,
-      }, "Participant removed from the room.").then(resetSelection).catch(error => {
-        setSyncDetail(error instanceof Error ? error.message : "Kick failed.");
-      });
-      return;
-    }
+    if (!stillWritable() || kickIntentKey(clickedRoom, actorParticipantId, kickedId) !== intent) return;
+    if (!window.confirm(`Kick khỏi phòng: ${selectedParticipant.displayName}?`)) return;
 
-    setRoom(current => removeParticipant(current, kickedId));
-    resetSelection();
+    kickPendingRef.current = true;
+    setKickPending(true);
+    setActionNotice(null);
+    try {
+      if (!stillWritable() || kickIntentKey(roomRef.current, actorParticipantId, kickedId) !== intent) {
+        throw new Error("Phòng đã thay đổi. Hãy chọn và xác nhận lại người chơi.");
+      }
+      if (!syncOptions) {
+        // Preserve the standalone local-QA room, without any server mutation.
+        const next = removeParticipant(roomRef.current, kickedId);
+        roomRef.current = next;
+        setRoom(next);
+        resetSelection();
+        return;
+      }
+
+      const latest = await fetchRoomSnapshot(syncOptions.roomId);
+      if (kickContextRef.current.syncKey === syncKey && latest.roomId === syncOptions.roomId
+        && latest.revision > roomRef.current.revision) adoptServerSnapshot(latest);
+      if (!stillWritable() || kickIntentKey(latest, actorParticipantId, kickedId) !== intent
+        || kickIntentKey(roomRef.current, actorParticipantId, kickedId) !== intent) {
+        throw new Error("Phòng đã thay đổi. Hãy chọn và xác nhận lại người chơi.");
+      }
+      // Server CAS rejects changes between the canonical GET and this one POST.
+      const result = await runServerMutation({
+        action: "kick",
+        expectedRevision: latest.revision,
+        actorParticipantId: syncOptions.participantId,
+        participantId: kickedId,
+      });
+      if (result.conflict || result.snapshot.roomId !== latest.roomId
+        || result.snapshot.revision !== latest.revision + 1
+        || result.snapshot.participants.some(member => member.participantId === kickedId)) {
+        throw new Error("Chưa xác nhận được Kick. Hãy kiểm tra lại phòng.");
+      }
+      if (kickContextRef.current.syncKey !== syncKey || kickContextRef.current.actorId !== actorParticipantId
+        || roomRef.current.roomId !== latest.roomId || roomRef.current.hostParticipantId !== actorParticipantId
+        || roomRef.current.participants.some(member => member.participantId === kickedId)) {
+        throw new Error("Phòng đã thay đổi sau Kick. Hãy kiểm tra lại phòng.");
+      }
+      setSyncDetail(`Đã kick ${selectedParticipant.displayName} khỏi phòng.`);
+      resetSelection();
+    } catch (error) {
+      setActionNotice(error instanceof Error ? error.message : "Không thể xác nhận Kick. Hãy đồng bộ lại phòng.");
+    } finally {
+      kickPendingRef.current = false;
+      setKickPending(false);
+    }
   };
 
   const playerAction = (label: string) => setActionNotice(`${label} sẽ được nối dữ liệu thật ở milestone tương ứng.`);
@@ -3061,8 +3141,11 @@ export default function WaitingRoomPanel({
                       ♛ <span>{manualHostTransferPending ? "ĐANG CHUYỂN HOST..." : "Chuyển Host"}</span>
                     </button>
                   )}
-                  {hostView && selectedParticipant.participantId !== room.hostParticipantId && (
-                    <button className={styles.kickButton} data-testid="kick-button" onClick={kickSelectedParticipant} type="button">⌁ <span>Kick khỏi phòng</span></button>
+                  {kickAvailable && (
+                    <button className={styles.kickButton} data-testid="kick-button"
+                      disabled={kickLocked || kickPending} onClick={kickSelectedParticipant} type="button">
+                      ⌁ <span>{kickPending ? "ĐANG XỬ LÝ..." : "Kick khỏi phòng"}</span>
+                    </button>
                   )}
                 </div>
                 {actionNotice && <p className={styles.actionNotice}>{actionNotice}</p>}

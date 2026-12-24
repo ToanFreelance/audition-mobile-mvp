@@ -366,6 +366,9 @@ function mutateRoom(row: StoredRoomRow, body: Exclude<RoomMutationBody, { action
       return closeSlot(room, body.actorParticipantId, body.slotIndex);
     case "kick":
       requireHost(room, body.actorParticipantId);
+      if (room.status !== "waiting" || room.matchStart != null) {
+        throw new Error("Participants can only be kicked from an unfrozen waiting room.");
+      }
       return removeParticipant(room, body.participantId);
     case "start-preload":
       // Validate frozen runtime version and canonical wardrobe, independent
