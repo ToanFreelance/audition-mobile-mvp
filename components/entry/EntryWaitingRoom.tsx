@@ -17,7 +17,9 @@ type ActiveEntry = {
   participantId: string;
 };
 
-export default function EntryWaitingRoom({ roomId }: { roomId: string }) {
+export default function EntryWaitingRoom({ roomId, suppressLegacyAudioWarmup = false }: {
+  roomId: string; suppressLegacyAudioWarmup?: boolean;
+}) {
   const [entry, setEntry] = useState<ActiveEntry | null>(null);
   const [error, setError] = useState("");
   useEffect(() => {
@@ -105,6 +107,7 @@ export default function EntryWaitingRoom({ roomId }: { roomId: string }) {
       // P5.6 owner-accepted golden-sketch stage, including reflective floor.
       // The fallback/default preset is only for isolated QA experiments.
       visualPreset="sketch"
+      suppressLegacyAudioWarmup={suppressLegacyAudioWarmup}
       initialRoom={entry.snapshot}
       initialSync={{
         roomId,

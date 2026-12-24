@@ -84,3 +84,75 @@ export async function removePersistentAssetCached(cacheKey: string): Promise<boo
     return cache.delete(cacheRequest(cacheKey));
   } catch { return false; }
 }
+
+/**
+ * The reviewed-audio caller owns integrity and decoded-duration validation.
+ * This path never writes unvalidated encoded responses to Cache Storage and
+ * never uses the legacy URL-only partition. No automatic network retry.
+ */
+export async function fetchValidatedReviewedAsset<T>(
+  url: string,
+  key: string,
+  bypassCache: boolean,
+  validate: (response: Response) => Promise<T>,
+  invalidCache: () => void,
+  canPersist: () => boolean,
+): Promise<T> {
+  let cache: Cache | null = null;
+  let request: Request | null = null;
+  let cached: Response | undefined;
+  if (canUsePersistentCache()) {
+    try {
+      cache = await window.caches.open(CACHE_NAME);
+      request = cacheRequest(key);
+      if (!bypassCache) cached = await cache.match(request);
+    } catch {
+      // Cache access is best-effort; network integrity validation is mandatory.
+    }
+  }
+  const checkReceipt = (response: Response) => {
+    // Whole, exact, non-redirected asset; never persist partial or opaque data.
+    if (!response.ok || response.status !== 200 || response.redirected || response.url !== url) {
+      if (response.body) void response.body.cancel().catch(() => undefined);
+      throw new Error("Reviewed audio response is invalid.");
+    }
+  };
+  if (cached) {
+    try {
+      checkReceipt(cached);
+      return await validate(cached);
+    } catch (error) {
+      // The next explicitly initiated preparation bypasses a bad hit even if
+      // eviction itself fails. No in-attempt re-fetch or repeated decode.
+      invalidCache();
+      if (cache && request) {
+        try { await cache.delete(request); } catch { /* bypass remains armed */ }
+      }
+      throw error;
+    }
+  }
+  const response = await fetch(url, {
+    method: "GET", credentials: "omit", redirect: "error", cache: "no-store",
+  });
+  checkReceipt(response);
+  // Retain one encoded response stream for persistence, not a second full
+  // ArrayBuffer. The validator digests and decodes the original body once.
+  let retained: Response | null = null;
+  if (cache && request) {
+    try { retained = response.clone(); } catch { /* still validate */ }
+  }
+  let result: T;
+  try {
+    result = await validate(response);
+  } catch (error) {
+    if (retained?.body) void retained.body.cancel().catch(() => undefined);
+    throw error;
+  }
+  if (retained && cache && request && canPersist()) {
+    try { await cache.put(request, retained); }
+    catch { if (retained.body) void retained.body.cancel().catch(() => undefined); }
+  } else if (retained?.body) {
+    void retained.body.cancel().catch(() => undefined);
+  }
+  return result;
+}

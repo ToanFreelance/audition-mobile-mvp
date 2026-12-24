@@ -11,6 +11,7 @@ export type MultiplayerAudioGameplayStartResult =
       status: "scheduled";
       plan: SharedStartPlan;
       runtime: MultiplayerGameplayRuntime;
+      cancelScheduledSource?: () => void;
     }
   | {
       status: "late";
@@ -30,6 +31,8 @@ export async function scheduleMultiplayerAudioGameplay(input: {
   transport: WebAudioTransport;
   estimatedServerOffsetMs: number;
   callbacks?: MultiplayerGameplayCallbacks;
+  /** Optional reviewed-only attempt admission; legacy callers omit it. */
+  isCurrent?: () => boolean;
 }): Promise<MultiplayerAudioGameplayStartResult> {
   if (input.session.phase !== "countdown" || input.session.startAtServerMs === null) {
     throw new Error("Multiplayer gameplay scheduling requires the issued P4.4 shared epoch.");
@@ -38,8 +41,15 @@ export async function scheduleMultiplayerAudioGameplay(input: {
     throw new Error(`Participant ${input.participantId} is not in the frozen match manifest.`);
   }
 
+  const assertCurrent = () => {
+    if (input.isCurrent && !input.isCurrent()) throw new Error("Reviewed audio scheduling cancelled.");
+  };
+  assertCurrent();
   input.transport.reset();
-  const audioContextNowSec = await input.transport.getSchedulingContextTimeSec();
+  const audioContextNowSec = input.isCurrent
+    ? await input.transport.getSchedulingContextTimeSec(input.isCurrent)
+    : await input.transport.getSchedulingContextTimeSec();
+  assertCurrent();
   const localNowMonotonicMs = performance.now();
   const plan = planMatchAudioStart(input.session, {
     estimatedServerOffsetMs: input.estimatedServerOffsetMs,
@@ -56,23 +66,38 @@ export async function scheduleMultiplayerAudioGameplay(input: {
   );
   runtime.setTimeSource(() => input.transport.getCurrentTimeMs());
 
+  let cancelScheduledSource: (() => void) | undefined;
   try {
+    assertCurrent();
     // Keep the server epoch immutable even if Safari suspends the context
     // between NTP mapping and buffer-source.start(). The WebAudio context
     // alone may have been frozen while the server/monotonic clock progressed.
-    await input.transport.playAtContextTime(
-      plan.audioContextStartTimeSec,
-      0,
-      plan.localStartMonotonicMs,
-    );
+    if (input.isCurrent) {
+      const cancelOwnedSource = await input.transport.playAtContextTime(
+        plan.audioContextStartTimeSec, 0, plan.localStartMonotonicMs, input.isCurrent,
+      );
+      if (typeof cancelOwnedSource === "function") cancelScheduledSource = cancelOwnedSource;
+      assertCurrent();
+    } else {
+      await input.transport.playAtContextTime(
+        plan.audioContextStartTimeSec,
+        0,
+        plan.localStartMonotonicMs,
+      );
+    }
     // Only mark the gameplay consumer started AFTER WebAudio scheduling
     // succeeds. A stalled/resume-rejected context is never "RUNNING".
+    assertCurrent();
     runtime.start();
+    assertCurrent();
   } catch (error) {
-    input.transport.reset();
+    if (input.isCurrent) cancelScheduledSource?.();
+    else input.transport.reset();
     runtime.stop();
     throw error;
   }
 
-  return { status: "scheduled", plan, runtime };
+  return input.isCurrent
+    ? { status: "scheduled", plan, runtime, cancelScheduledSource }
+    : { status: "scheduled", plan, runtime };
 }

@@ -1,4 +1,7 @@
-import { fetchPersistentAsset } from "../lib/persistent-asset-cache";
+import { fetchPersistentAsset, fetchValidatedReviewedAsset } from "../lib/persistent-asset-cache";
+import type { ReviewedAudioIdentity } from "../multiplayer/types";
+
+type ReviewedTransportIdentity = ReviewedAudioIdentity & { audioVersion: string };
 
 type AudioSessionLike = { type: string };
 
@@ -62,13 +65,30 @@ export class WebAudioTransport {
   private musicVolume: number | null = null;
   private musicGain: GainNode | null = null;
   private reviewedByteSha256: string | null = null;
+  private readonly reviewedIdentity: ReviewedTransportIdentity | undefined;
+  private reviewedCacheBypass = false;
 
   constructor(
     private url: string,
     context?: AudioContext,
     private fetchCache: RequestCache = "no-store",
-    private captureReviewedIdentity = false,
+    reviewedIdentity?: ReviewedTransportIdentity,
   ) {
+    if (reviewedIdentity !== undefined) {
+      const source = new URL(url);
+      if (!reviewedIdentity || typeof reviewedIdentity !== "object" || Array.isArray(reviewedIdentity)
+        || typeof reviewedIdentity.sha256 !== "string"
+        || source.protocol !== "https:" || source.username || source.password || source.search || source.hash
+        || source.href !== url || typeof reviewedIdentity.audioVersion !== "string"
+        || !reviewedIdentity.audioVersion || reviewedIdentity.audioVersion.length > 512
+        || !/^[a-f0-9]{64}$/.test(reviewedIdentity.sha256)
+        || !Number.isSafeInteger(reviewedIdentity.durationMs) || reviewedIdentity.durationMs <= 0
+        || reviewedIdentity.durationMs > Number.MAX_SAFE_INTEGER - 34_000
+        || Object.keys(reviewedIdentity).sort().join("|") !== "audioVersion|durationMs|sha256") {
+        throw new Error("Reviewed audio identity is invalid.");
+      }
+      this.reviewedIdentity = { ...reviewedIdentity };
+    }
     if (context) {
       if (context.state === "closed") throw new Error("Injected AudioContext is already closed.");
       this.context = context;
@@ -88,6 +108,11 @@ export class WebAudioTransport {
       && Number.isSafeInteger(identity.durationMs) && identity.durationMs > 0
       && this.reviewedByteSha256 === identity.sha256
       && Math.round(this.durationMs) === identity.durationMs);
+  }
+
+  matchesReviewedTransportIdentity(identity: ReviewedTransportIdentity): boolean {
+    return this.reviewedIdentity?.audioVersion === identity.audioVersion
+      && this.matchesReviewedAudio(identity);
   }
 
   get ready() {
@@ -159,24 +184,43 @@ export class WebAudioTransport {
     if (this.preparing) return this.preparing;
     this.preparing = (async () => {
       const context = this.ensureContext();
-      const response = await fetchPersistentAsset(this.url, {
-        cacheKey: "audio:" + this.url,
-        forceRefresh: this.fetchCache === "reload" || this.fetchCache === "no-cache",
-        request: { cache: this.fetchCache },
-      });
-      if (!response.ok) throw new Error(`Audio HTTP ${response.status}`);
-      const bytes = await response.arrayBuffer();
-      // Only an actual reviewed match needs the digest.
-      // Read the already loaded buffer in place, before decode detaches it;
-      // no extra fetch, media copy, retained bytes or generated music.
+      const reviewed = this.reviewedIdentity;
+      let decoded: AudioBuffer;
       let sha256: string | null = null;
-      if (this.captureReviewedIdentity && globalThis.crypto?.subtle) {
-        const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes);
-        sha256 = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+      if (reviewed) {
+        const subtle = globalThis.crypto?.subtle;
+        if (!subtle) throw new Error("Reviewed audio integrity is unavailable.");
+        const identityKey = "audio:reviewed-anonymous-v2:" + JSON.stringify([
+          this.url, reviewed.audioVersion, reviewed.sha256, reviewed.durationMs,
+        ]);
+        decoded = await fetchValidatedReviewedAsset(this.url, identityKey,
+          this.reviewedCacheBypass || this.fetchCache === "reload" || this.fetchCache === "no-cache",
+          async response => {
+            const bytes = await response.arrayBuffer();
+            const digest = await subtle.digest("SHA-256", bytes);
+            const observed = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+            if (observed !== reviewed.sha256) throw new Error("Reviewed audio digest mismatch.");
+            const buffer = await context.decodeAudioData(bytes);
+            if (Math.round(buffer.duration * 1000) !== reviewed.durationMs)
+              throw new Error("Reviewed audio duration mismatch.");
+            sha256 = observed;
+            return buffer;
+          },
+          () => { this.reviewedCacheBypass = true; },
+          () => !this.destroyed,
+        );
+        this.reviewedCacheBypass = false;
+      } else {
+        // Preserve the original legacy URL key, request options and single flight.
+        const response = await fetchPersistentAsset(this.url, {
+          cacheKey: "audio:" + this.url,
+          forceRefresh: this.fetchCache === "reload" || this.fetchCache === "no-cache",
+          request: { cache: this.fetchCache },
+        });
+        if (!response.ok) throw new Error(`Audio HTTP ${response.status}`);
+        const bytes = await response.arrayBuffer();
+        decoded = await context.decodeAudioData(bytes);
       }
-      // decodeAudioData may detach the input; bytes are not reused here.
-      // Avoid allocating a second full audio ArrayBuffer on Safari.
-      const decoded = await context.decodeAudioData(bytes);
       if (this.destroyed) return;
       this.buffer = decoded;
       this.reviewedByteSha256 = sha256;
@@ -193,10 +237,13 @@ export class WebAudioTransport {
     return this.buffer;
   }
 
-  async getSchedulingContextTimeSec() {
+  async getSchedulingContextTimeSec(isCurrent?: () => boolean) {
+    if (isCurrent && !isCurrent()) throw new Error("Reviewed audio scheduling cancelled.");
     await this.prepare();
+    if (isCurrent && !isCurrent()) throw new Error("Reviewed audio scheduling cancelled.");
     const context = this.ensureContext();
     await resumeSharedAudioContext(context);
+    if (isCurrent && !isCurrent()) throw new Error("Reviewed audio scheduling cancelled.");
     return context.currentTime;
   }
 
@@ -261,13 +308,16 @@ export class WebAudioTransport {
     startContextTimeSec: number,
     offsetMs = 0,
     latestLocalMonotonicMs?: number,
+    isCurrent?: () => boolean,
   ) {
     if (!Number.isFinite(startContextTimeSec)) throw new Error("startContextTimeSec must be finite.");
     if (!Number.isFinite(offsetMs) || offsetMs < 0) throw new Error("offsetMs must be a non-negative finite value.");
     if (latestLocalMonotonicMs !== undefined && !Number.isFinite(latestLocalMonotonicMs)) {
       throw new Error("latestLocalMonotonicMs must be finite.");
     }
+    if (isCurrent && !isCurrent()) throw new Error("Reviewed audio scheduling cancelled.");
     await this.prepare();
+    if (isCurrent && !isCurrent()) throw new Error("Reviewed audio scheduling cancelled.");
     const context = this.ensureContext();
     const buffer = this.buffer;
     if (!buffer) throw new Error("Decoded AudioBuffer is unavailable.");
@@ -277,6 +327,7 @@ export class WebAudioTransport {
       try { session.type = "playback"; } catch {}
     }
     await resumeSharedAudioContext(context);
+    if (isCurrent && !isCurrent()) throw new Error("Reviewed audio scheduling cancelled.");
     // A suspended AudioContext clock may freeze while wall/monotonic time
     // advances beyond the shared server epoch. Checking currentTime ALONE
     // would schedule audio after the match had already begun.
@@ -287,11 +338,16 @@ export class WebAudioTransport {
       throw new Error("Shared AudioContext start epoch is already late.");
     }
 
+    if (isCurrent && !isCurrent()) throw new Error("Reviewed audio scheduling cancelled.");
     this.stopSource();
     const offset = Math.min(Math.max(0, offsetMs / 1000), Math.max(0, buffer.duration - 0.001));
     const source = context.createBufferSource();
     source.buffer = buffer;
     source.connect(this.musicOutput(context));
+    if (isCurrent && !isCurrent()) {
+      try { source.disconnect(); } catch {}
+      throw new Error("Reviewed audio scheduling cancelled.");
+    }
     this.run = { startContextTime: startContextTimeSec, offsetSeconds: offset };
     this.source = source;
     source.onended = () => {
@@ -301,7 +357,23 @@ export class WebAudioTransport {
       this.source = null;
       this.run = null;
     };
-    source.start(startContextTimeSec, offset);
+    if (!isCurrent) {
+      source.start(startContextTimeSec, offset);
+      return;
+    }
+    // Cancellation belongs to this exact allocated node, never a later source.
+    const cancelOwnedSource = () => {
+      if (this.source === source) this.stopSource();
+    };
+    try {
+      if (!isCurrent()) throw new Error("Reviewed audio scheduling cancelled.");
+      source.start(startContextTimeSec, offset);
+      if (!isCurrent()) throw new Error("Reviewed audio scheduling cancelled.");
+      return cancelOwnedSource;
+    } catch (error) {
+      cancelOwnedSource();
+      throw error;
+    }
   }
 
   pause() {

@@ -58,7 +58,7 @@ import {
   createP53QaGuestParticipant,
   createP53SyncedWaitingRoomBase,
 } from "../../multiplayer/waiting-room-qa";
-import { WAITING_ROOM_MAX_PLAYERS, type RoomParticipant, type RoomSlotIndex, type RoomState } from "../../multiplayer/types";
+import { isReviewedAudioIdentity, WAITING_ROOM_MAX_PLAYERS, type RoomParticipant, type RoomSlotIndex, type RoomState } from "../../multiplayer/types";
 import { avatarCharacterAssetId } from "../../multiplayer/avatar-character";
 import { getCharacterCatalogEntry } from "../character/character-catalog";
 import { roomContainsNonPlayableCharacter } from "../character/m3-lobby-appearance";
@@ -87,6 +87,34 @@ import { WAITING_ROOM_PORTRAIT_LIMIT, waitingRoomPortraitKey } from "./waiting-r
 const QA_PINNED_RELEASE_WARMUP = process.env.NEXT_PUBLIC_VERCEL_ENV === "preview"
   && process.env.NEXT_PUBLIC_VERCEL_GIT_COMMIT_REF === "pc1-preview/dm37-qa-b920bc8"
   && process.env.NEXT_PUBLIC_VERCEL_GIT_REPO_ID === "1346275720";
+
+// Gate-ON may only prepare the exact current reviewed frozen binding.
+function currentReviewedTransportIdentity(
+  room: RoomState,
+  session: ReturnType<typeof restoreRoomMatchStartSession>,
+) {
+  const binding = room.matchStart;
+  if (!binding || typeof binding !== "object" || Array.isArray(binding)
+    || !isReviewedAudioIdentity(binding.reviewedAudio)
+    || typeof binding.matchId !== "string" || !binding.matchId
+    || !Number.isSafeInteger(binding.roomRevision) || binding.roomRevision < 1
+    || !Number.isSafeInteger(binding.startRevision) || binding.startRevision < 1
+    || binding.matchId !== session.matchId || binding.roomRevision !== session.roomRevision
+    || binding.startRevision !== session.startRevision
+    || binding.manifest?.roomId !== session.manifest.roomId
+    || binding.manifest?.matchId !== session.manifest.matchId
+    || binding.manifest?.roomRevision !== session.manifest.roomRevision
+    || room.roomId !== session.manifest.roomId) return null;
+  try {
+    if (!isCanonicalRoomSnapshot(room)) return null;
+  } catch {
+    return null;
+  }
+  const audioVersion = binding.manifest?.content?.audioVersion;
+  if (typeof audioVersion !== "string" || !audioVersion || audioVersion.length > 512
+    || audioVersion !== session.manifest.content.audioVersion) return null;
+  return { ...binding.reviewedAudio, audioVersion };
+}
 
 type PanelKind = "song" | "stage" | "player" | null;
 type SyncClientRole = "host" | "guest";
@@ -397,6 +425,7 @@ type WaitingRoomPanelProps = {
     mode: WaitingRoomGoldenTraceMode;
   } | null;
   visualPreset?: WaitingRoomVisualPreset;
+  suppressLegacyAudioWarmup?: boolean;
 };
 
 
@@ -408,6 +437,7 @@ export default function WaitingRoomPanel({
   fixMapMode = false,
   goldenTrace = null,
   visualPreset = "default",
+  suppressLegacyAudioWarmup = false,
 }: WaitingRoomPanelProps) {
   const goldenEntry = Boolean(initialSync?.entryFlow);
   const [roomArtworkReady, setRoomArtworkReady] = useState(false);
@@ -601,7 +631,7 @@ export default function WaitingRoomPanel({
       || qaWarmupRosterKey === currentQaRosterKey));
   const warmClock = useLobbyClockWarmup(syncKey, waitingWarmupEnabled, sampleLobbyServerClock);
   const audioWarmup = useLobbyAudioWarmup(leftRoom ? null : syncKey, room.selectedSongId,
-    gameplayAudioContextRef.current, waitingWarmupEnabled, audioActivationNonce);
+    gameplayAudioContextRef.current, waitingWarmupEnabled && !suppressLegacyAudioWarmup, audioActivationNonce);
   const roomSyncVisual = waitingRoomSyncIndicatorState(
     canonicalSync?.key === syncKey ? canonicalSync.state : null,
     syncStatus === "connected", browserOnline,
@@ -1114,8 +1144,15 @@ export default function WaitingRoomPanel({
     && room.participants.some(item => item.participantId === syncOptions?.participantId && item.loadState !== "loaded")
     ? preloadContentFailure
     : null;
-  const reviewedAudioReady = !room.matchStart?.reviewedAudio || gameplayAudioReadyKey === matchStartSessionKey;
+  const currentReviewedIdentity = suppressLegacyAudioWarmup && matchStartSession
+    ? currentReviewedTransportIdentity(room, matchStartSession) : null;
+  const reviewedAudioReady = suppressLegacyAudioWarmup
+    ? Boolean(currentReviewedIdentity && gameplayAudioReadyKey === matchStartSessionKey
+      && gameplayAudioRef.current && gameplayAudioRef.current.sessionKey === matchStartSessionKey
+      && gameplayAudioRef.current.transport.matchesReviewedTransportIdentity(currentReviewedIdentity))
+    : !room.matchStart?.reviewedAudio || gameplayAudioReadyKey === matchStartSessionKey;
   audioScheduleIdentityRef.current = !returnedWhilePeersResolve && matchStartSessionKey
+    && (!suppressLegacyAudioWarmup || reviewedAudioReady)
     && matchStartSession?.startAtServerMs != null
     ? `${matchStartSessionKey}:${matchStartSession.startAtServerMs}`
     : null;
@@ -1516,6 +1553,22 @@ export default function WaitingRoomPanel({
     // the frozen match identity, never by an unrelated Realtime notice.
     setPreloadContentFailure(previous => previous?.sessionKey === identityKey ? null : previous);
 
+    // Bind every ON LOADED retry to the actual decoded transport and both
+    // latest and supplied canonical snapshots, not just the frozen tuple.
+    const reviewedPreloadTransport = suppressLegacyAudioWarmup ? gameplayAudioRef.current : null;
+    const reviewedPreloadIdentity = suppressLegacyAudioWarmup
+      ? currentReviewedTransportIdentity(roomRef.current, matchStartSession) : null;
+    const reviewedPreloadMatches = (snapshot: RoomState) => {
+      const approved = currentReviewedTransportIdentity(snapshot, matchStartSession);
+      return Boolean(approved && reviewedPreloadIdentity && reviewedPreloadTransport
+        && gameplayAudioRef.current === reviewedPreloadTransport
+        && reviewedPreloadTransport.sessionKey === identityKey
+        && approved.sha256 === reviewedPreloadIdentity.sha256
+        && approved.audioVersion === reviewedPreloadIdentity.audioVersion
+        && approved.durationMs === reviewedPreloadIdentity.durationMs
+        && reviewedPreloadTransport.transport.matchesReviewedTransportIdentity(approved));
+    };
+
     let cancelled = false;
     const submitPreloadMutation = (
       action: PreloadCasAction,
@@ -1531,15 +1584,24 @@ export default function WaitingRoomPanel({
         if (!cancelled) adoptServerSnapshot(latest);
         return latest;
       },
-      mutate: (current, timeoutMs) => runServerMutation({
-        action,
-        expectedRevision: current.revision,
-        actorParticipantId: localParticipant.participantId,
-        matchId: identity.matchId,
-        roomRevision: identity.roomRevision,
-        startRevision: identity.startRevision,
-        ...(ack ? { ack } : {}),
-      }, undefined, timeoutMs),
+      mutate: (current, timeoutMs) => {
+        if (suppressLegacyAudioWarmup && action === "loaded"
+          && (cancelled || !reviewedPreloadMatches(roomRef.current)
+            || !reviewedPreloadMatches(current)
+            || current.revision !== roomRef.current.revision
+            || current.status !== "preloading" || roomRef.current.status !== "preloading")) {
+          throw new Error("Reviewed audio binding changed before LOADED retry.");
+        }
+        return runServerMutation({
+          action,
+          expectedRevision: current.revision,
+          actorParticipantId: localParticipant.participantId,
+          matchId: identity.matchId,
+          roomRevision: identity.roomRevision,
+          startRevision: identity.startRevision,
+          ...(ack ? { ack } : {}),
+        }, undefined, timeoutMs);
+      },
       // LOADING is an advisory metadata update. Do not spend the entire ACK
       // recovery budget fighting over a state that LOADED can supersede.
       ...(action === "preload-loading" ? { maxAttempts: 2, maxDurationMs: 9_000 } : {}),
@@ -1592,6 +1654,9 @@ export default function WaitingRoomPanel({
       if (cancelled) return;
       const current = roomRef.current;
       if (!current.matchStart || current.status !== "preloading") return;
+      if (suppressLegacyAudioWarmup && !reviewedPreloadMatches(current)) {
+        throw new Error("Reviewed audio binding changed.");
+      }
       const approvedAudio = current.matchStart.reviewedAudio;
       if (approvedAudio && (gameplayAudioRef.current?.sessionKey !== identityKey
         || !gameplayAudioRef.current.transport.matchesReviewedAudio(approvedAudio))) {
@@ -1602,6 +1667,8 @@ export default function WaitingRoomPanel({
       recordC3StartCheckpoint("preloading-loaded-ack-request");
       const loadedSnapshot = await submitPreloadMutation("loaded", ack);
       if (cancelled || !loadedSnapshot?.matchStart) return;
+      if (suppressLegacyAudioWarmup && (!reviewedPreloadMatches(loadedSnapshot)
+        || !reviewedPreloadMatches(roomRef.current))) throw new Error("Reviewed audio binding changed.");
 
       recordC3StartCheckpoint("preloading-loaded-ack-confirmed");
       const loadedSession = restoreRoomMatchStartSession(
@@ -1639,6 +1706,9 @@ export default function WaitingRoomPanel({
     syncOptions?.participantId,
     preloadRetryNonce,
     reviewedAudioReady,
+    currentReviewedIdentity?.sha256,
+    currentReviewedIdentity?.durationMs,
+    currentReviewedIdentity?.audioVersion,
   ]);
 
   // D01: an NTP sample belongs to the frozen match + participant,
@@ -1858,7 +1928,18 @@ export default function WaitingRoomPanel({
 
     const context = gameplayAudioContextRef.current;
     if (!context || context.state === "closed") return;
-    if (gameplayAudioRef.current?.sessionKey === matchStartSessionKey) {
+    const requireReviewedIdentity = () => {
+      const identity = currentReviewedTransportIdentity(roomRef.current, matchStartSession);
+      if (!identity) throw new Error("Reviewed audio binding is missing or changed.");
+      return identity;
+    };
+    if (suppressLegacyAudioWarmup && !currentReviewedTransportIdentity(roomRef.current, matchStartSession)) {
+      setGameplayAudioReadyKey(null);
+      setGameplayHandoffError("Reviewed audio binding is missing or changed.");
+      return;
+    }
+    if (gameplayAudioRef.current?.sessionKey === matchStartSessionKey
+      && (!suppressLegacyAudioWarmup || gameplayAudioRef.current.transport.matchesReviewedTransportIdentity(requireReviewedIdentity()))) {
       setGameplayAudioReadyKey(matchStartSessionKey);
       return;
     }
@@ -1869,6 +1950,7 @@ export default function WaitingRoomPanel({
 
     let cancelled = false;
     void (async () => {
+      const initialReviewed = suppressLegacyAudioWarmup ? requireReviewedIdentity() : null;
       const music = await resolveFrozenLobbyMusic(matchStartSession.manifest);
       if (cancelled) return;
 
@@ -1878,7 +1960,8 @@ export default function WaitingRoomPanel({
       }
 
       const previous = gameplayAudioRef.current;
-      if (previous && previous.sessionKey !== matchStartSessionKey) {
+      if (previous && (previous.sessionKey !== matchStartSessionKey
+        || (initialReviewed && !previous.transport.matchesReviewedTransportIdentity(initialReviewed)))) {
         gameplayRuntimeRef.current?.stop();
         gameplayRuntimeRef.current = null;
         gameplayAudioRef.current = null;
@@ -1887,25 +1970,37 @@ export default function WaitingRoomPanel({
 
       // resolveFrozenLobbyMusic above verifies the canonical audio AND chart
       // fingerprint first. Adopt only the same metadata and same context.
-      let warmed = await audioWarmup.cache.current.take(lobbyAudioWarmupIdentity(music), activeContext);
+      const binding = roomRef.current.matchStart;
+      const reviewed = binding?.matchId === matchStartSession.matchId ? binding.reviewedAudio : undefined;
+      if (reviewed && (!binding || binding.startRevision !== matchStartSession.startRevision
+        || binding.manifest.content.audioVersion !== matchStartSession.manifest.content.audioVersion)) {
+        throw new Error("Reviewed audio binding changed.");
+      }
+      const reviewedIdentity = suppressLegacyAudioWarmup ? requireReviewedIdentity() : reviewed ? {
+        sha256: reviewed.sha256, durationMs: reviewed.durationMs,
+        audioVersion: matchStartSession.manifest.content.audioVersion,
+      } : undefined;
+      if (initialReviewed && (!reviewedIdentity
+        || initialReviewed.sha256 !== reviewedIdentity.sha256
+        || initialReviewed.durationMs !== reviewedIdentity.durationMs
+        || initialReviewed.audioVersion !== reviewedIdentity.audioVersion)) {
+        throw new Error("Reviewed audio binding changed during preparation.");
+      }
+      // Flag-ON C never starts or adopts speculative legacy warmup, including
+      // a late legacy result. Reviewed transport has its own validated cache.
+      const warmed = reviewedIdentity || suppressLegacyAudioWarmup ? null
+        : await audioWarmup.cache.current.take(lobbyAudioWarmupIdentity(music), activeContext);
       if (cancelled || gameplayAudioContextRef.current !== activeContext || isLobbyAudioClosed(activeContext)) {
         if (warmed) await warmed.destroy();
         return;
       }
-      const reviewed = roomRef.current.matchStart?.matchId === matchStartSession.matchId
-        ? roomRef.current.matchStart.reviewedAudio : undefined;
-      // Waiting warmup deliberately remains the legacy nondigest path.
-      // A reviewed match cannot adopt that decoded buffer without verified
-      // encoded-byte identity. Release it and use the same cached asset path.
-      if (reviewed && warmed && !warmed.matchesReviewedAudio(reviewed)) {
-        await warmed.destroy();
-        warmed = null;
-        if (cancelled || gameplayAudioContextRef.current !== activeContext || isLobbyAudioClosed(activeContext)) return;
-      }
-      const transport = warmed ?? new WebAudioTransport(music.audioUrl, activeContext, "force-cache", Boolean(reviewed));
+      const transport = warmed ?? new WebAudioTransport(music.audioUrl, activeContext, "force-cache", reviewedIdentity);
       if (warmed) recordC3StartCheckpoint("gameplay-audio-warmup-reused");
       try {
         await transport.prepare();
+        if (suppressLegacyAudioWarmup && !transport.matchesReviewedTransportIdentity(requireReviewedIdentity())) {
+          throw new Error("Reviewed audio binding changed during preparation.");
+        }
         if (reviewed && !transport.matchesReviewedAudio(reviewed)) {
           throw new Error("Âm thanh đã tải không khớp tài nguyên được duyệt. Không thể gửi LOADED.");
         }
@@ -1941,6 +2036,10 @@ export default function WaitingRoomPanel({
     audioActivationNonce,
     matchStartSessionKey,
     returnedWhilePeersResolve,
+    suppressLegacyAudioWarmup,
+    currentReviewedIdentity?.sha256,
+    currentReviewedIdentity?.durationMs,
+    currentReviewedIdentity?.audioVersion,
   ]);
 
   useEffect(() => {
@@ -1954,6 +2053,21 @@ export default function WaitingRoomPanel({
 
     const prepared = gameplayAudioRef.current;
     if (!prepared || prepared.sessionKey !== matchStartSessionKey) return;
+    const reviewedScheduleIdentity = suppressLegacyAudioWarmup && reviewedAudioReady
+      ? currentReviewedTransportIdentity(roomRef.current, matchStartSession) : null;
+    const reviewedScheduleCurrent = () => {
+      const actual = roomRef.current;
+      const approved = currentReviewedTransportIdentity(actual, matchStartSession);
+      return Boolean(approved && reviewedScheduleIdentity
+        && gameplayAudioRef.current === prepared
+        && approved.sha256 === reviewedScheduleIdentity.sha256
+        && approved.durationMs === reviewedScheduleIdentity.durationMs
+        && approved.audioVersion === reviewedScheduleIdentity.audioVersion
+        && actual.matchStart?.startAtServerMs === matchStartSession.startAtServerMs
+        && (actual.status === "countdown" || actual.status === "playing")
+        && prepared.transport.matchesReviewedTransportIdentity(approved));
+    };
+    if (suppressLegacyAudioWarmup && (!reviewedAudioReady || !reviewedScheduleCurrent())) return;
     // Depend on the immutable match/epoch, not the reconstructed
     // matchStartSession object. RoomState revision / presence changes must
     // never cancel scheduling mid-flight while keeping the attempt latch.
@@ -1965,12 +2079,15 @@ export default function WaitingRoomPanel({
     activeAudioScheduleAttemptRef.current = attempt;
     const abandoned = () => attempt.cancelled
       || !audioScheduleMountedRef.current
-      || audioScheduleIdentityRef.current !== attemptKey;
+      || audioScheduleIdentityRef.current !== attemptKey
+      || (suppressLegacyAudioWarmup && (activeAudioScheduleAttemptRef.current !== attempt
+        || !reviewedScheduleCurrent()));
     void scheduleMultiplayerAudioGameplay({
       session: matchStartSession,
       participantId: syncOptions.participantId,
       transport: prepared.transport,
       estimatedServerOffsetMs: clockSyncEstimate.offsetMs,
+      ...(suppressLegacyAudioWarmup ? { isCurrent: () => !abandoned() } : {}),
       // Presentation-only callback. Never mutates WebAudio/shared timing.
       callbacks: { onJudgement: diagnosticsRef.current
         ? event => { diagnosticsRef.current?.recordJudgement(event); setGameplayPresentationJudgement(event); }
@@ -1980,7 +2097,9 @@ export default function WaitingRoomPanel({
         result.runtime?.stop();
         // If this attempt scheduled a source after a true match change or
         // unmount, stop it; never allow a stale audio owner to linger.
-        prepared.transport.reset();
+        if (suppressLegacyAudioWarmup) {
+          if (result.status === "scheduled") result.cancelScheduledSource?.();
+        } else prepared.transport.reset();
         return;
       }
       if (result.status === "late") {
@@ -2022,7 +2141,8 @@ export default function WaitingRoomPanel({
       // change while source.start() is pending. Retain the same in-flight
       // attempt in that case. Cancel ONLY after true epoch/session change;
       // the mount cleanup independently handles true unmount.
-      if (audioScheduleIdentityRef.current !== attemptKey) {
+      if (audioScheduleIdentityRef.current !== attemptKey
+        || (suppressLegacyAudioWarmup && !reviewedScheduleCurrent())) {
         attempt.cancelled = true;
         if (gameplayScheduleAttemptRef.current === attemptKey) {
           gameplayScheduleAttemptRef.current = null;
@@ -2045,6 +2165,10 @@ export default function WaitingRoomPanel({
     matchStartSession?.startAtServerMs,
     syncOptions?.participantId,
     returnedWhilePeersResolve,
+    suppressLegacyAudioWarmup ? reviewedAudioReady : undefined,
+    currentReviewedIdentity?.sha256,
+    currentReviewedIdentity?.durationMs,
+    currentReviewedIdentity?.audioVersion,
   ]);
 
   useEffect(() => {
