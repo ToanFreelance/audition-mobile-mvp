@@ -148,6 +148,10 @@ type LegacyRoomMutationBody =
 
 type RoomMutationBody = LegacyRoomMutationBody | ResultsReturnRequest;
 
+function isResultsReturnRequest(body: RoomMutationBody): body is ResultsReturnRequest {
+  return isResultsReturnAction(body.action);
+}
+
 function jsonError(message: string, status: number, extra?: Record<string, unknown>) {
   return NextResponse.json({ ok: false, error: message, ...extra }, {
     status,
@@ -799,8 +803,7 @@ export async function POST(request: NextRequest) {
 
 async function performAuthorizedMutation(request: NextRequest, body: RoomMutationBody, actor: RoomActor) {
   try {
-    if (body.action === "results-state" || body.action === "results-report"
-      || body.action === "results-return" || body.action === "results-reconcile") {
+    if (isResultsReturnRequest(body)) {
       return await performResultsReturn(body, actor);
     }
     if (body.action === "create") {
