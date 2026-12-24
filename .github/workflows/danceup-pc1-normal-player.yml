@@ -1,0 +1,76 @@
+name: DanceUp actual normal player UI
+"on":
+  push:
+    branches: [pc1-preview/dm37-qa-b920bc8]
+    paths: ['.github/workflows/danceup-pc1-normal-player.yml']
+permissions: {}
+concurrency:
+  group: danceup-pc1-fullqa-20261223
+  cancel-in-progress: false
+jobs:
+  player:
+    if: github.repository_id == '1346275720' && github.ref == 'refs/heads/pc1-preview/dm37-qa-b920bc8' && github.event_name == 'push' && github.event.deleted == false && github.event.head_commit.message == 'qa: bounded dm16 dm17 normal ui' && github.run_attempt == 1
+    strategy:
+      fail-fast: false
+      matrix:
+        role: [host, guest]
+    runs-on: windows-2025
+    environment:
+      name: pc1-qa-20261224
+      deployment: false
+    timeout-minutes: 10
+    steps:
+      - shell: pwsh
+        env:
+          DU_QA_ROLE: ${{ matrix.role }}
+          DU_QA_CONTEXT: ${{ secrets.DU_QA_CONTEXT }}
+          DU_QA_SHARE_LINK: ${{ secrets.DU_QA_SHARE_LINK_IMMUTABLE }}
+          DU_QA_PASSWORD: ${{ matrix.role == 'host' && secrets.DU_QA_HOST_PASSWORD || secrets.DU_QA_GUEST_PASSWORD }}
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'du-normal-player'
+          New-Item -ItemType Directory -Path $root -Force | Out-Null
+          Set-Location $root
+          Remove-Item Env:DEBUG,Env:PWDEBUG,Env:NODE_DEBUG -ErrorAction SilentlyContinue
+          npm install --ignore-scripts --no-audit --no-fund playwright-core@1.62.1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          @'
+          const path=require('node:path');const {chromium}=require('playwright-core');
+          const origin='https://audition-mobile-nhj9mnksc-toan-freelances-projects.vercel.app';
+          const backend='https://uaosdkrfxidiwqljmelg.supabase.co';
+          const role=process.env.DU_QA_ROLE,id=process.env.GITHUB_RUN_ID;
+          let ctxRaw=process.env.DU_QA_CONTEXT,pw=process.env.DU_QA_PASSWORD,share=process.env.DU_QA_SHARE_LINK;
+          for(const k of ['DU_QA_CONTEXT','DU_QA_PASSWORD','DU_QA_SHARE_LINK'])delete process.env[k];
+          const check=x=>{if(!x)throw Error('unexpected')},say=step=>console.log(JSON.stringify({role,step}));
+          const names={host:'DUH'+String(id).slice(-8),guest:'DUG'+String(id).slice(-8)},room='DU-QA-'+id;
+          let browser,context,page,stage='input',ok=false,logout=false,closed=false;
+          async function main(){try{
+           const c=JSON.parse(ctxRaw);ctxRaw='';const a=c[role],u=new URL(share);
+           check(['host','guest'].includes(role)&&/^\d{1,18}$/.test(id)&&process.env.GITHUB_RUN_ATTEMPT==='1'&&c.origin===origin&&c.backend===backend&&c.host.id!==c.guest.id&&c.host.email!==c.guest.email&&/^[a-z0-9._+-]{8,100}@example\.com$/.test(a.email)&&/^[\x21-\x7e]{28}$/.test(pw)&&u.origin===origin&&['/','/auth'].includes(u.pathname)&&!u.username&&!u.password&&!u.hash&&u.searchParams.size===1&&!!u.searchParams.get('_vercel_share'));
+           stage='browser';browser=await chromium.launch({env:Object.fromEntries(Object.entries(process.env).filter(([k,v])=>typeof v==='string'&&!/^(DU_QA_|ACTIONS_ID_TOKEN_REQUEST_|ACTIONS_RUNTIME_TOKEN$|GITHUB_TOKEN$)/i.test(k))),executablePath:path.join(process.env.ProgramFiles,'Google','Chrome','Application','chrome.exe'),headless:true,chromiumSandbox:true,ignoreDefaultArgs:['--enable-unsafe-swiftshader'],args:['--enable-automation','--use-gl=angle','--use-angle=d3d11-warp','--mute-audio'],timeout:12000});
+           context=await browser.newContext({viewport:{width:430,height:932},deviceScaleFactor:1,serviceWorkers:'block',acceptDownloads:false,ignoreHTTPSErrors:false});page=await context.newPage();page.setDefaultTimeout(30000);const t=x=>page.getByTestId(x);
+           const login=async()=>{await t('auth-email').fill(a.email);await t('auth-password').fill(pw);await t('auth-submit').click()};
+           const ordinaryLogout=async()=>{await page.goto(origin+'/auth?account=1',{waitUntil:'domcontentloaded',timeout:20000});await t('auth-logout').click({timeout:15000});await t('auth-email').waitFor({timeout:15000});};
+           stage='auth';await page.goto(share,{waitUntil:'domcontentloaded'});share='';await page.goto(origin+'/auth',{waitUntil:'domcontentloaded'});await login();await page.waitForURL(origin+'/character/create',{timeout:60000});say('creator_open');
+           stage='creator';await t('creator-gender-female').click();await page.getByLabel('Tên nhân vật',{exact:true}).fill(names[role]);await t('c2-confirm-character').click({timeout:120000});await page.waitForURL(origin+'/rooms',{timeout:60000});await t('entry-room-browser').waitFor();say('creator_saved_rooms_visible');
+           if(role==='host'){stage='saved_profile_relogin';await ordinaryLogout();await page.goto(origin+'/auth',{waitUntil:'domcontentloaded'});await login();await page.waitForURL(origin+'/rooms',{timeout:60000});await t('entry-room-browser').waitFor();say('saved_account_relogin_rooms_visible');}pw='';
+           const lobby=async()=>{await page.waitForURL(url=>url.origin===origin&&/^\/rooms\/[^/]+$/.test(url.pathname),{timeout:60000});await t('lobby-root').waitFor();await t('song-title').filter({hasText:/^Aloha$/i}).waitFor({timeout:30000})};
+           if(role==='host'){
+            stage='create';await t('entry-open-create-room').click();await t('entry-room-name').fill(room);await t('entry-create-room').click();await lobby();say('host_room_open');
+            stage='guest_ready';const label=t('p56-participant-deck').locator('button[data-focus-role="guest"]').filter({has:page.getByText(names.guest,{exact:true})});const ready=label.filter({has:page.getByText('READY',{exact:true})});await ready.waitFor({state:'visible',timeout:240000});say('host_saw_guest_ready');
+            stage='cancel';await ready.click();const sheet=t('player-sheet');await sheet.waitFor();await sheet.getByText(names.guest,{exact:true}).first().waitFor();const kick=sheet.getByTestId('kick-button');
+            const respond=async accept=>{const d=page.waitForEvent('dialog',{timeout:15000});const click=kick.click();const dialog=await d;const exact=dialog.type()==='confirm'&&dialog.message()==='Kick khỏi phòng: '+names.guest+'?';if(accept&&exact)await dialog.accept();else await dialog.dismiss();await click;check(exact)};
+            await respond(false);await ready.waitFor();say('named_cancel_guest_still_visible');
+            stage='kick';if(!await sheet.isVisible()){await ready.click();await sheet.waitFor()}await respond(true);await label.waitFor({state:'detached',timeout:60000});say('named_kick_guest_removed');
+           }else{
+            stage='join';const card=t('entry-join-room').filter({has:page.getByText(room,{exact:true})});const end=Date.now()+240000;while(!(await card.count())){check(Date.now()<end);await page.getByRole('button',{name:'Làm mới danh sách phòng',exact:true}).click();await new Promise(r=>setTimeout(r,4000))}check(await card.count()===1);await card.click();await lobby();say('guest_joined');
+            stage='ready';await t('ready-button').click();await t('ready-button').filter({hasText:'ĐÃ SẴN SÀNG'}).waitFor();say('guest_ready_visible');
+            stage='redirect';await page.waitForURL(origin+'/rooms',{timeout:180000});await t('entry-room-browser').waitFor();say('guest_returned_rooms');
+           }ok=true;
+           }catch{console.log(JSON.stringify({role,stage,ok:false}));}finally{
+            ctxRaw=pw=share='';if(page&&!page.isClosed())try{await page.goto(origin+'/auth?account=1',{waitUntil:'domcontentloaded',timeout:20000});await page.getByTestId('auth-logout').click({timeout:15000});await page.getByTestId('auth-email').waitFor({timeout:15000});logout=true}catch{}
+            try{if(context)await context.close();if(browser){await browser.close();closed=true}}catch{}
+            console.log(JSON.stringify({role,terminal:true,ok,logout,closed}));if(!ok||!logout||!closed)process.exitCode=1
+           }}main();
+          '@ | Set-Content -Encoding utf8 'player.cjs'
+          node player.cjs
+          exit $LASTEXITCODE
