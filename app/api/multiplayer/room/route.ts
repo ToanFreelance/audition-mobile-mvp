@@ -19,6 +19,7 @@ import {
   beginLobbyCountdown,
   beginLobbyPlaying,
   beginCanonicalLobbyPreload,
+  beginReviewedLobbyPreload,
   cancelLobbyPreloadBeforeEpoch,
   markLobbyParticipantLoadFailed,
   markLobbyParticipantLoading,
@@ -31,7 +32,11 @@ import { DEFAULT_STAGE_ID } from "../../../../components/stage/stage-catalog";
 import { getRoomStagePresentation } from "../../../../components/multiplayer/stage-picker-thumbnails";
 import { parseM3LobbyAppearance } from "../../../../components/character/m3-lobby-appearance";
 import { assertM3Stage3dServerStartGate } from "../../../../components/character/m3-stage3d-qa-gate";
-import { WAITING_ROOM_MAX_PLAYERS, type HumanHostParticipant } from "../../../../multiplayer/types";
+import { WAITING_ROOM_MAX_PLAYERS, isReviewedAudioIdentity, type HumanHostParticipant, type ReviewedAudioIdentity } from "../../../../multiplayer/types";
+import {
+  isResultsReturnAction, parsePublicRoomSnapshot, parseResultsReturnRequest, parseResultsReturnResponse,
+  type ResultsReturnRequest,
+} from "../../../../multiplayer/results-return-contract";
 
 export const dynamic = "force-dynamic";
 
@@ -45,7 +50,7 @@ type CompareAndSwapRow = StoredRoomRow & {
   applied: boolean;
 };
 
-type RoomMutationBody =
+type LegacyRoomMutationBody =
   | { action: "close"; roomId: string; expectedRevision: number; actorParticipantId: string }
   | { action: "host-leave"; roomId: string; expectedRevision: number; actorParticipantId: string }
   | { action: "recover-host"; roomId: string; expectedRevision: number; actorParticipantId: string }
@@ -141,6 +146,8 @@ type RoomMutationBody =
       startRevision: number;
     };
 
+type RoomMutationBody = LegacyRoomMutationBody | ResultsReturnRequest;
+
 function jsonError(message: string, status: number, extra?: Record<string, unknown>) {
   return NextResponse.json({ ok: false, error: message, ...extra }, {
     status,
@@ -176,6 +183,131 @@ const WRITE_RPC = new Set(["bootstrap_lobby_room", "compare_and_swap_lobby_room"
   "handoff_mvp_room_host", "transfer_mvp_room_host"]);
 
 class RoomStorageUnavailable extends Error {}
+
+// Q-G36 is dormant unless an explicitly authorized exact protected QA
+// deployment enables this server-only gate after the independent TEST migration.
+// No request hostname/URL/body flag enables enrollment. Legacy SQL write
+// boundaries must also refuse enrolled rows even if an older deployment is used.
+function qg36Enabled(): boolean {
+  return process.env.DANCEUP_QG36_RETURN_V1 === "1"
+    && process.env.VERCEL_ENV === "preview"
+    && process.env.VERCEL_GIT_REPO_OWNER === "ToanFreelance"
+    && process.env.VERCEL_GIT_REPO_SLUG === "audition-mobile-mvp"
+    && process.env.VERCEL_GIT_COMMIT_REF === "pc1-preview/dm37-qa-b920bc8";
+}
+
+const QG36_ERROR_CODES = [
+  "invalid-request", "not-found", "not-enrolled", "stale-match", "membership-required",
+  "match-locked", "request-conflict", "revision-conflict", "too-early", "report-required",
+  "missing-reviewed-media", "invalid-transition", "forbidden", "already-exists", "storage-unavailable",
+] as const;
+type Qg36ErrorCode = typeof QG36_ERROR_CODES[number];
+class Qg36DomainError extends Error {
+  readonly code: Qg36ErrorCode;
+  constructor(code: Qg36ErrorCode) { super("Room return unavailable."); this.code = code; }
+}
+function safeQg36Code(value: unknown): Qg36ErrorCode {
+  return typeof value === "string" && QG36_ERROR_CODES.includes(value as Qg36ErrorCode)
+    ? value as Qg36ErrorCode : "storage-unavailable";
+}
+function qg36Failure(code: Qg36ErrorCode, extra?: Record<string, unknown>) {
+  const status = code === "storage-unavailable" ? 503
+    : code === "not-found" ? 404
+    : ["membership-required", "forbidden"].includes(code) ? 403
+    : code === "invalid-request" ? 400 : 409;
+  return jsonError("Room return unavailable.", status, { code, ...extra });
+}
+type Qg36Rpc = "qg36_room_state_v1" | "qg36_room_apply_v1" | "qg36_results_state_v1";
+const QG36_RPC = new Set<Qg36Rpc>(["qg36_room_state_v1", "qg36_room_apply_v1", "qg36_results_state_v1"]);
+type Qg36Envelope = Record<string, unknown> & { ok: boolean };
+
+async function callQg36Rpc(functionName: Qg36Rpc, body: Record<string, unknown>): Promise<Qg36Envelope> {
+  // Even the private reads require server storage credentials. No fallback
+  // to the public key and no raw provider error returned or logged.
+  if (!QG36_RPC.has(functionName) || !qg36Enabled()) throw new Qg36DomainError("storage-unavailable");
+  const config = getSupabaseServerConfig();
+  if (!config) throw new Qg36DomainError("storage-unavailable");
+  try {
+    const response = await fetch(`${config.url}/rest/v1/rpc/${functionName}`, {
+      method: "POST", cache: "no-store", headers: storageHeaders(config.key), body: JSON.stringify(body),
+    });
+    if (!response.ok) throw new Qg36DomainError("storage-unavailable");
+    const value: unknown = await response.json();
+    // These routines return scalar JSONB envelopes, not arbitrary row arrays.
+    if (!value || typeof value !== "object" || Array.isArray(value)
+      || typeof (value as Qg36Envelope).ok !== "boolean") throw new Qg36DomainError("storage-unavailable");
+    return value as Qg36Envelope;
+  } catch {
+    // A write may already have committed; caller must read canonical scope,
+    // never blindly repeat or silently fall back to the legacy writer.
+    throw new Qg36DomainError("storage-unavailable");
+  }
+}
+
+type Qg36RoomGate = { enrolled: boolean; nextStartRevision?: number; reviewedAudio?: ReviewedAudioIdentity };
+async function readQg36Gate(roomId: string, actorParticipantId: string): Promise<Qg36RoomGate> {
+  const result = await callQg36Rpc("qg36_room_state_v1", { p_room_id: roomId, p_actor_id: actorParticipantId });
+  if (!result.ok) throw new Qg36DomainError(safeQg36Code(result.code));
+  if (typeof result.enrolled !== "boolean" || !Object.keys(result).every(k =>
+    ["ok", "enrolled", "nextStartRevision", "reviewedAudio"].includes(k))
+    || (result.nextStartRevision != null && (!Number.isSafeInteger(result.nextStartRevision)
+      || (result.nextStartRevision as number) < 1))
+    || (result.reviewedAudio != null && !isReviewedAudioIdentity(result.reviewedAudio))) {
+    throw new Qg36DomainError("storage-unavailable");
+  }
+  return {
+    enrolled: result.enrolled,
+    ...(typeof result.nextStartRevision === "number" ? { nextStartRevision: result.nextStartRevision } : {}),
+    ...(isReviewedAudioIdentity(result.reviewedAudio) ? { reviewedAudio: result.reviewedAudio } : {}),
+  };
+}
+
+// PostgREST JSONB may reorder object keys. Canonical equality checks all
+// public fields without relying on property-order or undefined optional keys.
+function exactPublicSnapshot(expected: RoomState, actual: RoomState): boolean {
+  const stable = (value: RoomState) => JSON.stringify(value, (_key, nested: unknown) =>
+    nested && typeof nested === "object" && !Array.isArray(nested)
+      ? Object.fromEntries(Object.entries(nested).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0))
+      : nested);
+  return stable(expected) === stable(actual);
+}
+
+async function applyQg36Room(roomId: string, actorParticipantId: string, action: string, expectedRevision: number, snapshot: RoomState) {
+  return callQg36Rpc("qg36_room_apply_v1", {
+    p_room_id: roomId, p_actor_id: actorParticipantId, p_action: action,
+    p_expected_revision: expectedRevision, p_payload: { snapshot },
+  });
+}
+
+async function performResultsReturn(body: ResultsReturnRequest, actor: RoomActor) {
+  if (!qg36Enabled()) return qg36Failure("storage-unavailable");
+  // Outer POST has already verified same origin, signed actor and claimed
+  // identity. This check also confines the private helper itself.
+  if (actor.participantId !== body.actorParticipantId) return qg36Failure("forbidden");
+  const common = { p_room_id: body.roomId, p_actor_id: actor.participantId };
+  const result = body.action === "results-state"
+    ? await callQg36Rpc("qg36_results_state_v1", {
+        ...common, p_match_id: body.matchId, p_start_revision: body.startRevision, p_epoch_ms: body.epochMs,
+      })
+    : await callQg36Rpc("qg36_room_apply_v1", {
+        ...common, p_action: body.action, p_expected_revision: body.expectedRevision,
+        p_payload: { matchId: body.matchId, startRevision: body.startRevision, epochMs: body.epochMs,
+          incarnation: body.incarnation, requestId: body.requestId },
+      });
+  // Never return the RPC envelope verbatim. The strict projection permits
+  // own data only and binds it to the canonical snapshot and exact match.
+  const projection = parseResultsReturnResponse({ ok: true, snapshot: result.snapshot, state: result.state }, body);
+  const exactOwn = projection && (body.action === "results-state" || projection.state.incarnation === body.incarnation);
+  if (!result.ok) {
+    const code = safeQg36Code(result.code);
+    return qg36Failure(code, code === "revision-conflict" && projection && exactOwn
+      ? { snapshot: projection.snapshot, state: projection.state } : undefined);
+  }
+  if (!projection || !exactOwn) return qg36Failure("storage-unavailable");
+  return NextResponse.json({ ok: true, snapshot: projection.snapshot, state: projection.state }, {
+    headers: { "Cache-Control": "no-store, max-age=0" },
+  });
+}
 
 async function callRoomRpc<T>(functionName: string, body: Record<string, unknown>, options?: { signal: AbortSignal; projection?: "listed-stage" }): Promise<T[]> {
   if (!READ_RPC.has(functionName) && !WRITE_RPC.has(functionName)) throw new Error("Unexpected room RPC.");
@@ -342,7 +474,7 @@ function leaveHumanGuest(
   return removeParticipant(room, participant.participantId);
 }
 
-function mutateRoom(row: StoredRoomRow, body: Exclude<RoomMutationBody, { action: "bootstrap" | "create" | "close" | "host-leave" | "recover-host" | "transfer-host" | "heartbeat" }>, requestHostname: string) {
+function mutateRoom(row: StoredRoomRow, body: Exclude<LegacyRoomMutationBody, { action: "bootstrap" | "create" | "close" | "host-leave" | "recover-host" | "transfer-host" | "heartbeat" }>, requestHostname: string, reviewedGate?: Qg36RoomGate) {
   assertExpectedRevision(row, body.expectedRevision);
   const room = row.snapshot;
   if (!isCanonicalRoomSnapshot(room)) throw new Error("Stored room snapshot is invalid.");
@@ -374,6 +506,17 @@ function mutateRoom(row: StoredRoomRow, body: Exclude<RoomMutationBody, { action
       // Validate frozen runtime version and canonical wardrobe, independent
       // of room-page URL flags. Ordinary START/CAS remains authoritative.
       assertM3Stage3dServerStartGate(requestHostname, room, body.manifest);
+      if (reviewedGate?.enrolled) {
+        if (!reviewedGate.nextStartRevision || !reviewedGate.reviewedAudio) {
+          throw new Qg36DomainError("missing-reviewed-media");
+        }
+        // This proposal is not canonical until the SQL allocator validates
+        // next generation, unique match/seed, reviewed catalog and revision.
+        return beginReviewedLobbyPreload(room, body.actorParticipantId, body.manifest, {
+          matchId: crypto.randomUUID(), startRevision: reviewedGate.nextStartRevision,
+          reviewedAudio: reviewedGate.reviewedAudio,
+        });
+      }
       return beginCanonicalLobbyPreload(
         room,
         body.actorParticipantId,
@@ -540,6 +683,22 @@ async function createEntryRoom(body: Extract<RoomMutationBody, { action: "create
       selectedStageId: DEFAULT_STAGE_ID,
     });
     if (!isCanonicalRoomSnapshot(room)) throw new Error("Invalid entry room state.");
+    if (qg36Enabled()) {
+      const result = await applyQg36Room(roomId, participantId, "create", 0, room);
+      if (!result.ok) {
+        const code = safeQg36Code(result.code);
+        // Only explicit lock-checked collision allows a fresh random room ID.
+        if (code === "already-exists") continue;
+        throw new Qg36DomainError(code);
+      }
+      const saved = parsePublicRoomSnapshot(result.snapshot);
+      if (!saved || saved.roomId !== roomId || saved.hostParticipantId !== participantId
+        || saved.status !== "waiting" || saved.revision !== 1 || saved.participants.length !== 1
+        || !exactPublicSnapshot(room, saved)) {
+        throw new Qg36DomainError("storage-unavailable");
+      }
+      return saved;
+    }
     const row = await insertInitialRoom(room);
     if (row.snapshot.hostParticipantId === participantId && row.snapshot.roomId === roomId) {
       return row.snapshot;
@@ -552,6 +711,7 @@ function parseBody(value: unknown): RoomMutationBody | null {
   if (!value || typeof value !== "object") return null;
   const body = value as Record<string, unknown>;
   if (typeof body.action !== "string") return null;
+  if (isResultsReturnAction(body.action)) return parseResultsReturnRequest(body);
   if (body.action === "create") return body as RoomMutationBody;
   if (typeof body.roomId !== "string") return null;
   if (!roomIdIsSafe(body.roomId)) return null;
@@ -639,6 +799,10 @@ export async function POST(request: NextRequest) {
 
 async function performAuthorizedMutation(request: NextRequest, body: RoomMutationBody, actor: RoomActor) {
   try {
+    if (body.action === "results-state" || body.action === "results-report"
+      || body.action === "results-return" || body.action === "results-reconcile") {
+      return await performResultsReturn(body, actor);
+    }
     if (body.action === "create") {
       return NextResponse.json({ ok: true, snapshot: await createEntryRoom(body) }, {
         headers: { "Cache-Control": "no-store, max-age=0" },
@@ -650,6 +814,14 @@ async function performAuthorizedMutation(request: NextRequest, body: RoomMutatio
       return NextResponse.json({ ok: true, active }, {
         headers: { "Cache-Control": "no-store, max-age=0" },
       });
+    }
+    // Lease-only heartbeat remains the existing path. All other gated
+    // writes query enrollment before touching legacy handoff/CAS. Unknown
+    // storage is fail-closed, not interpreted as a legacy room.
+    const gate = qg36Enabled() ? await readQg36Gate(body.roomId, actor.participantId) : undefined;
+    if (gate?.enrolled && (body.action === "host-leave" || body.action === "recover-host"
+      || body.action === "close" || body.action === "transfer-host")) {
+      return qg36Failure("match-locked");
     }
     if (body.action === "host-leave"
       || body.action === "recover-host"
@@ -718,7 +890,28 @@ async function performAuthorizedMutation(request: NextRequest, body: RoomMutatio
       return jsonError("Room membership required.", 403);
     }
 
-    const next = mutateRoom(current, body, request.nextUrl.hostname);
+    if (gate?.enrolled && (!parsePublicRoomSnapshot(current.snapshot)
+      || current.room_id !== body.roomId || current.snapshot.revision !== current.revision)) {
+      throw new Qg36DomainError("storage-unavailable");
+    }
+    const next = mutateRoom(current, body, request.nextUrl.hostname, gate);
+    // Enrolled duplicate/no-op join or Ready still goes through the
+    // authoritative membership/incarnation check. No split private/public write.
+    if (gate?.enrolled) {
+      if (next.roomId !== current.room_id || (next.revision !== current.revision && next.revision !== current.revision + 1)
+        || !parsePublicRoomSnapshot(next)) throw new Qg36DomainError("invalid-transition");
+      const result = await applyQg36Room(current.room_id, actor.participantId, body.action, current.revision, next);
+      const saved = parsePublicRoomSnapshot(result.snapshot);
+      if (!result.ok) {
+        const code = safeQg36Code(result.code);
+        if (code === "revision-conflict" && saved?.roomId === current.room_id) return jsonConflict(saved);
+        return qg36Failure(code);
+      }
+      if (!saved || saved.roomId !== current.room_id || saved.revision !== next.revision
+        || saved.status !== next.status || saved.hostParticipantId !== next.hostParticipantId
+        || !exactPublicSnapshot(next, saved)) throw new Qg36DomainError("storage-unavailable");
+      return NextResponse.json({ ok: true, snapshot: saved }, { headers: { "Cache-Control": "no-store, max-age=0" } });
+    }
     if (next === current.snapshot || next.revision === current.revision) {
       return NextResponse.json({ ok: true, snapshot: current.snapshot }, {
         headers: { "Cache-Control": "no-store, max-age=0" },
@@ -741,10 +934,13 @@ async function performAuthorizedMutation(request: NextRequest, body: RoomMutatio
       headers: { "Cache-Control": "no-store, max-age=0" },
     });
   } catch (error) {
+    if (error instanceof Qg36DomainError) return qg36Failure(error.code);
     const current = (error as Error & { current?: RoomState }).current;
     if (error instanceof Error && error.message === "ROOM_REVISION_CONFLICT" && current) {
       return jsonConflict(current);
     }
+    // For the enabled private path, never expose provider errors or scoped actor details.
+    if (qg36Enabled()) return qg36Failure(error instanceof RoomStorageUnavailable ? "storage-unavailable" : "invalid-transition");
     return jsonError(error instanceof Error ? error.message : "Room mutation failed.", error instanceof RoomStorageUnavailable ? 503 : 400);
   }
 }

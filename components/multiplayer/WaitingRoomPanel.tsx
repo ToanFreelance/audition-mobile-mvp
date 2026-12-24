@@ -64,6 +64,7 @@ import { getCharacterCatalogEntry } from "../character/character-catalog";
 import { roomContainsNonPlayableCharacter } from "../character/m3-lobby-appearance";
 import { isM3CatalogAvatar } from "../character/m3-stage3d-qa-gate";
 import LiveMultiplayerGameplay from "./LiveMultiplayerGameplay";
+import { useResultsReturn } from "./useResultsReturn";
 import { useLobbyAssetWarmup } from "./useLobbyAssetWarmup";
 import { useLobbyAudioWarmup } from "./useLobbyAudioWarmup";
 import { useLobbyClockWarmup } from "./useLobbyClockWarmup";
@@ -1014,11 +1015,47 @@ export default function WaitingRoomPanel({
     };
   }, [syncOptions]);
 
+  const resultsReturn = useResultsReturn(roomRef, room, syncOptions?.participantId, snapshot => {
+    const previous = roomRef.current.revision;
+    adoptServerSnapshot(snapshot);
+    if (snapshot.revision > previous && transportRef.current?.status === "connected") {
+      void transportRef.current.send({ kind: "room-revision", roomRevision: snapshot.revision, reason: "other" })
+        .catch(() => undefined);
+    }
+  });
+  const ownReturned = resultsReturn.current?.state?.phase === "returned";
+  const returnedWhilePeersResolve = Boolean(ownReturned && room.matchStart);
+  const pendingHistoricalReadback = Boolean(resultsReturn.current && room.status === "waiting" && !ownReturned);
+  const resultsReadOnly = returnedWhilePeersResolve || pendingHistoricalReadback;
+  // The frozen playing snapshot still contains prior READY/LOADED values.
+  // Only a matching authenticated projection for this exact canonical revision
+  // may label who has returned. Do not alter participants, slots or room state.
+  const resultsReturnLabels = useMemo(() => {
+    if (!resultsReadOnly) return undefined;
+    const state = resultsReturn.current?.state;
+    const binding = room.matchStart;
+    const currentProjection = state && binding && room.status === "playing"
+      && state.roomStatus === "playing" && state.phase === "returned"
+      && state.roomId === room.roomId && state.actorParticipantId === syncOptions?.participantId
+      && state.snapshotRevision === room.revision
+      && state.matchId === binding.matchId && state.startRevision === binding.startRevision
+      && state.epochMs === binding.startAtServerMs
+      && state.reviewedAudio.sha256 === binding.reviewedAudio?.sha256
+      && state.reviewedAudio.durationMs === binding.reviewedAudio?.durationMs;
+    const confirmed = currentProjection && state ? new Set(state.returnedCurrentParticipantIds) : null;
+    return new Map(room.participants.map(member => [
+      member.participantId,
+      member.kind === "bot" ? "Đang chờ"
+        : !confirmed ? "Đang đồng bộ"
+        : confirmed.has(member.participantId) ? "Đã trở về" : "Chờ trở về",
+    ] as const));
+  }, [resultsReadOnly, resultsReturn.current?.state, room, syncOptions?.participantId]);
+  const resultsReadOnlyControlLabel = returnedWhilePeersResolve ? "CHỜ MỌI NGƯỜI TRỞ VỀ" : "ĐANG XÁC MINH";
   const displayRoom = useMemo(
-    () => syncOptions
+    () => resultsReadOnly ? room : syncOptions
       ? projectRoomForPresence(room, presentParticipantIds, syncOptions.participantId)
       : room,
-    [presentParticipantIds, room, syncOptions],
+    [presentParticipantIds, room, syncOptions, resultsReadOnly],
   );
   // Resolve the local viewer before all derived PRELOADING state. Accessing
   // viewer inside localPreloadLoaded before this declaration causes a TDZ
@@ -1077,10 +1114,43 @@ export default function WaitingRoomPanel({
     && room.participants.some(item => item.participantId === syncOptions?.participantId && item.loadState !== "loaded")
     ? preloadContentFailure
     : null;
-  audioScheduleIdentityRef.current = matchStartSessionKey
+  const reviewedAudioReady = !room.matchStart?.reviewedAudio || gameplayAudioReadyKey === matchStartSessionKey;
+  audioScheduleIdentityRef.current = !returnedWhilePeersResolve && matchStartSessionKey
     && matchStartSession?.startAtServerMs != null
     ? `${matchStartSessionKey}:${matchStartSession.startAtServerMs}`
     : null;
+  // Own canonical return (including a historical readback after the last
+  // actor resolves) releases only this exact old local runtime/transport.
+  // Ordinary roster revisions or pending reports never stop audio.
+  useEffect(() => {
+    const witness = resultsReturn.current?.state;
+    const old = gameplaySchedule;
+    if (witness?.phase !== "returned" || !old || old.runtime.snapshot().matchId !== witness.matchId
+      || old.startAtServerMs !== witness.epochMs) return;
+    const oldKey = old.sessionKey;
+    const attempt = activeAudioScheduleAttemptRef.current;
+    if (attempt?.key === `${oldKey}:${old.startAtServerMs}`) attempt.cancelled = true;
+    if (gameplayRuntimeRef.current === old.runtime) {
+      old.runtime.stop();
+      gameplayRuntimeRef.current = null;
+    }
+    if (gameplayAudioRef.current?.sessionKey === oldKey
+      && gameplayAudioRef.current.transport === old.transport) {
+      gameplayAudioRef.current = null;
+      void old.transport.destroy();
+    }
+    setGameplaySchedule(value => value === old ? null : value);
+    setGameplayAudioReadyKey(value => value === oldKey ? null : value);
+    setClockSyncState(value => value?.sessionKey === oldKey ? null : value);
+    if (preloadReadinessRef.current?.sessionKey === oldKey) preloadReadinessRef.current = null;
+    if (preloadAttemptRef.current === oldKey) preloadAttemptRef.current = null;
+    if (countdownAttemptRef.current === oldKey) countdownAttemptRef.current = null;
+    setGameplayPresentationJudgement(null);
+    setGameplayHandoffError(null);
+    setPanel(null);
+    setSettingsOpen(false);
+  }, [resultsReturn.current?.state, gameplaySchedule]);
+
   const estimatedServerNowMs = clockSyncEstimate && countdownNowMonotonicMs !== null
     ? estimateServerNowMs(countdownNowMonotonicMs, clockSyncEstimate.offsetMs)
     : null;
@@ -1107,12 +1177,13 @@ export default function WaitingRoomPanel({
     ? syncOptions.participantId === room.hostParticipantId
     : viewer.participantId === room.hostParticipantId;
   const startGate = useMemo(() => {
+    if (resultsReadOnly) return { allowed: false, reason: "Đang chờ mọi người trở về phòng chờ." };
     if (!canonicalVerified) return { allowed: false, reason: "Chưa xác minh trạng thái phòng. Hãy đồng bộ lại." };
     if (roomContainsNonPlayableCharacter(room.participants.map(item => item.avatar))) {
       return { allowed: false, reason: "Nhân vật hoặc trang phục chưa hợp lệ để bắt đầu." };
     }
     return canStartRoom(room);
-  }, [room, canonicalVerified]);
+  }, [room, canonicalVerified, resultsReadOnly]);
   const participantById = useMemo(
     () => new Map(displayRoom.participants.map(item => [item.participantId, item])),
     [displayRoom.participants],
@@ -1421,7 +1492,7 @@ export default function WaitingRoomPanel({
   };
 
   useEffect(() => {
-    if (!syncOptions || room.status !== "preloading" || !matchStartSession) return;
+    if (!syncOptions || room.status !== "preloading" || !matchStartSession || !reviewedAudioReady) return;
 
     const localParticipant = room.participants.find(
       participant => participant.participantId === syncOptions.participantId,
@@ -1521,6 +1592,11 @@ export default function WaitingRoomPanel({
       if (cancelled) return;
       const current = roomRef.current;
       if (!current.matchStart || current.status !== "preloading") return;
+      const approvedAudio = current.matchStart.reviewedAudio;
+      if (approvedAudio && (gameplayAudioRef.current?.sessionKey !== identityKey
+        || !gameplayAudioRef.current.transport.matchesReviewedAudio(approvedAudio))) {
+        throw new Error("Chưa xác minh được tài nguyên âm thanh của trận đấu.");
+      }
       const currentSession = restoreRoomMatchStartSession(current.matchStart, current.participants);
       const ack = createLoadedAckForSession(currentSession, localParticipant.participantId, readiness);
       recordC3StartCheckpoint("preloading-loaded-ack-request");
@@ -1562,6 +1638,7 @@ export default function WaitingRoomPanel({
     room.status,
     syncOptions?.participantId,
     preloadRetryNonce,
+    reviewedAudioReady,
   ]);
 
   // D01: an NTP sample belongs to the frozen match + participant,
@@ -1569,7 +1646,7 @@ export default function WaitingRoomPanel({
   // Re-rendering any of those must not discard an in-flight sample while
   // leaving countdownAttemptRef latched forever (Safari refresh recovery).
   useEffect(() => {
-    if (!syncOptions || !matchStartSession || !matchStartSessionKey || !allParticipantsLoaded) return;
+    if (!syncOptions || !matchStartSession || !matchStartSessionKey || !allParticipantsLoaded || returnedWhilePeersResolve) return;
     if (room.status !== "preloading" && room.status !== "countdown" && room.status !== "playing") return;
 
     const localParticipant = room.participants.find(
@@ -1745,6 +1822,7 @@ export default function WaitingRoomPanel({
     allParticipantsLoaded,
     matchStartSessionKey,
     clockRetryNonce,
+    returnedWhilePeersResolve,
   ]);
 
   useEffect(() => {
@@ -1768,7 +1846,7 @@ export default function WaitingRoomPanel({
   ]);
 
   useEffect(() => {
-    if (!syncOptions || !matchStartSession || !matchStartSessionKey) return;
+    if (!syncOptions || !matchStartSession || !matchStartSessionKey || returnedWhilePeersResolve) return;
     if (roomRef.current.status !== "preloading"
       && roomRef.current.status !== "countdown"
       && roomRef.current.status !== "playing") return;
@@ -1809,15 +1887,28 @@ export default function WaitingRoomPanel({
 
       // resolveFrozenLobbyMusic above verifies the canonical audio AND chart
       // fingerprint first. Adopt only the same metadata and same context.
-      const warmed = await audioWarmup.cache.current.take(lobbyAudioWarmupIdentity(music), activeContext);
+      let warmed = await audioWarmup.cache.current.take(lobbyAudioWarmupIdentity(music), activeContext);
       if (cancelled || gameplayAudioContextRef.current !== activeContext || isLobbyAudioClosed(activeContext)) {
         if (warmed) await warmed.destroy();
         return;
       }
-      const transport = warmed ?? new WebAudioTransport(music.audioUrl, activeContext, "force-cache");
+      const reviewed = roomRef.current.matchStart?.matchId === matchStartSession.matchId
+        ? roomRef.current.matchStart.reviewedAudio : undefined;
+      // Waiting warmup deliberately remains the legacy nondigest path.
+      // A reviewed match cannot adopt that decoded buffer without verified
+      // encoded-byte identity. Release it and use the same cached asset path.
+      if (reviewed && warmed && !warmed.matchesReviewedAudio(reviewed)) {
+        await warmed.destroy();
+        warmed = null;
+        if (cancelled || gameplayAudioContextRef.current !== activeContext || isLobbyAudioClosed(activeContext)) return;
+      }
+      const transport = warmed ?? new WebAudioTransport(music.audioUrl, activeContext, "force-cache", Boolean(reviewed));
       if (warmed) recordC3StartCheckpoint("gameplay-audio-warmup-reused");
       try {
         await transport.prepare();
+        if (reviewed && !transport.matchesReviewedAudio(reviewed)) {
+          throw new Error("Âm thanh đã tải không khớp tài nguyên được duyệt. Không thể gửi LOADED.");
+        }
       } catch (error) {
         await transport.destroy();
         throw error;
@@ -1849,6 +1940,7 @@ export default function WaitingRoomPanel({
   }, [
     audioActivationNonce,
     matchStartSessionKey,
+    returnedWhilePeersResolve,
   ]);
 
   useEffect(() => {
@@ -1856,7 +1948,7 @@ export default function WaitingRoomPanel({
       || !matchStartSession
       || !matchStartSessionKey
       || !clockSyncEstimate
-      || gameplayAudioReadyKey !== matchStartSessionKey) return;
+      || returnedWhilePeersResolve || gameplayAudioReadyKey !== matchStartSessionKey) return;
     if (matchStartSession.startAtServerMs === null) return;
     if (gameplaySchedule?.sessionKey === matchStartSessionKey) return;
 
@@ -1952,6 +2044,7 @@ export default function WaitingRoomPanel({
     matchStartSessionKey,
     matchStartSession?.startAtServerMs,
     syncOptions?.participantId,
+    returnedWhilePeersResolve,
   ]);
 
   useEffect(() => {
@@ -2762,13 +2855,22 @@ export default function WaitingRoomPanel({
   // Mount the gameplay scene as soon as WebAudio is scheduled, during the
   // shared COUNTDOWN rather than waiting until its epoch. The existing React
   // stage/actor can warm underneath the banner and survives the epoch.
-  if (gameplaySchedule && matchStartSession
+  if (!returnedWhilePeersResolve && gameplaySchedule && matchStartSession
     && gameplaySchedule.sessionKey === matchStartSessionKey) {
     const { content } = matchStartSession.manifest;
     const frozenSong = SONGS.find(song => song.id === content.songId);
+    const reviewedAudio = room.matchStart?.reviewedAudio;
+    const resultWitness = reviewedAudio && syncOptions && matchStartSession.startAtServerMs !== null
+      ? { roomId: syncOptions.roomId, actorParticipantId: syncOptions.participantId,
+        matchId: matchStartSession.matchId, startRevision: matchStartSession.startRevision,
+        epochMs: matchStartSession.startAtServerMs, reviewedAudio } : null;
     return (
       <LiveMultiplayerGameplay
         resultsTrack={{ songId: content.songId, title: frozenSong?.title }}
+        resultsReturn={resultWitness ? {
+          onNaturalEnd: () => resultsReturn.observeNaturalEnd(resultWitness),
+          onReturnIntent: () => resultsReturn.requestReturn(resultWitness),
+        } : undefined}
         manifest={matchStartSession.manifest}
         participantId={syncOptions?.participantId ?? viewer.participantId}
         stageId={room.selectedStageId}
@@ -2798,11 +2900,13 @@ export default function WaitingRoomPanel({
         >
           {dockSlots.map((slot, displayIndex) => {
             const participant = slot.state === "occupied" ? participantById.get(slot.participantId) : null;
-            const status = goldenEntry
+            const resultLabel = participant && resultsReturnLabels
+              ? resultsReturnLabels.get(participant.participantId) ?? "Đang đồng bộ" : undefined;
+            const status = resultLabel ?? (goldenEntry
               ? participant?.role === "host" ? "" : participant
                 ? participant.readyState === "ready" ? "Sẵn sàng" : "Chưa sẵn sàng"
                 : slot.state === "open" ? "Trống" : "Đóng"
-              : participant ? statusLabel(participant) : slot.state.toUpperCase();
+              : participant ? statusLabel(participant) : slot.state.toUpperCase());
             const selected = participant?.participantId === selectedParticipantId;
             const portraitKey = goldenEntry && participant ? waitingRoomPortraitKey(participant) : null;
             const catalogPortrait = participant ? participantPortraitUrl(participant) : null;
@@ -2812,15 +2916,15 @@ export default function WaitingRoomPanel({
             return (
               <button
                 className={`${styles.slot} ${styles[slot.state]} ${participant?.role === "host" ? styles.slotHost : ""} ${selected ? styles.slotSelected : ""}`}
-                disabled={!participant && !hostView}
+                disabled={resultsReadOnly || (!participant && !hostView)}
                 key={slot.slotIndex}
                 data-testid={`slot-${slot.slotIndex}`}
                 data-selected={selected ? "1" : "0"}
                 aria-label={goldenEntry ? participant
-                  ? `Vị trí ${slot.slotIndex + 1}, ${participant.displayName}${participant.role === "host" ? ", chủ phòng" : `, ${status}`}`
+                  ? `Vị trí ${slot.slotIndex + 1}, ${participant.displayName}${participant.role === "host" ? ", chủ phòng" : ""}${resultLabel || participant.role !== "host" ? `, ${status}` : ""}`
                   : `Vị trí ${slot.slotIndex + 1}, ${status}` : undefined}
                 aria-pressed={goldenEntry && participant ? selected : undefined}
-                data-ready={goldenEntry && participant ? participant.readyState : undefined}
+                data-ready={!resultsReadOnly && goldenEntry && participant ? participant.readyState : undefined}
                 onClick={() => {
                   if (!participant) toggleSlot(slot.slotIndex);
                   else if (goldenEntry) setSelectedParticipantId(participant.participantId);
@@ -2907,7 +3011,7 @@ export default function WaitingRoomPanel({
           <button
             className={styles.leaveButton}
             data-testid="leave-button"
-            disabled={Boolean(leaveIntentPending || leftRoom || (
+            disabled={Boolean(resultsReadOnly || leaveIntentPending || leftRoom || (
               hostView && (!initialSync?.entryFlow || room.status !== "waiting")
             ))}
             onClick={leaveRoom}
@@ -2921,10 +3025,10 @@ export default function WaitingRoomPanel({
           </button>
           {viewer.kind === "human" && viewer.role === "guest" ? (
             <button
-              className={viewer.readyState === "ready" ? styles.readyButtonActive : styles.readyButton}
+              className={!resultsReadOnly && viewer.readyState === "ready" ? styles.readyButtonActive : styles.readyButton}
               data-testid="ready-button"
               disabled={Boolean(
-                readyIntentPending
+                resultsReadOnly || readyIntentPending
                 || leftRoom
                 || room.status !== "waiting"
                 || (syncOptions?.role === "guest"
@@ -2933,7 +3037,8 @@ export default function WaitingRoomPanel({
               onClick={toggleReady}
               type="button"
             >
-              ✓ {readyIntentPending ? "ĐANG CẬP NHẬT" : viewer.readyState === "ready" ? "ĐÃ SẴN SÀNG" : "SẴN SÀNG"}
+              {resultsReadOnly ? resultsReadOnlyControlLabel
+                : `✓ ${readyIntentPending ? "ĐANG CẬP NHẬT" : viewer.readyState === "ready" ? "ĐÃ SẴN SÀNG" : "SẴN SÀNG"}`}
             </button>
           ) : !goldenEntry ? (
             <button className={styles.stagePickerButton} data-testid="change-stage-button" onClick={openStagePicker} type="button">
@@ -2947,7 +3052,7 @@ export default function WaitingRoomPanel({
                 : styles.startButtonDisabled}
               data-testid="start-button"
               disabled={Boolean(
-                !startGate.allowed
+                resultsReadOnly || !startGate.allowed
                 || startIntentPending
                 || frozenMatchManifest
                 || matchStartSession
@@ -2955,7 +3060,7 @@ export default function WaitingRoomPanel({
               onClick={freezeMatchForStart}
               type="button"
             >
-              {startIntentPending
+              {resultsReadOnly ? resultsReadOnlyControlLabel : startIntentPending
                 ? "⏳ ĐANG KHÓA"
                 : matchStartSession
                   ? room.status === "countdown" ? "⏱ COUNTDOWN" : "⏳ PRELOADING"
@@ -2970,7 +3075,7 @@ export default function WaitingRoomPanel({
               disabled
               type="button"
             >
-              {matchStartSession
+              {resultsReadOnly ? resultsReadOnlyControlLabel : matchStartSession
                 ? room.status === "countdown" ? "⏱ COUNTDOWN" : "⏳ PRELOADING"
                 : "⌛ CHỜ HOST BẮT ĐẦU"}
             </button>
@@ -3164,6 +3269,7 @@ export default function WaitingRoomPanel({
     }}>
       <section
         className={`${styles.phone} ${goldenEntry ? styles.goldenEntry : ""}`}
+        inert={resultsReadOnly || undefined}
         data-presentation="full-stage-glass"
         data-visual-preset={visualPreset}
         data-room-artwork={showRoomArtwork ? (roomArtworkReady ? "ready" : "fallback") : undefined}
@@ -3218,7 +3324,7 @@ export default function WaitingRoomPanel({
           </div>
         </header>
 
-        {settingsOpen && (
+        {settingsOpen && !resultsReadOnly && (
           <aside className={styles.settingsPopover} data-testid="room-settings-panel">
             <strong>{initialSync?.entryFlow ? "CÀI ĐẶT PHÒNG" : "ROOM QA"}</strong>
             {syncOptions ? (
@@ -3334,16 +3440,17 @@ export default function WaitingRoomPanel({
           )}
           {/* START intent releases the costly Waiting Room WebGL context before
               asynchronous manifest resolution/asset preload begins on Safari. */}
-          {hasVerifiedRoomOnce && !startIntentPending && !matchStartSession && <WaitingRoomStage3D
+          {hasVerifiedRoomOnce && !startIntentPending && (!matchStartSession || returnedWhilePeersResolve) && <WaitingRoomStage3D
             onQaStageReady={QA_PINNED_RELEASE_WARMUP ? setQaWarmupRosterKey : undefined}
             roomArtworkReady={showRoomArtwork ? roomArtworkReady : undefined}
-            canReloadRoom={room.status === "waiting" && !room.matchStart && !frozenMatchManifest
+            canReloadRoom={!resultsReadOnly && room.status === "waiting" && !room.matchStart && !frozenMatchManifest
               && !leftRoom && !leaveIntentPending && !manualHostTransferPending && !readyIntentPending && !stagePending}
             calibrationMode={calibrationMode}
             blueprintMode={blueprintMode}
             calibrationResetToken={calibrationResetToken}
             onCalibrationLayoutChange={setCalibrationLayout}
             participants={orderedParticipants}
+            resultsReturnLabels={resultsReturnLabels}
             slots={visibleSlots}
             roomId={room.roomId}
             stageId={room.selectedStageId}
@@ -3412,7 +3519,7 @@ export default function WaitingRoomPanel({
             />
           </div>
         )}
-        {matchStartSession && (
+        {matchStartSession && !returnedWhilePeersResolve && (
           <div className={`${styles.preloadOverlay} ${styles.stageLaunchOverlay}`} data-testid="preload-overlay"
             role="dialog" aria-modal="true" aria-label="Đang chuẩn bị trận đấu">
           <StageLaunchArtwork />
@@ -3441,6 +3548,16 @@ export default function WaitingRoomPanel({
                 ALL CLIENTS LOADED
               </em>
             ) : null}
+            {room.status === "preloading" && room.matchStart?.reviewedAudio && !reviewedAudioReady && (
+              <div className={styles.preloadAudioState} role="status" data-testid="reviewed-audio-preflight">
+                <small>{gameplayHandoffError ?? "Đang xác minh âm thanh đã tải trước khi gửi LOADED…"}</small>
+                {!gameplayHandoffError && audioActivationNonce === 0 && (
+                  <button className={styles.preloadAudioButton} type="button" onClick={activateGameplayAudioFromGesture}>
+                    KÍCH HOẠT ÂM THANH
+                  </button>
+                )}
+              </div>
+            )}
             {activePreloadContentFailure && (
               <div className={styles.preloadAudioState} data-testid="preload-content-failure">
                 <small className={styles.preloadAudioError} data-testid="preload-content-error" role="alert">
@@ -3576,9 +3693,9 @@ export default function WaitingRoomPanel({
             aria-label={panel === "song" ? "Chọn nhạc" : panel === "stage" ? "Chọn sân khấu" : "Người chơi"}
             onCancel={event => { event.preventDefault(); closePicker(); }}
             onClick={event => { if (event.target === event.currentTarget) closePicker(); }}>
-            {panel && renderPanel()}
+            {panel && !resultsReadOnly && renderPanel()}
           </dialog>
-        ) : panel && (
+        ) : panel && !resultsReadOnly && (
           <div className={styles.overlay} role="presentation" onMouseDown={event => {
             if (event.target === event.currentTarget) setPanel(null);
           }}>{renderPanel()}</div>
@@ -3586,6 +3703,16 @@ export default function WaitingRoomPanel({
 
         <div className={styles.safeBottom} />
       </section>
+      {resultsReadOnly && (
+        <aside role="status" data-testid="results-return-waiting-status"
+          style={{ position: "absolute", zIndex: 20, bottom: "1rem", left: "1rem", right: "1rem",
+            padding: "0.8rem", borderRadius: "0.5rem", background: "#18102b", color: "#fff" }}>
+          <strong>{returnedWhilePeersResolve ? "Đã trở về cùng phòng chờ. Đang chờ mọi người…" : "Đang xác minh trở về phòng…"}</strong>
+          <span> · {room.participants.length}/{room.maxPlayers}</span>
+          <span style={{ display: "block" }}>{room.participants.map(member =>
+            `${member.displayName}: ${resultsReturnLabels?.get(member.participantId) ?? "Đang đồng bộ"}`).join(" · ")}</span>
+        </aside>
+      )}
     </main>
   );
 }

@@ -25,7 +25,8 @@ import type {
   MultiplayerGameplaySnapshot,
 } from "../../multiplayer/gameplay-runtime";
 import type { MatchManifest } from "../../multiplayer/types";
-import { localResultsAtEnd, rememberNaturalResultsEnd, sameLocalResultsScope, type LocalResults } from "../../multiplayer/local-results-presentation";
+import { localResultsAtEnd, rememberNaturalResultsEnd, sameLocalResultsScope,
+  rememberVisibleResults, localResultsReturnTiming, latchLocalResultsReturn, type LocalResults } from "../../multiplayer/local-results-presentation";
 import {
   assessEpochHandoffHealth, epochHandoffHealthMessage,
   type EpochHandoffHealth, type EpochAudioClockProbe,
@@ -70,10 +71,17 @@ export default function LiveMultiplayerGameplay(props: {
   launchObservation?: { atMs: number; origin: "host-start" | "match-observed" } | null;
   /** Frozen authoritative LOADED acknowledgements for the transition UI. */
   loadedParticipantIds?: readonly string[];
+  /** Present only for a reviewed, gated canonical match. */
+  resultsReturn?: { onNaturalEnd: () => void; onReturnIntent: () => void };
 }) {
   const [snapshot, setSnapshot] = useState<MultiplayerGameplaySnapshot>(() => props.runtime.snapshot());
   const resultsHeadingRef = useRef<HTMLHeadingElement | null>(null);
   const [revealedResults, setRevealedResults] = useState<LocalResults | null>(null);
+  const resultsPanelRef = useRef<HTMLDivElement | null>(null);
+  const resultsReturnRef = useRef(props.resultsReturn);
+  resultsReturnRef.current = props.resultsReturn;
+  const resultsReturnEnabled = Boolean(props.resultsReturn);
+  const [returnTiming, setReturnTiming] = useState<{ results: LocalResults; seconds: number; intent: boolean } | null>(null);
   const resultsScope = useMemo(() => ({
     runtime: props.runtime, transport: props.transport,
     matchId: props.manifest.matchId, startRevision: props.startRevision,
@@ -112,6 +120,53 @@ export default function LiveMultiplayerGameplay(props: {
   useEffect(() => {
     if (visibleResults) resultsHeadingRef.current?.focus({ preventScroll: true });
   }, [visibleResults]);
+  const requestResultsReturn = (manual: boolean) => {
+    if (!visibleResults || !resultsReturnRef.current) return;
+    if (latchLocalResultsReturn(visibleResults, performance.now(), manual)) {
+      setReturnTiming({ results: visibleResults, seconds: 0, intent: true });
+      resultsReturnRef.current.onReturnIntent();
+    }
+  };
+  useEffect(() => {
+    if (!visibleResults || !resultsReturnEnabled) return;
+    let raf = 0;
+    let painted = false;
+    const observe = () => {
+      const now = performance.now();
+      const panel = resultsPanelRef.current;
+      // An offscreen/background commit is not yet the visible reveal.
+      if (document.visibilityState === "visible" && panel?.getClientRects().length
+        && getComputedStyle(panel).visibility !== "hidden") {
+        if (painted) rememberVisibleResults(visibleResults, now);
+        painted = true;
+      } else {
+        painted = false;
+      }
+      const timing = localResultsReturnTiming(visibleResults, now);
+      if (timing) {
+        const seconds = Math.ceil(timing.remainingMs / 1000);
+        setReturnTiming(previous => previous?.results === visibleResults
+          && previous.seconds === seconds && previous.intent === timing.intent
+          ? previous : { results: visibleResults, seconds, intent: timing.intent });
+        if (!timing.intent && timing.remainingMs === 0
+          && latchLocalResultsReturn(visibleResults, now, false)) {
+          setReturnTiming({ results: visibleResults, seconds: 0, intent: true });
+          resultsReturnRef.current?.onReturnIntent();
+        }
+      }
+      if (!timing?.intent) raf = requestAnimationFrame(observe);
+    };
+    const wake = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(observe); };
+    raf = requestAnimationFrame(observe);
+    document.addEventListener("visibilitychange", wake);
+    window.addEventListener("pageshow", wake);
+    return () => {
+      cancelAnimationFrame(raf);
+      document.removeEventListener("visibilitychange", wake);
+      window.removeEventListener("pageshow", wake);
+    };
+  }, [visibleResults, resultsReturnEnabled]);
+  const currentReturnTiming = returnTiming?.results === visibleResults ? returnTiming : null;
   const frozenSongId = props.manifest.content.songId;
   const frozenModeId = props.manifest.gameplay.modeId;
   const resultsTrackTitle = (props.resultsTrack?.songId === frozenSongId && props.resultsTrack.title)
@@ -234,6 +289,7 @@ export default function LiveMultiplayerGameplay(props: {
         props.runtime.markAudioEnded();
         if (props.runtime.isAudioEnded) {
           rememberNaturalResultsEnd(resultsScope, performance.now(), props.runtime.stats);
+          resultsReturnRef.current?.onNaturalEnd();
         }
       }
       const now = performance.now();
@@ -758,7 +814,7 @@ export default function LiveMultiplayerGameplay(props: {
           </div>
         {visibleResults && (
           <section className={transitionStyles.resultsOverlay} aria-label="Kết quả của bạn" data-testid="gameplay-audio-ended">
-            <div className={transitionStyles.resultsPanel}>
+            <div className={transitionStyles.resultsPanel} ref={resultsPanelRef}>
               <h1 ref={resultsHeadingRef} tabIndex={-1}>Kết quả</h1>
               <p className={transitionStyles.resultsTrack} data-testid="results-track">{resultsTrackTitle} · {resultsModeLabel}</p>
               <p className={transitionStyles.resultsScore}>Điểm của bạn <strong data-testid="results-local-score">{visibleResults.stats.score.toLocaleString("vi-VN")}</strong></p>
@@ -771,8 +827,22 @@ export default function LiveMultiplayerGameplay(props: {
                 <div><dt>Miss</dt><dd>{visibleResults.stats.miss}</dd></div>
               </dl>
               <p className={transitionStyles.resultsCombo}>Combo cao nhất <strong>{visibleResults.stats.maxCombo}</strong></p>
-              <small>Chưa thể trở về cùng phòng chờ.</small>
-              <button type="button" onClick={() => window.location.assign("/rooms")}>Thoát ra danh sách phòng</button>
+              {resultsReturnEnabled ? (
+                <>
+                  <small data-testid="results-return-status" aria-live="polite">
+                    {currentReturnTiming?.intent ? "Đang đồng bộ trở về phòng…"
+                      : currentReturnTiming ? `Trở về phòng chờ sau ${currentReturnTiming.seconds}s` : "Đang hiển thị kết quả…"}
+                  </small>
+                  <button type="button" data-testid="results-return-button"
+                    disabled={!currentReturnTiming || currentReturnTiming.intent}
+                    onClick={() => requestResultsReturn(true)}>Về cùng phòng chờ</button>
+                </>
+              ) : (
+                <>
+                  <small>Chưa thể trở về cùng phòng chờ.</small>
+                  <button type="button" onClick={() => window.location.assign("/rooms")}>Thoát ra danh sách phòng</button>
+                </>
+              )}
             </div>
           </section>
         )}

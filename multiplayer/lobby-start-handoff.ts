@@ -13,6 +13,8 @@ import {
   type MatchLoadedAck,
   type MatchStartSession,
 } from "./match-start-protocol";
+import { createMatchManifest } from "./match-manifest";
+import { isReviewedAudioIdentity } from "./types";
 import { generateLobbyMatchSeed, matchManifestMatchesRoom } from "./lobby-match-freeze";
 import {
   beginRoomCountdown,
@@ -25,6 +27,7 @@ import type {
   RoomMatchStartBinding,
   RoomParticipant,
   RoomState,
+  ReviewedAudioIdentity,
 } from "./types";
 
 export function createRoomMatchStartBinding(
@@ -288,7 +291,9 @@ export function beginLobbyCountdown(
     beginServerClockSampling(session),
     serverNowMs,
   );
-  const binding = createRoomMatchStartBinding(countdownSession);
+  const base = createRoomMatchStartBinding(countdownSession);
+  const reviewedAudio = room.matchStart?.reviewedAudio;
+  const binding = reviewedAudio === undefined ? base : Object.freeze({ ...base, reviewedAudio });
   const nextRoom = beginRoomCountdown(room, binding);
   return { room: nextRoom, session: countdownSession, binding };
 }
@@ -363,4 +368,46 @@ export function beginCanonicalLobbyPreload(
   const matchStart = Object.freeze({ ...transition.binding, manifest });
   // No seed is published until the existing room CAS commits this snapshot.
   return { ...transition.room, matchStart };
+}
+
+
+/**
+ * Enrolled START only. The server supplies the proposed UUID, next generation
+ * and independently reviewed media. SQL rechecks allocation under room lock.
+ * Rebuild the roster from the canonical room, not a client-provided avatar list.
+ */
+export function beginReviewedLobbyPreload(
+  room: RoomState,
+  actorParticipantId: string,
+  draft: MatchManifest,
+  allocation: { matchId: string; startRevision: number; reviewedAudio: ReviewedAudioIdentity },
+  drawSeed: () => number = generateLobbyMatchSeed,
+): RoomState {
+  if (actorParticipantId !== room.hostParticipantId || !matchManifestMatchesRoom(draft, room)
+    || draft.manifestVersion !== 1 || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(allocation.matchId)
+    || !Number.isSafeInteger(allocation.startRevision) || allocation.startRevision < 1
+    || !isReviewedAudioIdentity(allocation.reviewedAudio)) {
+    throw new Error("Invalid reviewed START allocation.");
+  }
+  const manifest = createMatchManifest(room, {
+    matchId: allocation.matchId,
+    audioVersion: draft.content.audioVersion,
+    audioHash: draft.content.audioHash,
+    chartVersion: draft.content.chartVersion,
+    chartHash: draft.content.chartHash,
+    characterRuntimeVersion: draft.content.characterRuntimeVersion,
+    animationReleaseVersion: draft.content.animationReleaseVersion,
+    animationReleaseHash: draft.content.animationReleaseHash,
+    gameplayConfigVersion: draft.gameplay.configVersion,
+    gameplayConfigHash: draft.gameplay.configHash,
+    seed: 0, // replaced by the existing canonical server draw, never the client seed
+    bpmExact: draft.gameplay.bpmExact,
+    spaceStartMs: draft.gameplay.spaceStartMs,
+    sequenceCounts: draft.gameplay.sequenceCounts,
+    commandLengths: draft.gameplay.commandLengths,
+    finishRestTurns: draft.gameplay.finishRestTurns,
+  });
+  const next = beginCanonicalLobbyPreload(room, actorParticipantId, manifest, allocation.startRevision, drawSeed);
+  if (!next.matchStart) throw new Error("Reviewed START failed to bind.");
+  return { ...next, matchStart: Object.freeze({ ...next.matchStart, reviewedAudio: { ...allocation.reviewedAudio } }) };
 }

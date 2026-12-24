@@ -1,6 +1,6 @@
 import { setGuestReady } from "./room-state";
 import type { RoomTransportPayload } from "./transport";
-import type { RoomParticipant, RoomState } from "./types";
+import { isReviewedAudioIdentity, type RoomParticipant, type RoomState } from "./types";
 
 type RoomSnapshotPayload = Extract<RoomTransportPayload, { kind: "room-snapshot" }>;
 type ServerRoomSnapshotPayload = Extract<RoomTransportPayload, { kind: "server-room-snapshot" }>;
@@ -84,6 +84,60 @@ function validMatchStartBinding(room: RoomState) {
   });
 }
 
+function hasReviewedAudioField(binding: unknown): boolean {
+  return binding !== null && typeof binding === "object" && "reviewedAudio" in binding;
+}
+
+function validStrictMatchStartBinding(room: RoomState) {
+  const binding = room.matchStart ?? null;
+  if (room.status === "waiting") return binding === null;
+  if (!["preloading", "countdown", "playing", "results"].includes(room.status)) return false;
+  if (!binding || binding.protocolVersion !== 1) return false;
+  if (room.status === "preloading" && binding.phase !== "preloading") return false;
+  if ((room.status === "countdown" || room.status === "playing" || room.status === "results") && binding.phase !== "countdown") return false;
+  if (!binding.matchId || !Number.isSafeInteger(binding.startRevision) || binding.startRevision < 1) return false;
+  if (!Number.isSafeInteger(binding.roomRevision) || binding.roomRevision < 1) return false;
+  if (!(Number.isFinite(binding.safeLeadTimeMs) && binding.safeLeadTimeMs >= 3_000)) return false;
+  if (binding.roomRevision + 1 > room.revision) return false;
+
+  const startAtServerMs = binding.startAtServerMs ?? null;
+  if (binding.phase === "preloading" && startAtServerMs !== null) return false;
+  if (binding.phase === "countdown"
+    && (!Number.isSafeInteger(startAtServerMs) || (startAtServerMs as number) <= 0)) {
+    return false;
+  }
+
+  if (hasReviewedAudioField(binding) && (!Object.prototype.hasOwnProperty.call(binding, "reviewedAudio")
+    || room.status === "results" || !isReviewedAudioIdentity(binding.reviewedAudio)
+    || (startAtServerMs !== null && !Number.isSafeInteger(startAtServerMs + binding.reviewedAudio.durationMs)))) return false;
+
+  if (binding.manifest?.manifestVersion !== 1
+    || binding.manifest.matchId !== binding.matchId
+    || binding.manifest.roomId !== room.roomId
+    || binding.manifest.roomRevision !== binding.roomRevision) {
+    return false;
+  }
+
+  if (!Array.isArray(binding.manifest.participants)
+    || binding.manifest.participants.length !== room.participants.length) return false;
+  const manifestById = new Map(
+    binding.manifest.participants.map(participant => [participant.participantId, participant] as const),
+  );
+  if (manifestById.size !== binding.manifest.participants.length) return false;
+  return room.participants.every(participant => {
+    const frozen = manifestById.get(participant.participantId);
+    if (!frozen
+      || frozen.kind !== participant.kind
+      || frozen.role !== participant.role
+      || frozen.slotIndex !== participant.slotIndex) {
+      return false;
+    }
+    if (!["idle", "loading", "loaded", "failed"].includes(participant.loadState)) return false;
+    if (participant.kind === "bot" && participant.loadState !== "loaded") return false;
+    return room.status === "preloading" || participant.loadState === "loaded";
+  });
+}
+
 function participantMap(room: RoomState) {
   const map = new Map<string, RoomParticipant>();
   for (const participant of room.participants) {
@@ -104,7 +158,30 @@ function validOccupiedSlots(room: RoomState, participants: ReadonlyMap<string, R
   return room.participants.every(participant => occupiedIds.has(participant.participantId));
 }
 
+export function isStrictCanonicalRoomSnapshot(room: RoomState) {
+  if (!room || !room.roomId || !room.roomName || !Array.isArray(room.slots) || !Array.isArray(room.participants)) return false;
+  if (!Number.isSafeInteger(room.revision) || room.revision < 1) return false;
+  if (![2, 3, 4, 5, 6].includes(room.maxPlayers)) return false;
+  if (!validSlotIndexes(room)) return false;
+  if (!validStrictMatchStartBinding(room)) return false;
+
+  const participants = participantMap(room);
+  if (!participants || !validOccupiedSlots(room, participants)) return false;
+
+  const host = participants.get(room.hostParticipantId);
+  return Boolean(
+    host
+    && host.kind === "human"
+    && host.role === "host"
+    && host.readyState === "not-applicable",
+  );
+}
+
 export function isCanonicalRoomSnapshot(room: RoomState) {
+  // A reviewed binding opts into the strict validation. Missing fields are
+  // legacy data, including when the server rollout gate is OFF. A malformed
+  // reviewed field is never allowed to fall back to legacy validation.
+  if (hasReviewedAudioField(room?.matchStart)) return isStrictCanonicalRoomSnapshot(room);
   if (!room.roomId || !room.roomName) return false;
   if (!Number.isInteger(room.revision) || room.revision < 1) return false;
   if (![2, 3, 4, 5, 6].includes(room.maxPlayers)) return false;

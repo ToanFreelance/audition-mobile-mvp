@@ -61,11 +61,13 @@ export class WebAudioTransport {
   private sourceEndedNaturally = false;
   private musicVolume: number | null = null;
   private musicGain: GainNode | null = null;
+  private reviewedByteSha256: string | null = null;
 
   constructor(
     private url: string,
     context?: AudioContext,
     private fetchCache: RequestCache = "no-store",
+    private captureReviewedIdentity = false,
   ) {
     if (context) {
       if (context.state === "closed") throw new Error("Injected AudioContext is already closed.");
@@ -76,6 +78,16 @@ export class WebAudioTransport {
 
   get durationMs() {
     return (this.buffer?.duration ?? 0) * 1000;
+  }
+
+  /** Exact encoded bytes and actual decoded duration, checked before gated
+   * LOADED. Metadata fingerprints and URLs can never substitute for bytes. */
+  matchesReviewedAudio(identity: { sha256: string; durationMs: number }): boolean {
+    return Boolean(this.buffer && this.reviewedByteSha256 !== null
+      && /^[a-f0-9]{64}$/.test(identity.sha256)
+      && Number.isSafeInteger(identity.durationMs) && identity.durationMs > 0
+      && this.reviewedByteSha256 === identity.sha256
+      && Math.round(this.durationMs) === identity.durationMs);
   }
 
   get ready() {
@@ -154,11 +166,20 @@ export class WebAudioTransport {
       });
       if (!response.ok) throw new Error(`Audio HTTP ${response.status}`);
       const bytes = await response.arrayBuffer();
+      // Only an actual reviewed match needs the digest.
+      // Read the already loaded buffer in place, before decode detaches it;
+      // no extra fetch, media copy, retained bytes or generated music.
+      let sha256: string | null = null;
+      if (this.captureReviewedIdentity && globalThis.crypto?.subtle) {
+        const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes);
+        sha256 = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+      }
       // decodeAudioData may detach the input; bytes are not reused here.
       // Avoid allocating a second full audio ArrayBuffer on Safari.
       const decoded = await context.decodeAudioData(bytes);
       if (this.destroyed) return;
       this.buffer = decoded;
+      this.reviewedByteSha256 = sha256;
       this.offsetSeconds = Math.min(this.offsetSeconds, decoded.duration);
     })().finally(() => {
       this.preparing = null;
@@ -307,6 +328,7 @@ export class WebAudioTransport {
     this.stopSource();
     this.disconnectMusicGain();
     this.buffer = null;
+    this.reviewedByteSha256 = null;
     const context = this.context;
     this.context = null;
     if (this.ownsContext && context && context.state !== "closed") {

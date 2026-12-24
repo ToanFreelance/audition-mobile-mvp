@@ -64,6 +64,9 @@ export type WaitingRoomCalibrationLayout = Record<string, WaitingRoomCalibration
 
 type Props = {
   participants: readonly RoomParticipant[];
+  /** Authenticated presentation labels while parent keeps room read-only.
+   * Absence preserves the ordinary Waiting Room readiness badges. */
+  resultsReturnLabels?: ReadonlyMap<string, string>;
   slots: readonly RoomSlot[];
   roomId: string;
   stageId: string;
@@ -781,6 +784,7 @@ function setScale(node: StageNode, actorMultiplier: number, ringMultiplier = act
 
 export default function WaitingRoomStage3D({
   participants,
+  resultsReturnLabels,
   slots,
   roomId,
   stageId,
@@ -2767,6 +2771,8 @@ export default function WaitingRoomStage3D({
       <div className={styles.actorIdentities} data-testid="p56-participant-deck">
         {participants.map(participant => {
           const focused = participant.participantId === focusedParticipant?.participantId;
+          const resultLabel = resultsReturnLabels
+            ? resultsReturnLabels.get(participant.participantId) ?? "Đang đồng bộ" : undefined;
           return (
             <button
               className={`${styles.actorIdentity} ${focused ? styles.actorIdentityFocused : ""}`}
@@ -2785,7 +2791,7 @@ export default function WaitingRoomStage3D({
             >
               {participant.role === "host" ? <span className={styles.crown}>♛</span> : null}
               <strong>{participant.displayName}</strong>
-              {participant.role !== "host" ? (
+              {resultLabel ? <b className={styles.notReady}>{resultLabel}</b> : participant.role !== "host" ? (
                 <b className={statusClass(participant)}>{statusLabel(participant)}</b>
               ) : null}
             </button>

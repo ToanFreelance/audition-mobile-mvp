@@ -123,6 +123,18 @@ export type MatchManifest = {
   };
 };
 
+/** Independently reviewed encoded media identity; never the authored URL hash. */
+export type ReviewedAudioIdentity = { sha256: string; durationMs: number };
+
+export function isReviewedAudioIdentity(value: unknown): value is ReviewedAudioIdentity {
+  if (typeof value !== "object" || !value || Array.isArray(value)) return false;
+  const item = value as Record<string, unknown>;
+  return Object.keys(item).length === 2
+    && typeof item.sha256 === "string" && /^[a-f0-9]{64}$/.test(item.sha256)
+    && typeof item.durationMs === "number" && Number.isSafeInteger(item.durationMs)
+    && item.durationMs > 0 && item.durationMs <= Number.MAX_SAFE_INTEGER - 34_000;
+}
+
 export type RoomMatchStartBinding = {
   protocolVersion: 1;
   matchId: string;
@@ -137,4 +149,6 @@ export type RoomMatchStartBinding = {
    */
   startAtServerMs?: number | null;
   manifest: MatchManifest;
+  /** Present only on server-enrolled Q-G36 starts; no private receipt or incarnation. */
+  reviewedAudio?: ReviewedAudioIdentity;
 };

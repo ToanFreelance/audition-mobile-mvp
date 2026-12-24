@@ -1,0 +1,204 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import {
+  parseResultsReturnResponse,
+  type ReviewedAudioIdentity, type ResultsReturnScope, type ResultsReturnState,
+} from "../../multiplayer/results-return-contract";
+import type { RoomState } from "../../multiplayer/types";
+
+type Witness = ResultsReturnScope & { reviewedAudio: ReviewedAudioIdentity };
+type Journey = {
+  witness: Witness;
+  incarnation: string | null;
+  reportId: string;
+  returnId: string;
+  reconcile: { revision: number; id: string } | null;
+  intent: boolean;
+};
+type View = { witness: Witness; state: ResultsReturnState | null; intent: boolean };
+
+const sameTuple = (a: ResultsReturnScope, b: ResultsReturnScope) =>
+  a.roomId === b.roomId && a.actorParticipantId === b.actorParticipantId
+    && a.matchId === b.matchId && a.startRevision === b.startRevision && a.epochMs === b.epochMs;
+const sameMedia = (a: ReviewedAudioIdentity, b: ReviewedAudioIdentity) =>
+  a.sha256 === b.sha256 && a.durationMs === b.durationMs;
+const activeBinding = (room: RoomState, witness: Witness) =>
+  room.roomId === witness.roomId && room.matchStart?.matchId === witness.matchId
+    && room.matchStart.startRevision === witness.startRevision
+    && room.matchStart.startAtServerMs === witness.epochMs
+    && Boolean(room.matchStart.reviewedAudio && sameMedia(room.matchStart.reviewedAudio, witness.reviewedAudio))
+    && room.participants.some(member => member.kind === "human" && member.participantId === witness.actorParticipantId)
+    && (room.status === "playing" || room.status === "countdown");
+// A waiting snapshot may precede our own authenticated receipt (e.g. lost reply).
+// It permits historical readback ONLY, never an old-match mutation.
+const retiredReadback = (room: RoomState, witness: Witness) =>
+  room.roomId === witness.roomId && room.status === "waiting" && !room.matchStart
+    && room.participants.some(member => member.kind === "human" && member.participantId === witness.actorParticipantId);
+
+async function requestState(journey: Journey, action: "results-state" | "results-report" | "results-return" | "results-reconcile",
+  signal: AbortSignal, state?: ResultsReturnState) {
+  const { reviewedAudio: _, ...scope } = journey.witness;
+  void _;
+  const txn = action === "results-state" ? {} : {
+    incarnation: journey.incarnation,
+    expectedRevision: state?.snapshotRevision,
+    requestId: action === "results-report" ? journey.reportId : action === "results-return"
+      ? journey.returnId : journey.reconcile?.id,
+  };
+  const response = await fetch("/api/multiplayer/room", {
+    method: "POST", cache: "no-store", credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    signal, body: JSON.stringify({ action, ...scope, ...txn }),
+  });
+  if (!response.ok) return null; // conflicts/errors require scoped read-back; never infer success
+  return parseResultsReturnResponse(await response.json(), scope);
+}
+
+/**
+ * A single in-memory, exact-epoch journey is born ONLY from the gameplay
+ * natural-end callback. Read before every mutation; lost responses retain
+ * the same requestId and incarnation. No automatic abandonment, no raw
+ * browser timestamps, no economic authority.
+ */
+export function useResultsReturn(roomRef: RefObject<RoomState>, room: RoomState,
+  actorId: string | undefined, adopt: (snapshot: RoomState) => void) {
+  const journeyRef = useRef<Journey | null>(null);
+  const adoptRef = useRef(adopt);
+  adoptRef.current = adopt;
+  const [view, setView] = useState<View | null>(null);
+  const [generation, setGeneration] = useState(0);
+  const wakeRef = useRef<(() => void) | null>(null);
+  const acceptsActor = useRef(actorId);
+  acceptsActor.current = actorId;
+
+  const observeNaturalEnd = useCallback((witness: Witness) => {
+    if (!activeBinding(roomRef.current, witness)
+      || acceptsActor.current !== witness.actorParticipantId) return;
+    const old = journeyRef.current;
+    if (old && sameTuple(old.witness, witness)) return;
+    if (typeof crypto.randomUUID !== "function") return;
+    const journey: Journey = {
+      witness, incarnation: null, reportId: crypto.randomUUID(), returnId: crypto.randomUUID(),
+      reconcile: null, intent: false,
+    };
+    journeyRef.current = journey;
+    setView({ witness, state: null, intent: false });
+    setGeneration(value => value + 1);
+  }, [roomRef]);
+
+  const requestReturn = useCallback((witness: Witness) => {
+    const journey = journeyRef.current;
+    if (!journey || !sameTuple(journey.witness, witness) || journey.intent) return;
+    if (!activeBinding(roomRef.current, witness) && !retiredReadback(roomRef.current, witness)) return;
+    journey.intent = true;
+    setView(current => current && sameTuple(current.witness, witness)
+      ? { ...current, intent: true } : current);
+    wakeRef.current?.();
+  }, [roomRef]);
+
+  useEffect(() => {
+    const journey = journeyRef.current;
+    if (!journey) return;
+    const { witness } = journey;
+    let disposed = false;
+    let busy = false;
+    let finished = false;
+    let timer: number | undefined;
+    let controller: AbortController | null = null;
+    let lastPhase: ResultsReturnState["phase"] | null = null;
+    const valid = () => !disposed && journeyRef.current === journey
+      && acceptsActor.current === witness.actorParticipantId
+      && (activeBinding(roomRef.current, witness) || retiredReadback(roomRef.current, witness));
+    const eligible = () => navigator.onLine !== false && document.visibilityState === "visible";
+    const apply = (response: Awaited<ReturnType<typeof requestState>>) => {
+      if (!valid() || !response || !sameMedia(response.state.reviewedAudio, witness.reviewedAudio)
+        || response.snapshot.revision !== response.state.snapshotRevision
+        || response.snapshot.revision < roomRef.current.revision
+        || !response.snapshot.participants.some(p => p.kind === "human" && p.participantId === witness.actorParticipantId)
+        || (!activeBinding(response.snapshot, witness) && !retiredReadback(response.snapshot, witness))
+        || (retiredReadback(response.snapshot, witness) && response.state.phase !== "returned")) return null;
+      const state = response.state;
+      // Never upgrade a stale intent to a different per-join incarnation.
+      if (journey.incarnation !== null && journey.incarnation !== state.incarnation) {
+        finished = true;
+        return null;
+      }
+      if ((lastPhase === "reported" && state.phase === "pending")
+        || (lastPhase === "returned" && state.phase !== "returned")) return null;
+      journey.incarnation = state.incarnation;
+      lastPhase = state.phase;
+      adoptRef.current(response.snapshot);
+      setView({ witness, state, intent: journey.intent });
+      if (retiredReadback(response.snapshot, witness) && state.phase === "returned") finished = true;
+      return state;
+    };
+    const schedule = (delay: number) => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      if (!finished && valid()) timer = window.setTimeout(() => { void cycle(); }, delay);
+    };
+    const cycle = async () => {
+      if (busy || finished || !valid() || !eligible()) return;
+      if (timer !== undefined) window.clearTimeout(timer);
+      busy = true;
+      controller = new AbortController();
+      const signal = controller.signal;
+      const timeout = window.setTimeout(() => controller?.abort(), 8_000);
+      let healthy = false;
+      try {
+        // Every uncertain receipt, poll, foreground event or CAS race reads
+        // authenticated scope before deciding whether any mutation is needed.
+        let state = apply(await requestState(journey, "results-state", signal));
+        if (!state || !valid()) return;
+        healthy = true;
+        if (finished || !activeBinding(roomRef.current, witness) || roomRef.current.status !== "playing"
+          || state.snapshotRevision !== roomRef.current.revision || !eligible()) return;
+        if (state.phase === "pending") {
+          state = apply(await requestState(journey, "results-report", signal, state));
+          if (!state || !valid()) return;
+        }
+        if (finished || !activeBinding(roomRef.current, witness)
+          || state.snapshotRevision !== roomRef.current.revision || !eligible()) return;
+        if (state.phase === "reported" && journey.intent) {
+          apply(await requestState(journey, "results-return", signal, state));
+          return;
+        }
+        if (state.phase === "reported" || state.phase === "returned") {
+          // Only server-owned deadlines and accepted reports are eligible.
+          // New request ID per canonical revision, retained on lost response.
+          if (journey.reconcile?.revision !== state.snapshotRevision) {
+            journey.reconcile = { revision: state.snapshotRevision, id: crypto.randomUUID() };
+          }
+          const reconciled = apply(await requestState(journey, "results-reconcile", signal, state));
+          if (reconciled) journey.reconcile = null; // a confirmed no-due response is not a permanent latch
+        }
+      } catch {
+        // No raw credentials, identifiers or server errors in local presentation/logs.
+      } finally {
+        window.clearTimeout(timeout);
+        controller = null;
+        busy = false;
+        if (valid() && !finished && eligible()) schedule(healthy ? 4_000 : 8_000);
+      }
+    };
+    const wake = () => { if (eligible()) void cycle(); };
+    wakeRef.current = wake;
+    document.addEventListener("visibilitychange", wake);
+    for (const event of ["online", "focus", "pageshow"]) window.addEventListener(event, wake);
+    wake();
+    return () => {
+      disposed = true;
+      controller?.abort();
+      if (timer !== undefined) window.clearTimeout(timer);
+      if (wakeRef.current === wake) wakeRef.current = null;
+      document.removeEventListener("visibilitychange", wake);
+      for (const event of ["online", "focus", "pageshow"]) window.removeEventListener(event, wake);
+    };
+  }, [generation, roomRef, actorId]);
+
+  // Realtime snapshots are hints only; read authenticated projection again.
+  useEffect(() => { wakeRef.current?.(); }, [room.revision, room.status]);
+  const current = view && actorId === view.witness.actorParticipantId
+    && (activeBinding(room, view.witness) || retiredReadback(room, view.witness)) ? view : null;
+  return { current, observeNaturalEnd, requestReturn };
+}

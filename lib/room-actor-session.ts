@@ -63,6 +63,7 @@ export function claimedRoomActor(body: Record<string, unknown>): string | null {
     case "preload-loading": case "preload-failed": case "loaded":
     case "cancel-preload": case "leave-preload":
     case "issue-countdown": case "enter-playing":
+    case "results-state": case "results-report": case "results-return": case "results-reconcile":
       return typeof body.actorParticipantId === "string" ? body.actorParticipantId : null;
     default: return null;
   }
