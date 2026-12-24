@@ -9,7 +9,8 @@ concurrency:
   cancel-in-progress: false
 jobs:
   player:
-    if: github.repository_id == '1346275720' && github.ref == 'refs/heads/pc1-preview/dm37-qa-b920bc8' && github.event_name == 'push' && github.event.deleted == false && github.event.head_commit.message == 'qa: bounded dm16 dm17 normal ui' && github.run_attempt == 1
+    if: >-
+      github.repository_id == '1346275720' && github.ref == 'refs/heads/pc1-preview/dm37-qa-b920bc8' && github.event_name == 'push' && github.event.deleted == false && github.event.head_commit.message == 'qa: bounded dm16 dm17 normal ui' && github.run_attempt == 1
     strategy:
       fail-fast: false
       matrix:
