@@ -114,6 +114,7 @@ export type PublishedDanceLibraryResult = {
 };
 
 let cachedPublishedDanceRelease: LoadedPublishedDanceRelease | null = null;
+const pendingPublishedDanceReleases = new Map<number, Promise<LoadedPublishedDanceRelease | null>>();
 
 export function publishedDanceReleaseCacheKey(releaseVersion: number): string {
   return (USE_QA_ANIMATION_PROJECTION ? "qa-animation-full-release:" : "animation-full-release:") + releaseVersion;
@@ -158,6 +159,28 @@ export async function loadPublishedDanceRelease(
     return cachedPublishedDanceRelease;
   }
 
+  if (!forceRefresh && frozenReleaseVersion !== undefined) {
+    const pending = pendingPublishedDanceReleases.get(frozenReleaseVersion);
+    if (pending) return pending;
+
+    const task: Promise<LoadedPublishedDanceRelease | null> = loadPublishedDanceReleaseUncached(
+      forceRefresh, frozenReleaseVersion,
+    ).finally(() => {
+      if (pendingPublishedDanceReleases.get(frozenReleaseVersion) === task) {
+        pendingPublishedDanceReleases.delete(frozenReleaseVersion);
+      }
+    });
+    pendingPublishedDanceReleases.set(frozenReleaseVersion, task);
+    return task;
+  }
+
+  return loadPublishedDanceReleaseUncached(forceRefresh, frozenReleaseVersion);
+}
+
+async function loadPublishedDanceReleaseUncached(
+  forceRefresh: boolean,
+  frozenReleaseVersion?: number,
+): Promise<LoadedPublishedDanceRelease | null> {
   try {
     let expectedReleaseVersion: number | null = frozenReleaseVersion ?? null;
     let bundleJson: unknown;

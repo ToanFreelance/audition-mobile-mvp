@@ -85,7 +85,12 @@ export async function POST(request: NextRequest) {
   const password = input.password;
   if (!/^\S+@\S+\.\S+$/.test(email) || email.length > 254
     || typeof password !== "string" || password.length < 8 || password.length > 128) {
-    return json({ error: "Email không hợp lệ hoặc mật khẩu phải dài 8–128 ký tự." }, 400);
+    return json({ error: action === "register"
+      ? "Email không hợp lệ hoặc mật khẩu phải có ít nhất 8 ký tự và tối đa 72 byte UTF-8."
+      : "Email không hợp lệ hoặc mật khẩu phải dài 8–128 ký tự." }, 400);
+  }
+  if (action === "register" && new TextEncoder().encode(password).byteLength > 72) {
+    return json({ error: "Mật khẩu mới tối đa 72 byte UTF-8; ký tự có dấu có thể chiếm nhiều byte." }, 400);
   }
   try {
     const path = action === "register"

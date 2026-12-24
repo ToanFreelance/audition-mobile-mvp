@@ -151,6 +151,10 @@ export default function AccountAuthScreen({ recoveryEnabled = false }: { recover
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
+    if (mode === "register" && new TextEncoder().encode(password).byteLength > 72) {
+      setMessage(""); setError("Mật khẩu mới tối đa 72 byte UTF-8; ký tự có dấu có thể chiếm nhiều byte.");
+      return;
+    }
     setBusy(true); setError(""); setMessage("");
     try {
       const result = await authRequest({ action: mode, email, password });

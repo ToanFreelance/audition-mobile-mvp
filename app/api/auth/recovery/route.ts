@@ -92,8 +92,11 @@ export async function POST(request: NextRequest) {
 
   if (data.action !== "reset") return json({ error: "Thao tác không hợp lệ." }, 400);
   const password = data.password;
-  if (typeof password !== "string" || password.length < 8 || password.length > 128) {
-    return json({ error: "Mật khẩu phải dài 8–128 ký tự." }, 400);
+  if (typeof password !== "string" || password.length < 8) {
+    return json({ error: "Mật khẩu phải dài ít nhất 8 ký tự." }, 400);
+  }
+  if (new TextEncoder().encode(password).byteLength > 72) {
+    return json({ error: "Mật khẩu mới tối đa 72 byte UTF-8; ký tự có dấu có thể chiếm nhiều byte." }, 400);
   }
   const code = data.code;
   const state = readRecoveryState(request.cookies.get(recoveryCookie)?.value, key);

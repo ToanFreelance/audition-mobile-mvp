@@ -46,6 +46,10 @@ export default function AccountRecoveryScreen() {
       setError("Hai mật khẩu chưa khớp.");
       return;
     }
+    if (code && new TextEncoder().encode(password).byteLength > 72) {
+      setError("Mật khẩu mới tối đa 72 byte UTF-8; ký tự có dấu có thể chiếm nhiều byte.");
+      return;
+    }
     setBusy(true);
     const reset = Boolean(code);
     try {
@@ -88,7 +92,7 @@ export default function AccountRecoveryScreen() {
           </button>
         </form>
       )}
-      {code && <p className={styles.notice}><EntryGlyph kind="lock" />Mật khẩu mới phải dài từ 8 đến 128 ký tự.</p>}
+      {code && <p className={styles.notice}><EntryGlyph kind="lock" />Mật khẩu mới ít nhất 8 ký tự, tối đa 72 byte UTF-8.</p>}
       {sent && <p role="status" className={styles.notice}>Nếu email thuộc tài khoản đủ điều kiện, liên kết sẽ được gửi. Hãy kiểm tra hộp thư đến và thư rác. Bạn có thể gửi lại sau 30 giây.</p>}
       {error && <p role="alert" className={styles.error}>{error}</p>}
       <div className={styles.links}>
