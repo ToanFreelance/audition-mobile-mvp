@@ -586,6 +586,7 @@ function LegacyWaitingRoomPanel({
   const [gameplaySchedule, setGameplaySchedule] = useState<ScheduledGameplay | null>(null);
   const [gameplayPresentationJudgement, setGameplayPresentationJudgement] = useState<MultiplayerGameplayJudgementEvent | null>(null);
   const [gameplayHandoffError, setGameplayHandoffError] = useState<string | null>(null);
+  const [lateMountedAudio,setLateMountedAudio]=useState<{key:string;lateByMs:number}|null>(null);
   const [audioActivationNonce, setAudioActivationNonce] = useState(0);
   const [gameplayAudioContextState, setGameplayAudioContextState] =
     useState<AudioContextState | null>(null);
@@ -632,6 +633,7 @@ function LegacyWaitingRoomPanel({
   const preloadedScoringRef=useRef<{sessionKey:string;capability:FrozenScoringCapability}|null>(null);
   const gameplayAudioPrepareAttemptRef = useRef<string | null>(null);
   const gameplayScheduleAttemptRef = useRef<string | null>(null);
+  const terminalLateMountedAudioKeyRef = useRef<string | null>(null);
   // Track the immutable epoch independently of React effect dependencies.
   // Realtime updates, resampling and explicit audio gestures must not cancel
   // an in-flight source.start() for the SAME match/epoch.
@@ -1533,6 +1535,9 @@ function LegacyWaitingRoomPanel({
     && matchStartSession?.startAtServerMs != null
     ? `${matchStartSessionKey}:${matchStartSession.startAtServerMs}`
     : null;
+  // Terminal only for this exact missed mounted V2 epoch, never a new match.
+  const activeLateMountedAudio=matchStartSessionKey&&matchStartSession?.startAtServerMs!=null
+    &&lateMountedAudio?.key===`${matchStartSessionKey}:${matchStartSession.startAtServerMs}`?lateMountedAudio:null;
   // Own canonical return (including a historical readback after the last
   // actor resolves) releases only this exact old local runtime/transport.
   // Ordinary roster revisions or pending reports never stop audio.
@@ -1916,6 +1921,7 @@ function LegacyWaitingRoomPanel({
   };
 
   const activateGameplayAudioFromGesture = () => {
+    if(activeLateMountedAudio)return false; // An elapsed shared epoch cannot be retried or cleared.
     try {
       let context = gameplayAudioContextRef.current;
       if (!context || context.state === "closed") {
@@ -2526,7 +2532,7 @@ function LegacyWaitingRoomPanel({
     // matchStartSession object. RoomState revision / presence changes must
     // never cancel scheduling mid-flight while keeping the attempt latch.
     const attemptKey = `${matchStartSessionKey}:${matchStartSession.startAtServerMs}`;
-    if (gameplayScheduleAttemptRef.current === attemptKey) return;
+    if (terminalLateMountedAudioKeyRef.current === attemptKey || gameplayScheduleAttemptRef.current === attemptKey) return;
     const canonicalStartBinding=roomRef.current.matchStart;
     const offered=canonicalStartBinding?.manifest.gameplay.scoringVersion!==undefined;
     gameplayScheduleAttemptRef.current = attemptKey;
@@ -2541,18 +2547,30 @@ function LegacyWaitingRoomPanel({
     let scheduledRuntime: MultiplayerGameplayRuntime | null = null;
     let retainedScoringPin:ScheduledGameplay["retainedScoringPin"]=null;
     void (async()=>{
-      const freshScoring=offered&&mountedControl?await mountedControl.refreshScoringEvidence():null;
-      if(abandoned())return null;
-      const previous=preloadedScoringRef.current;
-      if(offered&&(!freshScoring||freshScoring.snapshot!==roomRef.current||!reviewedScheduleCurrent()
-        ||previous?.sessionKey!==matchStartSessionKey))throw new Error("COUNTDOWN · Chưa xác minh được quyền và cấu hình điểm của trận.");
-      const scheduledScoringCapability=offered&&mountedControl&&freshScoring&&previous
-        ?mintMountedScoringCapability({read:()=>{
-          const live=mountedControl.scoringEvidence();
-          return live?.snapshot===freshScoring.snapshot&&live.proof===freshScoring.proof?live:null;
-        },current:roomRef.current,actorId:syncOptions.participantId,transport:prepared.transport,
-          previous:previous.capability}):null;
-      if(offered&&!scheduledScoringCapability)throw new Error("COUNTDOWN · Cấu hình điểm hoặc âm thanh đã kiểm duyệt không còn khớp.");
+      let scheduledScoringCapability:FrozenScoringCapability|null=null;
+      if(offered){
+        const control=mountedControl,previous=preloadedScoringRef.current;
+        if(!control||previous?.sessionKey!==matchStartSessionKey||!reviewedScheduleCurrent())
+          throw new Error("COUNTDOWN · Chưa xác minh được quyền và cấu hình điểm của trận.");
+        const mint=(e:ReturnType<typeof control.scoringEvidence>)=>{
+          if(!e||abandoned()||preloadedScoringRef.current!==previous||e.snapshot!==roomRef.current||!reviewedScheduleCurrent())return null;
+          // The mint itself verifies the signed phase, exact same-document
+          // owner, actual media and previous immutable capability + epoch.
+          return mintMountedScoringCapability({read:()=>{
+            const live=control.scoringEvidence();
+            return live?.snapshot===e.snapshot&&live.proof===e.proof?live:null;
+          },current:roomRef.current,actorId:syncOptions.participantId,transport:prepared.transport,previous:previous.capability});
+        };
+        // Existing ACK-proven signed canonical countdown may already be current.
+        // Only an unavailable exact mint needs one bounded fresh read.
+        scheduledScoringCapability=mint(control.scoringEvidence());
+        if(!scheduledScoringCapability){
+          const fresh=await control.refreshScoringEvidence();
+          if(abandoned())return null;
+          scheduledScoringCapability=mint(fresh);
+        }
+        if(!scheduledScoringCapability)throw new Error("COUNTDOWN · Cấu hình điểm hoặc âm thanh đã kiểm duyệt không còn khớp.");
+      }
       selectFrozenScoringVersion(matchStartSession.manifest,scheduledScoringCapability,{actorId:syncOptions.participantId,phase:"countdown",epochMs:matchStartSession.startAtServerMs});
       const candidateScoringPin=sealedScoringPin(scheduledScoringCapability);
       retainedScoringPin=candidateScoringPin?.scoringVersion==="danceup-scoring-v2"
@@ -2603,6 +2621,10 @@ function LegacyWaitingRoomPanel({
         return;
       }
       if (result.status === "late") {
+        if(offered&&mountedControl){
+          terminalLateMountedAudioKeyRef.current=attemptKey;
+          setLateMountedAudio({key:attemptKey,lateByMs:result.plan.lateByMs});
+        }
         setGameplayHandoffError(
           `Shared start epoch is already late by ${Math.round(result.plan.lateByMs)} ms; epoch was not moved.`,
         );
@@ -4235,7 +4257,12 @@ function LegacyWaitingRoomPanel({
           <div className={`${styles.preloadOverlay} ${styles.stageLaunchOverlay}`} data-testid="preload-overlay"
             role="dialog" aria-modal="true" aria-label="Đang chuẩn bị trận đấu">
           <StageLaunchArtwork />
-          <PreparingStagePanel
+          {activeLateMountedAudio?<section className={styles.preloadBanner} role="alert" data-testid="mounted-audio-late-terminal">
+            <h2>ĐÃ LỠ MỐC BẮT ĐẦU</h2>
+            <p>Thiết bị vào nhịp muộn {Math.round(activeLateMountedAudio.lateByMs)} ms. Trận này không thể phát lại từ đầu hoặc đổi giờ bắt đầu.</p>
+            <p>Không gửi kết thúc hoặc điểm thay cho lượt chơi chưa thực hiện. Phòng vẫn theo trạng thái máy chủ.</p>
+            <a className={styles.preloadAudioButton} href="/rooms">QUAY LẠI SẢNH</a>
+          </section>:<PreparingStagePanel
             phase={room.status === "playing" ? "playing" : room.status === "countdown" ? "countdown" : "preloading"}
             room={room} session={matchStartSession}
             localParticipantId={syncOptions?.participantId ?? viewer.participantId}
@@ -4378,7 +4405,7 @@ function LegacyWaitingRoomPanel({
                   onClick={() => void recoverRoomSyncRef.current?.()}>ĐỒNG BỘ LẠI PHÒNG</button>
               </div>
             )}
-          </PreparingStagePanel>
+          </PreparingStagePanel>}
           </div>
         )}
 

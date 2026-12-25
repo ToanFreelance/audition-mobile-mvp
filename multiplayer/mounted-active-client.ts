@@ -3,6 +3,7 @@
 // snapshot only supplies presentation after an exact second signed read.
 import {MOUNTED_ACTIVE_CONTROL_RELEASED,type ActiveAdmissionProof} from "./mounted-active-wire";
 import type {OwnPin} from "./mounted-waiting-gate";
+import type {NaturalResultReadScope} from "./results-return-contract";
 export const mountedActiveClientReleased=()=>Boolean(MOUNTED_ACTIVE_CONTROL_RELEASED);
 type Phase=ActiveAdmissionProof["phase"];
 type Match=NonNullable<ActiveAdmissionProof["match"]>;
@@ -159,8 +160,8 @@ export function receiptMatchesPhase(r:MountedActiveReceipt,p:ActiveAdmissionProo
 }
 
 type ActiveMutationPorts<S extends ActiveSnapshot>={
- pin:()=>OwnPin|null;current:(pin:OwnPin)=>boolean;readVerified:()=>Promise<Verified<S>|null>;
- send:(q:MountedActiveRequest)=>Promise<unknown>;
+ pin:()=>OwnPin|null;current:(pin:OwnPin)=>boolean;readVerified:(signal?:AbortSignal)=>Promise<Verified<S>|null>;
+ send:(q:MountedActiveRequest,signal?:AbortSignal)=>Promise<unknown>;
  // Only real active-stage owner can enable this. It is false in current
  // mounted WAITING-only Entry, so START cannot strand a frozen match.
  ready:()=>boolean;
@@ -171,24 +172,24 @@ export function createMountedActiveMutation<S extends ActiveSnapshot>(ports:Acti
  let generation=0,busy=false,original:MountedActiveRequest|null=null,owner:OwnPin|null=null;
  const invalidate=()=>{generation++;busy=false;original=null;owner=null};
  const current=(n:number,pin:OwnPin)=>n===generation&&ports.current(pin);
- async function mutate(payload:Record<string,unknown>,requestId:string,commit?:(result:{snapshot:S;proof:ActiveAdmissionProof;receipt:MountedActiveReceipt;results?:unknown})=>boolean){
-  if(!ports.ready()||busy||original||payload.action==="leave-preload")return null;
+ async function mutate(payload:Record<string,unknown>,requestId:string,commit?:(result:{snapshot:S;proof:ActiveAdmissionProof;receipt:MountedActiveReceipt;results?:unknown})=>boolean,signal?:AbortSignal){
+  if(signal?.aborted||!ports.ready()||busy||original||payload.action==="leave-preload")return null;
   const pin=ports.pin();if(!pin||!ports.current(pin))return null;
   const n=++generation;busy=true;
   try{
-   const before=await ports.readVerified();
-   if(!current(n,pin)||!ports.ready()||!before)return null;
+   const before=await ports.readVerified(signal);
+   if(signal?.aborted||!current(n,pin)||!ports.ready()||!before)return null;
    const request=makeMountedActiveRequest(payload,before.proof,pin,requestId,m=>ports.validateManifest(m,before.snapshot));
    if(!request)return null;
    // Save immutable original before any potentially committing request.
    const retained=structuredClone(request);original=retained;owner=pin;
-   const raw=await ports.send(retained);
-   if(!current(n,pin)||original!==retained||!ports.ready())return null;
+   const raw=await ports.send(retained,signal);
+   if(signal?.aborted||!current(n,pin)||original!==retained||!ports.ready())return null;
    const receipt=parseMountedActiveReceipt(raw,retained);
    if(!receipt||receipt.disposition!=="active")return null;
    if(retained.operation.startsWith("results-")&&!ports.validateNatural?.(retained,receipt.receipt,receipt.results))return null;
-   const after=await ports.readVerified();
-   if(!current(n,pin)||original!==retained||!ports.ready()||!after||!receiptMatchesPhase(receipt.receipt,after.proof))return null;
+   const after=await ports.readVerified(signal);
+   if(signal?.aborted||!current(n,pin)||original!==retained||!ports.ready()||!after||!receiptMatchesPhase(receipt.receipt,after.proof))return null;
    const result={snapshot:after.snapshot,proof:after.proof,receipt:receipt.receipt,results:receipt.results};
    if(commit&&!commit(result))return null;
    if(!current(n,pin)||original!==retained)return null;
@@ -220,6 +221,33 @@ export function createMountedActiveMutation<S extends ActiveSnapshot>(ports:Acti
    original=null;owner=null;return true;
   }catch{return false;}finally{if(n===generation)busy=false;}
  }
+ // Same natural journey may resolve only an exact active retained original.
+ // A diagnostic lookup is read-only; historical/unknown stays blocked.
+ function naturalOriginal(scope:NaturalResultReadScope){
+  const q=original,pin=owner,c=scope.recovery;
+  if(busy||!q||!pin||!c||!ports.current(pin)||!q.match||q.roomId!==scope.roomId||pin.actorId!==scope.actorParticipantId
+   ||q.incarnation!==c.incarnation||pin.incarnation!==c.incarnation||q.match.matchId!==scope.matchId
+   ||q.generation!==scope.startRevision||q.match.startRevision!==scope.startRevision||q.match.epochMs!==scope.epochMs)return null;
+  const expected=q.operation==="results-report"?c.reportId:q.operation==="results-return"?c.returnId:q.operation==="results-reconcile"?c.reconcileId:null;
+  return expected===q.requestId?{q,pin}:null;
+ }
+ async function recoverNatural<T>(scope:NaturalResultReadScope,signal:AbortSignal,
+   inspect:(q:MountedActiveRequest,r:MountedActiveReceipt)=>Promise<{value:T;verified:Verified<S>}|null>,
+   accept:(x:{value:T;verified:Verified<S>})=>boolean):Promise<T|null>{
+  const retained=naturalOriginal(scope);if(!retained||signal.aborted)return null;
+  const {q,pin}=retained,n=++generation;busy=true;
+  const valid=()=>!signal.aborted&&current(n,pin)&&original===q&&owner===pin;
+  try{
+   const lookup={...q,mode:"reconcile" as const};const raw=await ports.send(lookup,signal);
+   if(!valid())return null;
+   const result=parseMountedActiveReceipt(raw,lookup);
+   if(!result||result.disposition!=="active")return null;
+   const inspected=await inspect(q,result.receipt);
+   if(!valid()||!inspected||!receiptMatchesPhase(result.receipt,inspected.verified.proof))return null;
+   if(!accept(inspected)||!valid())return null;
+   original=null;owner=null;return inspected.value;
+  }catch{return null;}finally{if(n===generation)busy=false;}
+ }
  async function reconcile(){
   if(busy||!original||!owner||!ports.current(owner))return null;
   const q=original,pin=owner,n=++generation;busy=true;
@@ -230,5 +258,5 @@ export function createMountedActiveMutation<S extends ActiveSnapshot>(ports:Acti
    return parseMountedActiveReceipt(raw,lookup);
   }catch{return null;}finally{if(n===generation)busy=false;}
  }
- return {mutate,leavePreload,reconcile,invalidate,unknown:()=>original!==null,blocked:()=>busy||original!==null};
+ return {mutate,leavePreload,reconcile,recoverNatural,canRecoverNatural:(scope:NaturalResultReadScope)=>!!naturalOriginal(scope),invalidate,unknown:()=>original!==null,blocked:()=>busy||original!==null};
 }

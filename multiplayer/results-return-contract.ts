@@ -6,6 +6,11 @@ export type { ReviewedAudioIdentity } from "./types";
 
 export type ResultsReturnTuple = { matchId: string; startRevision: number; epochMs: number };
 export type ResultsReturnScope = ResultsReturnTuple & { roomId: string; actorParticipantId: string };
+// Local natural journey only. Never serialized in a result request.
+export type NaturalResultReadScope = ResultsReturnScope & { reviewedAudio: ReviewedAudioIdentity; recovery?: { incarnation:string; reportId:string; returnId:string; reconcileId:string|null } };
+// Internal dispatcher-to-journey metadata after definitive compare-clear only.
+// Not part of parseResultsReturnResponse or any HTTP request/response wire.
+export type NaturalResultReadResponse = {snapshot:RoomState;state:ResultsReturnState;recoveredOriginal?:{operation:"results-reconcile";requestId:string}};
 export type ResultsReturnState = ResultsReturnScope & {
   reviewedAudio: ReviewedAudioIdentity;
   incarnation: string;

@@ -42,7 +42,9 @@ export function stampReviewedScoringAtStart(next:RoomState,policy:unknown,metada
   ||!b.reviewedAudio||!matchesReviewedScoringPolicy(b.manifest,b.reviewedAudio,policy)
   ||!isV2WirePreflightEligible(b.manifest,b.reviewedAudio))throw Error("Reviewed scoring policy unavailable.");
  const manifest=Object.freeze({...b.manifest,gameplay:Object.freeze({...b.manifest.gameplay,scoringVersion:"danceup-scoring-v2"})});
- return {...next,matchStart:Object.freeze({...b,manifest})};
+ // Only this reviewed mounted V2 allocator chooses the longer immutable
+ // lead. The existing final 3/2/1 presentation still derives from the epoch.
+ return {...next,matchStart:Object.freeze({...b,manifest,safeLeadTimeMs:15_000})};
 }
 /** Exact SQL capability envelope. Sender capability must be actual V2 engine
  * readiness from supported local scorer, never synthesized merely from marker.

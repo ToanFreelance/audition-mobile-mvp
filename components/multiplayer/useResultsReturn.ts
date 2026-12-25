@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import {
   parseResultsReturnResponse,
-  type ReviewedAudioIdentity, type ResultsReturnScope, type ResultsReturnState,
+  type ReviewedAudioIdentity, type ResultsReturnScope, type ResultsReturnState, type NaturalResultReadScope, type NaturalResultReadResponse,
 } from "../../multiplayer/results-return-contract";
 import type { RoomState } from "../../multiplayer/types";
 
@@ -63,7 +63,7 @@ async function requestState(journey: Journey, action: "results-state" | "results
  */
 export function useResultsReturn(roomRef: RefObject<RoomState>, room: RoomState,
   actorId: string | undefined, adopt: (snapshot: RoomState) => void,
-  mounted?: { readNaturalResult:(scope:ResultsReturnScope,signal:AbortSignal)=>Promise<ReturnType<typeof parseResultsReturnResponse>>;
+  mounted?: { readNaturalResult:(scope:NaturalResultReadScope,signal:AbortSignal)=>Promise<NaturalResultReadResponse|null>;
   mutateNaturalResult:(scope:ResultsReturnScope,action:"results-report"|"results-return"|"results-reconcile",incarnation:string,expectedRevision:number,requestId:string,signal:AbortSignal)=>Promise<ReturnType<typeof parseResultsReturnResponse>> }) {
   const journeyRef = useRef<Journey | null>(null);
   const adoptRef = useRef(adopt);
@@ -105,8 +105,8 @@ export function useResultsReturn(roomRef: RefObject<RoomState>, room: RoomState,
     const { witness } = journey;
     // Mounted owner is sole result reader and writer; existing actual
     // natural-end journey IDs retained, no raw legacy route fallback.
-    const request = (action: Parameters<typeof requestState>[1], signal:AbortSignal, state?:ResultsReturnState) =>
-      mounted ? action==="results-state" ? mounted.readNaturalResult(witness,signal)
+    const request = (action: Parameters<typeof requestState>[1], signal:AbortSignal, state?:ResultsReturnState):Promise<NaturalResultReadResponse|null> =>
+      mounted ? action==="results-state" ? mounted.readNaturalResult({...witness,...(journey.incarnation?{recovery:{incarnation:journey.incarnation,reportId:journey.reportId,returnId:journey.returnId,reconcileId:journey.reconcile?.id??null}}:{})},signal)
         : journey.incarnation&&state ? mounted.mutateNaturalResult(witness,action,journey.incarnation,state.snapshotRevision,
           action==="results-report"?journey.reportId:action==="results-return"?journey.returnId:journey.reconcile?.id??"",signal) : Promise.resolve(null)
       : requestState(journey,action,signal,state);
@@ -157,9 +157,17 @@ export function useResultsReturn(roomRef: RefObject<RoomState>, room: RoomState,
       try {
         // Every uncertain receipt, poll, foreground event or CAS race reads
         // authenticated scope before deciding whether any mutation is needed.
-        let state = apply(await request("results-state", signal));
+        const response = await request("results-state", signal);
+        let state = apply(response);
         if (!state || !valid()) return;
         healthy = true;
+        // A definitive read-only lookup has already confirmed this original
+        // no-op reconcile. Consume only its exact local ID; never replay it.
+        // The next normal cycle handles pending return intent or a fresh poll.
+        if(response?.recoveredOriginal?.operation==="results-reconcile"){
+          if(journey.reconcile?.id===response.recoveredOriginal.requestId)journey.reconcile=null;
+          return;
+        }
         if (finished || !activeBinding(roomRef.current, witness) || roomRef.current.status !== "playing"
           || state.snapshotRevision !== roomRef.current.revision || !eligible()) return;
         if (state.phase === "pending") {
