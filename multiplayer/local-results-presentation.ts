@@ -13,6 +13,7 @@ export type LocalResults = Readonly<{
   scope: Scope;
   showAtMs: number;
   stats: Readonly<MultiplayerGameplaySnapshot["stats"]>;
+  maxPerfectStreak?: number;
 }>;
 
 const firstEndByRuntime = new WeakMap<object, LocalResults>();
@@ -53,6 +54,7 @@ export function sameLocalResultsScope(a: Scope, b: Scope): boolean {
 /** Called only at the current transport's natural AUDIO END edge. */
 export function rememberNaturalResultsEnd(
   scope: Scope, atMs: number, stats: MultiplayerGameplaySnapshot["stats"],
+  maxPerfectStreak?: number,
 ): void {
   if (!Number.isFinite(atMs)) return;
   const cached = firstEndByRuntime.get(scope.runtime);
@@ -61,6 +63,8 @@ export function rememberNaturalResultsEnd(
     scope: Object.freeze({ ...scope }),
     showAtMs: atMs + RESULTS_REVEAL_DELAY_MS,
     stats: Object.freeze({ ...stats }),
+    ...(maxPerfectStreak !== undefined && Number.isSafeInteger(maxPerfectStreak)
+      && maxPerfectStreak >= 0 && maxPerfectStreak <= stats.perfect ? { maxPerfectStreak } : {}),
   }));
 }
 

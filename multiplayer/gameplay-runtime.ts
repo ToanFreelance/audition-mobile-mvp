@@ -83,6 +83,8 @@ export class MultiplayerGameplayRuntime {
   private resolvedActiveTurn = false;
   private lastJudgement: Judgement | null = null;
   private judgementAtSongTimeMs: number | null = null;
+  private consecutivePerfect = 0;
+  private peakPerfectStreak = 0;
 
   constructor(
     private readonly manifest: MatchManifest,
@@ -124,9 +126,15 @@ export class MultiplayerGameplayRuntime {
     return { ...this.engine.stats };
   }
 
+  get maxPerfectStreak(): number {
+    return this.peakPerfectStreak;
+  }
+
   start() {
     if (!this.timeSource) throw new Error("Multiplayer gameplay requires a WebAudio song-time source.");
     this.engine = new RhythmEngine();
+    this.consecutivePerfect = 0;
+    this.peakPerfectStreak = 0;
     this.started = true;
     this.audioEnded = false;
     this.hiddenThroughTurn = -1;
@@ -246,6 +254,9 @@ export class MultiplayerGameplayRuntime {
       if (!this.engine.missMove(this.activeCommandTurn)) return;
     }
 
+    // Count only actually resolved local judgments, not rests or hidden turns.
+    this.consecutivePerfect = judgement === "perfect" ? this.consecutivePerfect + 1 : 0;
+    this.peakPerfectStreak = Math.max(this.peakPerfectStreak, this.consecutivePerfect);
     this.lastJudgement = judgement;
     this.judgementAtSongTimeMs = atSongTimeMs;
     this.resolvedActiveTurn = true;

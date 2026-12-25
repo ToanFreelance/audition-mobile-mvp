@@ -288,7 +288,7 @@ export default function LiveMultiplayerGameplay(props: {
       if (!props.runtime.isAudioEnded && props.transport.naturallyEnded) {
         props.runtime.markAudioEnded();
         if (props.runtime.isAudioEnded) {
-          rememberNaturalResultsEnd(resultsScope, performance.now(), props.runtime.stats);
+          rememberNaturalResultsEnd(resultsScope, performance.now(), props.runtime.stats, props.runtime.maxPerfectStreak);
           resultsReturnRef.current?.onNaturalEnd();
         }
       }
@@ -826,7 +826,12 @@ export default function LiveMultiplayerGameplay(props: {
                 <div><dt>Bad</dt><dd>{visibleResults.stats.bad}</dd></div>
                 <div><dt>Miss</dt><dd>{visibleResults.stats.miss}</dd></div>
               </dl>
-              <p className={transitionStyles.resultsCombo}>Combo cao nhất <strong>{visibleResults.stats.maxCombo}</strong></p>
+              <div className={transitionStyles.resultsMetrics}>
+                <p className={transitionStyles.resultsCombo}>Combo cao nhất <strong>{visibleResults.stats.maxCombo}</strong></p>
+                {visibleResults.maxPerfectStreak !== undefined && (
+                  <p className={transitionStyles.resultsCombo}>Max Perfect Streak <strong data-testid="results-max-perfect-streak">{visibleResults.maxPerfectStreak}</strong></p>
+                )}
+              </div>
               {resultsReturnEnabled ? (
                 <>
                   <small data-testid="results-return-status" aria-live="polite">

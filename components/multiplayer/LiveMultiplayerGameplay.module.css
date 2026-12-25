@@ -623,11 +623,20 @@
 .resultsJudgments > div:nth-child(4) { --judgment-color: #ffc4a4; }
 .resultsJudgments > div:nth-child(5) { --judgment-color: #ffacbd; }
 .resultsJudgments dd { margin: 2px 0 0; font-size: .9375rem; font-weight: 800; font-variant-numeric: tabular-nums; }
+.resultsMetrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr));
+  gap: 4px;
+  margin-bottom: 6px;
+}
 .resultsCombo {
   display: flex;
   justify-content: space-between;
   gap: 6px;
-  margin: 0 0 6px;
+  margin: 0;
+  min-width: 0;
+  align-items: center;
+  overflow-wrap: anywhere;
   padding: 4px 8px;
   border: 1px solid #7367a0;
   border-radius: 8px;
@@ -675,6 +684,7 @@
 @media (max-height: 450px) {
   .resultsPanel { max-height: 100%; padding: 9px 11px; }
   .resultsPanel h1 { font-size: 25px; }
+  .resultsMetrics { gap: 3px; margin-bottom: 4px; }
   .resultsTrack, .resultsScore { margin-bottom: 6px; }
   .resultsScore { padding: 4px 8px; }
   .resultsScore strong { font-size: 24px; }
