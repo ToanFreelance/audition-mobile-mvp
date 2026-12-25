@@ -617,6 +617,7 @@ export default function WaitingRoomPanel({
   } | null>(null);
   const canonicalSyncRef = useRef(canonicalSync);
   const recoverRoomSyncRef = useRef<(() => Promise<void>) | null>(null);
+  const activeRoomRecoveryRef = useRef<{ key: string; promise: Promise<void> } | null>(null);
   const readyAttemptRef = useRef<object | null>(null);
   const [readyFailure, setReadyFailure] = useState<{ desiredReady: boolean; message: string } | null>(null);
   const syncKey = syncOptions ? `${syncOptions.roomId}:${syncOptions.participantId}:${syncOptions.role}` : null;
@@ -1026,8 +1027,12 @@ export default function WaitingRoomPanel({
           retryAttempt = 0;
           if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
         } catch (error) { syncError(error); }
-        finally { resumePromise = null; }
+        finally {
+          if (activeRoomRecoveryRef.current?.promise === resumePromise) activeRoomRecoveryRef.current = null;
+          resumePromise = null;
+        }
       })();
+      activeRoomRecoveryRef.current = { key, promise: resumePromise };
       return resumePromise;
     };
     // Recovery exists before initialization; failures cannot strand the page.
@@ -1049,6 +1054,7 @@ export default function WaitingRoomPanel({
       disposed = true;
       if (retryTimer) clearTimeout(retryTimer);
       if (recoverRoomSyncRef.current === resumeFromServer) recoverRoomSyncRef.current = null;
+      if (activeRoomRecoveryRef.current?.promise === resumePromise) activeRoomRecoveryRef.current = null;
       readyAttemptRef.current = null;
       for (const cleanup of cleanups) cleanup();
       if (transportRef.current === transport) transportRef.current = null;
@@ -1351,12 +1357,13 @@ export default function WaitingRoomPanel({
     : null;
 
   const kickActorId = syncOptions?.participantId ?? viewParticipantId;
-  const kickLocked = Boolean(frozenMatchManifest || startIntentPending || leaveIntentPending
+  const kickHardLocked = Boolean(frozenMatchManifest || startIntentPending || leaveIntentPending
     || manualHostTransferPending || readyIntentPending || songPending || stagePending
-    || preloadExitPending || leftRoom || (syncOptions && (!canonicalVerified || !browserOnline
+    || preloadExitPending || leftRoom || (syncOptions && (!browserOnline
       || syncOptions.role !== "host" || syncOptions.roomId !== room.roomId)));
-  const kickContextRef = useRef({ syncKey, actorId: kickActorId, targetId: selectedParticipantId, panel, locked: kickLocked });
-  kickContextRef.current = { syncKey, actorId: kickActorId, targetId: selectedParticipantId, panel, locked: kickLocked };
+  const kickLocked = kickHardLocked || Boolean(syncOptions && !canonicalVerified);
+  const kickContextRef = useRef({ syncKey, actorId: kickActorId, targetId: selectedParticipantId, panel, hardLocked: kickHardLocked });
+  kickContextRef.current = { syncKey, actorId: kickActorId, targetId: selectedParticipantId, panel, hardLocked: kickHardLocked };
   const kickAvailable = Boolean(hostView && selectedParticipant && room.status === "waiting"
     && !room.matchStart && !frozenMatchManifest
     && kickIntentKey(room, kickActorId, selectedParticipant.participantId));
@@ -2995,7 +3002,7 @@ export default function WaitingRoomPanel({
   };
 
   const kickSelectedParticipant = async () => {
-    if (!kickAvailable || kickLocked || kickPendingRef.current || !selectedParticipant) return;
+    if (!kickAvailable || kickHardLocked || kickPendingRef.current || !selectedParticipant) return;
     const clickedRoom = roomRef.current;
     const actorParticipantId = kickActorId;
     const kickedId = selectedParticipant.participantId;
@@ -3004,14 +3011,38 @@ export default function WaitingRoomPanel({
 
     // Read the live context again after the dialog and canonical GET. A stale
     // confirm cannot silently migrate to another selection, identity or revision.
-    const stillWritable = () => {
+    const sameWritableContext = () => {
       const live = kickContextRef.current;
-      return !live.locked && live.panel === "player" && live.syncKey === syncKey
+      return !entryRemovedRef.current && !entryManualLeaveRef.current && !live.hardLocked && live.panel === "player" && live.syncKey === syncKey
         && live.actorId === actorParticipantId && live.targetId === kickedId
         && !songPendingRef.current && !stagePendingRef.current && !readyAttemptRef.current
         && !preloadExitInFlightRef.current
-        && (!syncOptions || (navigator.onLine !== false && canonicalSyncRef.current?.key === syncKey
-          && canonicalSyncRef.current?.state === "verified" && transportRef.current?.status === "connected"));
+        && (!syncOptions || (navigator.onLine !== false && transportRef.current?.status === "connected"));
+    };
+    const stillWritable = () => sameWritableContext()
+      && (!syncOptions || (!activeRoomRecoveryRef.current
+        && canonicalSyncRef.current?.key === syncKey && canonicalSyncRef.current?.state === "verified"));
+    // Focus changes around the native confirmation can start the existing
+    // canonical recovery. Await it, never launch/retry a recovery from Kick.
+    let recoveryWaitRemainingMs = 8000;
+    const awaitExistingVerification = async () => {
+      if (stillWritable()) return true;
+      if (!syncOptions || !sameWritableContext() || canonicalSyncRef.current?.key !== syncKey
+        || canonicalSyncRef.current?.state !== "checking" || recoveryWaitRemainingMs <= 0) return false;
+      const active = activeRoomRecoveryRef.current;
+      if (!active || active.key !== syncKey) return false;
+      const began = performance.now();
+      let timer: number | undefined;
+      try {
+        const finished = await Promise.race([
+          active.promise.then(() => true),
+          new Promise<false>(resolve => { timer = window.setTimeout(() => resolve(false), recoveryWaitRemainingMs); }),
+        ]);
+        return finished && performance.now() - began <= recoveryWaitRemainingMs && stillWritable();
+      } finally {
+        if (timer !== undefined) window.clearTimeout(timer);
+        recoveryWaitRemainingMs = Math.max(0, recoveryWaitRemainingMs - (performance.now() - began));
+      }
     };
     const resetSelection = () => {
       // Do not dismiss a different player panel opened while the request was pending.
@@ -3024,14 +3055,16 @@ export default function WaitingRoomPanel({
       setStagePage(0);
     };
 
-    if (!stillWritable() || kickIntentKey(clickedRoom, actorParticipantId, kickedId) !== intent) return;
-    if (!window.confirm(`Kick khỏi phòng: ${selectedParticipant.displayName}?`)) return;
-
     kickPendingRef.current = true;
     setKickPending(true);
-    setActionNotice(null);
     try {
-      if (!stillWritable() || kickIntentKey(roomRef.current, actorParticipantId, kickedId) !== intent) {
+      if ((!stillWritable() && !(await awaitExistingVerification())) || !stillWritable()
+        || kickIntentKey(clickedRoom, actorParticipantId, kickedId) !== intent
+        || kickIntentKey(roomRef.current, actorParticipantId, kickedId) !== intent) return;
+      if (!window.confirm(`Kick khỏi phòng: ${selectedParticipant.displayName}?`)) return;
+      setActionNotice(null);
+      if ((!stillWritable() && !(await awaitExistingVerification())) || !stillWritable()
+        || kickIntentKey(roomRef.current, actorParticipantId, kickedId) !== intent) {
         throw new Error("Phòng đã thay đổi. Hãy chọn và xác nhận lại người chơi.");
       }
       if (!syncOptions) {
@@ -3046,7 +3079,8 @@ export default function WaitingRoomPanel({
       const latest = await fetchRoomSnapshot(syncOptions.roomId);
       if (kickContextRef.current.syncKey === syncKey && latest.roomId === syncOptions.roomId
         && latest.revision > roomRef.current.revision) adoptServerSnapshot(latest);
-      if (!stillWritable() || kickIntentKey(latest, actorParticipantId, kickedId) !== intent
+      if ((!stillWritable() && !(await awaitExistingVerification())) || !stillWritable()
+        || kickIntentKey(latest, actorParticipantId, kickedId) !== intent
         || kickIntentKey(roomRef.current, actorParticipantId, kickedId) !== intent) {
         throw new Error("Phòng đã thay đổi. Hãy chọn và xác nhận lại người chơi.");
       }
