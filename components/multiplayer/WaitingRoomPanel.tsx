@@ -527,8 +527,15 @@ export default function WaitingRoomPanel({
   const kickPendingRef = useRef(false);
   const [kickPending, setKickPending] = useState(false);
   const [leftRoom, setLeftRoom] = useState(false);
+  const entryRemovedRef = useRef(false);
+  const entryManualLeaveRef = useRef(false);
+  const entryGuestReadRef = useRef<{ roomId: string; participantId: string; revision: number } | null>(null);
+  const entryRemovalInFlightRef = useRef<Promise<boolean> | null>(null);
+  const entryRemovalContextRef = useRef<{ scope: LobbySyncOptions | null; blocked: boolean }>({
+    scope: null, blocked: true,
+  });
   const allowRoomRecoveryRef = useRef(true);
-  allowRoomRecoveryRef.current = !leftRoom && !leaveIntentPending;
+  allowRoomRecoveryRef.current = !entryRemovedRef.current && !leftRoom && !leaveIntentPending;
   const [startIntentPending, setStartIntentPending] = useState(false);
   const [frozenMatchManifest, setFrozenMatchManifest] = useState<MatchManifest | null>(null);
   const [presentParticipantIds, setPresentParticipantIds] = useState<readonly string[]>(
@@ -746,7 +753,7 @@ export default function WaitingRoomPanel({
       }, delay);
     };
     const syncError = (error: unknown) => {
-      if (disposed) return;
+      if (disposed || entryRemovedRef.current) return;
       const message = error instanceof Error ? error.message : "Room synchronization failed.";
       health("error", roomRef.current.status === "waiting"
         ? "Đang kết nối lại phòng…" : "Chưa đồng bộ được phòng. Hãy thử đồng bộ lại.");
@@ -767,13 +774,14 @@ export default function WaitingRoomPanel({
     };
 
     const applyCanonicalSnapshot = (snapshot: RoomState) => {
-      if (disposed) return;
+      if (disposed || entryRemovedRef.current) return;
       if (snapshot.roomId !== syncOptions.roomId || !isCanonicalRoomSnapshot(snapshot)) {
         setSyncDetail("Rejected invalid server room snapshot.");
         return;
       }
       if (snapshot.revision < roomRef.current.revision) return;
 
+      invalidateEntryGuestRead(snapshot);
       roomRef.current = snapshot;
       setRoom(snapshot);
       if (initialSync?.entryFlow) {
@@ -866,7 +874,8 @@ export default function WaitingRoomPanel({
 
       canonicalRefreshPromise = (async () => {
         const latest = await fetchRoomSnapshot(syncOptions.roomId);
-        if (disposed) return latest;
+        if (disposed || entryRemovedRef.current) return latest;
+        if (await observeEntryGuestRead(syncOptions, latest, () => !disposed) || disposed || entryRemovedRef.current) return latest;
         applyCanonicalSnapshot(latest);
         return ensureGuestJoined(latest);
       })().catch(error => {
@@ -915,6 +924,8 @@ export default function WaitingRoomPanel({
             })).snapshot;
         if (disposed) return;
 
+        if (entrySnapshot && await observeEntryGuestRead(syncOptions, entrySnapshot, () => !disposed)) return;
+        if (disposed || entryRemovedRef.current) return;
         applyCanonicalSnapshot(initialSnapshot);
         const joinedSnapshot = await ensureGuestJoined(initialSnapshot);
         if (disposed) return;
@@ -941,14 +952,14 @@ export default function WaitingRoomPanel({
         transportRef.current = transport;
 
         cleanups.push(transport.onStatus((status, detail) => {
-          if (disposed) return;
+          if (disposed || entryRemovedRef.current) return;
           setSyncStatus(status);
           if (status === "error" || status === "disconnected") syncError(new Error(detail ?? "Realtime disconnected."));
           if (detail) setSyncDetail(detail);
         }));
 
         cleanups.push(transport.onPresence(presence => {
-          if (disposed) return;
+          if (disposed || entryRemovedRef.current) return;
 
           // Presence is a discovery signal, not room membership authority.
           // Once a remote participant has been observed online in this page
@@ -971,7 +982,7 @@ export default function WaitingRoomPanel({
         }));
 
         cleanups.push(transport.onEvent(event => {
-          if (disposed) return;
+          if (disposed || entryRemovedRef.current) return;
 
           if (event.payload.kind === "room-revision") {
             if (event.payload.roomRevision > roomRef.current.revision) {
@@ -1007,7 +1018,7 @@ export default function WaitingRoomPanel({
       resumePromise = (async () => {
         try {
           await connect();
-          if (disposed) return;
+          if (disposed || entryRemovedRef.current) return;
           if (transport?.status !== "connected") throw new Error("Realtime is not connected.");
           health("verified");
           setSyncStatus("connected");
@@ -1057,6 +1068,91 @@ export default function WaitingRoomPanel({
   const returnedWhilePeersResolve = Boolean(ownReturned && room.matchStart);
   const pendingHistoricalReadback = Boolean(resultsReturn.current && room.status === "waiting" && !ownReturned);
   const resultsReadOnly = returnedWhilePeersResolve || pendingHistoricalReadback;
+
+  // Room GET is public. Only a previously observed genuine Entry Guest and
+  // a current authenticated identity can turn a later absence into local exit.
+  entryRemovalContextRef.current = {
+    scope: initialSync?.entryFlow ? syncOptions : null,
+    blocked: leftRoom || leaveIntentPending || startIntentPending || preloadExitPending
+      || Boolean(frozenMatchManifest) || resultsReadOnly,
+  };
+  const invalidateEntryGuestRead = (snapshot: RoomState) => {
+    const proof = entryGuestReadRef.current;
+    if (!proof || proof.roomId !== snapshot.roomId || snapshot.revision < proof.revision) return;
+    const local = snapshot.participants.find(item => item.participantId === proof.participantId);
+    if (snapshot.status !== "waiting" || snapshot.matchStart
+      || (local && (local.kind !== "human" || local.role !== "guest"))) entryGuestReadRef.current = null;
+  };
+  const observeEntryGuestRead = async (scope: LobbySyncOptions, snapshot: RoomState, active: () => boolean): Promise<boolean> => {
+    const current = () => {
+      const context = entryRemovalContextRef.current;
+      return active() && !entryRemovedRef.current && !entryManualLeaveRef.current && !context.blocked
+        && context.scope?.role === "guest" && scope.role === "guest"
+        && context.scope.roomId === scope.roomId && context.scope.participantId === scope.participantId
+        && roomRef.current.roomId === scope.roomId && roomRef.current.status === "waiting"
+        && !roomRef.current.matchStart
+        && !roomRef.current.participants.some(item => item.participantId === scope.participantId
+          && (item.kind !== "human" || item.role !== "guest"));
+    };
+    const validRead = (read: RoomState) => read.roomId === scope.roomId
+      && Number.isSafeInteger(read.revision) && read.revision >= roomRef.current.revision
+      && read.status === "waiting" && !read.matchStart && isCanonicalRoomSnapshot(read);
+    if (!current() || !validRead(snapshot)) return false;
+    const local = snapshot.participants.find(item => item.participantId === scope.participantId);
+    if (local) {
+      if (local.kind === "human" && local.role === "guest") {
+        entryGuestReadRef.current = { roomId: scope.roomId, participantId: scope.participantId, revision: snapshot.revision };
+      } else invalidateEntryGuestRead(snapshot);
+      return false;
+    }
+    const proof = entryGuestReadRef.current;
+    if (!proof || proof.roomId !== scope.roomId || proof.participantId !== scope.participantId
+      || snapshot.revision <= proof.revision) return false;
+    if (entryRemovalInFlightRef.current) return entryRemovalInFlightRef.current;
+
+    const operation = (async () => {
+      try {
+        const controller = new AbortController();
+        const timer = window.setTimeout(() => controller.abort(), 8000);
+        let identity: { authenticated?: unknown; user?: { id?: unknown } | null };
+        try {
+          const response = await fetch("/api/auth", {
+            credentials: "same-origin", cache: "no-store", signal: controller.signal,
+          });
+          if (!response.ok) return false;
+          identity = await response.json() as typeof identity;
+        } finally { window.clearTimeout(timer); }
+        if (identity?.authenticated !== true || typeof identity.user?.id !== "string"
+          || scope.participantId !== "player-" + identity.user.id) return false;
+        if (!current() || entryGuestReadRef.current !== proof) return false;
+
+        // Re-read after auth so a concurrent rejoin or phase transition cannot
+        // be mistaken for removal while the auth request was in flight.
+        const latest = await fetchRoomSnapshot(scope.roomId);
+        if (!current() || entryGuestReadRef.current !== proof || !validRead(latest)
+          || latest.revision < snapshot.revision || latest.revision <= proof.revision
+          || latest.participants.some(item => item.participantId === scope.participantId)) return false;
+
+        entryRemovedRef.current = true;
+        allowRoomRecoveryRef.current = false;
+        readyAttemptRef.current = null;
+        setReadyIntentPending(false);
+        setLeftRoom(true);
+        setPanel(null);
+        setPresentParticipantIds([]);
+        try { transportRef.current?.disconnect(); } catch { /* Navigation also closes the transport. */ }
+        setSyncStatus("disconnected");
+        setSyncDetail("Bạn không còn trong phòng đang chờ.");
+        window.location.assign("/rooms");
+        return true;
+      } catch { return false; }
+    })();
+    entryRemovalInFlightRef.current = operation;
+    try { return await operation; }
+    finally {
+      if (entryRemovalInFlightRef.current === operation) entryRemovalInFlightRef.current = null;
+    }
+  };
   // The frozen playing snapshot still contains prior READY/LOADED values.
   // Only a matching authenticated projection for this exact canonical revision
   // may label who has returned. Do not alter participants, slots or room state.
@@ -1301,10 +1397,12 @@ export default function WaitingRoomPanel({
   );
 
   const adoptServerSnapshot = (snapshot: RoomState) => {
+    if (entryRemovedRef.current) return;
     if (snapshot.roomId !== room.roomId || !isCanonicalRoomSnapshot(snapshot)) {
       throw new Error("Server returned an invalid room snapshot.");
     }
     if (snapshot.revision < roomRef.current.revision) return;
+    invalidateEntryGuestRead(snapshot);
     roomRef.current = snapshot;
     setRoom(snapshot);
     if (initialSync?.entryFlow && syncOptions) {
@@ -2293,7 +2391,7 @@ export default function WaitingRoomPanel({
     let disposed = false;
     let busy = false;
     const checkMember = async () => {
-      if (disposed || busy || document.visibilityState !== "visible") return;
+      if (disposed || busy || entryRemovedRef.current || document.visibilityState !== "visible") return;
       busy = true;
       try {
         const memberResponse = await fetch("/api/multiplayer/room", {
@@ -2310,7 +2408,7 @@ export default function WaitingRoomPanel({
         // The presence RPC is WAITING-only: inactive may mean the server
         // advanced to PRELOADING while this tab missed its Realtime hint.
         // A failed heartbeat is not proof that membership was removed.
-        if (!memberResponse.ok || !memberData.ok) return;
+        if (disposed || entryRemovedRef.current || !memberResponse.ok || !memberData.ok) return;
         // Host must also reconcile while its heartbeat remains active:
         // missing a JOIN/READY revision hint otherwise leaves START gated by
         // a stale local roster indefinitely until a foreground reconnect.
@@ -2319,7 +2417,9 @@ export default function WaitingRoomPanel({
         // Reconcile from canonical authority before interpreting an inactive
         // lease as removal or attempting waiting-only Host recovery.
         const latest = await fetchRoomSnapshot(syncOptions.roomId);
-        if (disposed || latest.revision < roomRef.current.revision) return;
+        if (disposed || entryRemovedRef.current || latest.revision < roomRef.current.revision) return;
+        if (await observeEntryGuestRead(syncOptions, latest, () => !disposed) || disposed || entryRemovedRef.current
+          || latest.revision < roomRef.current.revision) return;
         if (latest.revision > roomRef.current.revision) adoptServerSnapshot(latest);
         if (!latest.participants.some(item => item.participantId === syncOptions.participantId)) {
           setSyncDetail("Bạn không còn trong phòng đang chờ.");
@@ -2376,7 +2476,7 @@ export default function WaitingRoomPanel({
   ]);
 
   const leaveRoom = () => {
-    if (leaveIntentPending || leftRoom) return;
+    if (entryRemovedRef.current || leaveIntentPending || leftRoom) return;
 
     if (syncOptions) {
       if (room.hostParticipantId === syncOptions.participantId) {
@@ -2455,12 +2555,14 @@ export default function WaitingRoomPanel({
         item => item.participantId === syncOptions.participantId,
       );
       if (!localParticipant) {
+        entryManualLeaveRef.current = true;
         setLeftRoom(true);
         setSyncDetail("Guest already left the room.");
         if (initialSync?.entryFlow) window.location.assign("/rooms");
         return;
       }
 
+      entryManualLeaveRef.current = true;
       setLeaveIntentPending(true);
       void runServerMutation({
         action: "leave",
@@ -2482,6 +2584,7 @@ export default function WaitingRoomPanel({
       }).catch(error => {
         setSyncDetail(error instanceof Error ? error.message : "Leave room failed.");
       }).finally(() => {
+        entryManualLeaveRef.current = false;
         setLeaveIntentPending(false);
       });
       return;
