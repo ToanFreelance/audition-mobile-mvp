@@ -83,10 +83,10 @@ function readPositionKeys(view: DataView, cursor: { at: number }, count: number)
 
 export async function loadStandingGreetingSourceV11(): Promise<string> {
   // Reuse the existing M3 byte deadline so a stalled cache or body cannot gate the room forever.
-  const bytes = await fetchM3AssetAttempt(ASSET, M3_GREETING_CACHE_KEY, false);
+  const assetBytes = await fetchM3AssetAttempt(ASSET, M3_GREETING_CACHE_KEY, false);
   // Keep the new asset as Base64 text so the existing GitHub content workflow
   // can commit it without modifying unrelated binary asset infrastructure.
-  const assetBase64 = new TextDecoder().decode(bytes).trim();
+  const assetBase64 = new TextDecoder().decode(assetBytes).trim();
   if (assetBase64.length !== 7740 || !/^[A-Za-z0-9+/]+={0,2}$/.test(assetBase64))
     throw Error("Invalid Greeting V14 asset encoding");
   const compressed = Uint8Array.from(atob(assetBase64),c=>c.charCodeAt(0));
