@@ -36,6 +36,8 @@ export type MountedPanelControlPort<S extends Snapshot>={
  persistentRequested:()=>boolean;
  registerStage:(consumer:MountedStageConsumer<S>)=>(Omit<StageLease<S>,"accept">&{observeLoss:()=>void})|null;
  control:(payload:Record<string,unknown>)=>Promise<S|null>;
+ playingRecoveryPending:()=>boolean;
+ recoverPlaying:()=>Promise<S|null>;
  leave:()=>Promise<boolean>;
  // Current exact mounted canonical phase evidence; not a new read or authority issuer.
  scoringEvidence:()=>{snapshot:S;proof:ActiveAdmissionProof;actorId:string}|null;
@@ -310,8 +312,9 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
    read:phaseReader.read,
  });
  let stageRegistration:StageLease<S>|null=null;
- let stageBusy=false,readyAwaiting=false,persistentRevoked=false,waitingOriginal:MountedControlRequest|null=null;
+ let stageBusy=false,readyAwaiting=false,playingAwaiting=false,persistentRevoked=false,waitingOriginal:MountedControlRequest|null=null;
  let stageRead:ReturnType<StageLease<S>["refresh"]>|null=null;
+ let nextPlayingRecoveryAt=0;
  const activeMutation=createMountedActiveMutation<S>({
    pin:()=>bindingCurrent(seeded,seeded)?owner.observedPin():null,
    current:pin=>bindingCurrent(pin,pin),
@@ -385,7 +388,7 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
  };
  // Render proof is independent from temporary background read occupancy.
  const authorityAvailable=()=>!core.controlsBlocked()&&!activeMutation.blocked()&&!waitingOriginal&&bindingCurrent(seeded,seeded);
- const available=()=>authorityAvailable()&&!stageBusy&&!readyAwaiting;
+ const available=()=>authorityAvailable()&&!stageBusy&&!readyAwaiting&&!playingAwaiting;
  const refreshRegistered=(registered:StageLease<S>)=>{
    if(!available()||stageRegistration!==registered)return Promise.resolve(null);
    stageBusy=true;
@@ -400,7 +403,7 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
    // An exact registered snapshot refresh is read-only. It must not starve
    // the signed lease cadence; other busy work or an unresolved write still
    // blocks renewal, and every continuation rechecks the exact pulse key.
-   if(!P2_ELIGIBILITY_HEARTBEAT_RELEASED||!authorityAvailable()||readyAwaiting
+   if(!P2_ELIGIBILITY_HEARTBEAT_RELEASED||!authorityAvailable()||readyAwaiting||playingAwaiting
      ||(stageBusy&&stageRead===null)||!bindingCurrent(seeded,seeded))return null;
    const own=renderCurrent(),phase=persistentStage.state();
    if(!own||own.actorId!==seeded.actorId)return null;
@@ -506,7 +509,7 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
  });
  // Scoring proof reads do not compete with the same registered read-only
  // stage refresh. They still require the exact verified stage and ACK owner.
- const scoringReadAvailable=()=>authorityAvailable()&&!readyAwaiting&&(!stageBusy||stageRead!==null);
+ const scoringReadAvailable=()=>authorityAvailable()&&!readyAwaiting&&!playingAwaiting&&(!stageBusy||stageRead!==null);
  const scoringEvidence=()=>{
    const phase=persistentStage.state(),own=renderCurrent();
    return scoringReadAvailable()&&stageRegistration?.verifiedSocket()&&phase&&own?.snapshot===phase.snapshot
@@ -527,6 +530,54 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
        ||!sameMountedPhase({...prior.proof,revision:fresh.proof.revision,allLoaded:fresh.proof.allLoaded},fresh.proof))return null;
      return live;
    }catch{return null;}finally{if(timer!==undefined)clearTimeout(timer);}
+ };
+ const enterPlayingControl=async(payload:Record<string,unknown>,recoveryOnly=false)=>{
+   const registered=stageRegistration,origin=persistentStage.state(),socket=registered?.verifiedSocket();
+   const recovering=activeMutation.canConvergePlaying(payload);
+   if(!MOUNTED_ACTIVE_STAGE_OWNER_READY||!mountedActiveClientReleased()||!registered||!origin||!socket||playingAwaiting||readyAwaiting
+     ||waitingOriginal||core.controlsBlocked()||!bindingCurrent(seeded,seeded)||(!authorityAvailable()&&!recovering)
+     ||(stageBusy&&stageRead===null)||(!recovering&&origin.proof.phase!=="countdown")||(origin.proof.phase!=="countdown"&&origin.proof.phase!=="playing")||!origin.proof.allLoaded||!origin.proof.match
+     ||payload.actorParticipantId!==seeded.actorId||(!recovering&&payload.expectedRevision!==origin.proof.revision)
+     ||payload.matchId!==origin.proof.match.matchId||payload.roomRevision!==origin.proof.match.roomRevision
+     ||payload.startRevision!==origin.proof.generation||recoveryOnly&&!recovering)return null;
+   playingAwaiting=true;
+   const controller=new AbortController(),signal=controller.signal;
+   const cancelled=new Promise<null>(resolve=>signal.addEventListener("abort",()=>resolve(null),{once:true}));
+   const timer=setTimeout(()=>controller.abort(),12_000);
+   const current=()=>!signal.aborted&&bindingCurrent(seeded,seeded)&&stageRegistration===registered&&registered.verifiedSocket()===socket;
+   const exact=(x:Awaited<ReturnType<typeof phaseReader.read>>,phase:"countdown"|"playing")=>!!x&&x.proof.phase===phase&&x.proof.allLoaded
+     &&x.snapshot.status===phase&&x.snapshot.revision===x.proof.revision
+     &&x.proof.revision>=origin.proof.revision
+     &&(phase!=="playing"||typeof payload.expectedRevision==="number"&&x.proof.revision>=payload.expectedRevision+1)
+     &&sameMountedPhase({...origin.proof,phase,revision:x.proof.revision},x.proof);
+   const adoptPlaying=(fresh:NonNullable<Awaited<ReturnType<typeof phaseReader.read>>>)=>{
+     if(!current()||!exact(fresh,"playing"))return null;
+     const accepted=()=>current()&&(persistentStage.state()===fresh||registered.accept(fresh));
+     if(activeMutation.canConvergePlaying(payload)){
+       if(!activeMutation.convergePlaying(payload,fresh,accepted))return null;
+     }else if(!authorityAvailable()||!accepted())return null;
+     if(!current())return null;
+     input.publish({kind:"active",snapshot:fresh.snapshot});return current()?fresh.snapshot:null;
+   };
+   const run=async()=>{
+     // Coalesce only the registered read, or use exact independent signed read.
+     const old=stageRead;
+     const fresh=await (old??phaseReader.readScoped(signal));
+     if(!fresh||!current())return null;
+     if(exact(fresh,"playing"))return adoptPlaying(fresh);
+     // Retained original is NEVER re-POSTed. A fresh same countdown may
+     // dispatch one ordinary transition only while the exact fence remains.
+     if(recoveryOnly||recovering||origin.proof.phase!=="countdown"||!authorityAvailable()||!exact(fresh,"countdown")||fresh.proof.revision!==origin.proof.revision)return null;
+     const result=await activeMutation.mutate(payload,crypto.randomUUID(),value=>current()&&registered.accept({snapshot:value.snapshot,proof:value.proof}),signal);
+     if(result&&current())return result.snapshot;
+     if(!current())return null;
+     const after=await phaseReader.readScoped(signal);
+     return after&&current()?adoptPlaying(after):null;
+   };
+   try{return await Promise.race([run(),cancelled]);}
+   catch{return null;}
+   finally{controller.abort();clearTimeout(timer);playingAwaiting=false;
+     if(activeMutation.unknown()&&bindingCurrent(seeded,seeded))input.publish({kind:"unknown"});}
  };
  const panelControl:MountedPanelControlPort<S>={
    rankOwner,
@@ -577,8 +628,16 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
      const lease:Omit<StageLease<S>,"accept">&{observeLoss:()=>void}={current:registered.current,verifiedSocket:registered.verifiedSocket,observeLoss:()=>observer.observeLoss(),refresh:()=>refreshRegistered(registered),release:()=>{if(stageRegistration===registered){stageRegistration=null;observer.invalidate();if(playingObserver===observer)playingObserver=null;registered.release();stopEligibilityPulse();}}};
      return lease;
    },
+   playingRecoveryPending:()=>activeMutation.retainedPlayingPayload()!==null,
+   recoverPlaying:async()=>{
+     const payload=activeMutation.retainedPlayingPayload();
+     if(!payload||playingAwaiting||!activeMutation.canConvergePlaying(payload)||Date.now()<nextPlayingRecoveryAt)return null;
+     nextPlayingRecoveryAt=Date.now()+4_000;
+     return enterPlayingControl(payload,true);
+   },
    control:async payload=>{
-     if(["start-preload","preload-loading","loaded","preload-failed","issue-countdown","enter-playing"].includes(String(payload.action))){
+     if(payload.action==="enter-playing")return enterPlayingControl(payload);
+     if(["start-preload","preload-loading","loaded","preload-failed","issue-countdown"].includes(String(payload.action))){
        if(!MOUNTED_ACTIVE_STAGE_OWNER_READY||!available()||!stageRegistration?.verifiedSocket())return null;
        const result=await activeMutation.mutate(payload,crypto.randomUUID(),value=>stageRegistration?.accept({snapshot:value.snapshot,proof:value.proof})??false);
        if(!result){if(activeMutation.unknown()&&bindingCurrent(seeded,seeded))input.publish({kind:"unknown"});return null;}
@@ -659,7 +718,7 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
    readNaturalResult:async(scope,signal)=>{
      if(!mountedActiveClientReleased()||!bindingCurrent(seeded,seeded)||scope.roomId!==seeded.roomId||scope.actorParticipantId!==seeded.actorId||signal.aborted)return null;
      const recovering=activeMutation.canRecoverNatural(scope),registered=stageRegistration;
-     if(!available()&&!(recovering&&registered&&!stageBusy&&!readyAwaiting&&!waitingOriginal&&!core.controlsBlocked()))return null;
+     if(!available()&&!(recovering&&registered&&!stageBusy&&!readyAwaiting&&!playingAwaiting&&!waitingOriginal&&!core.controlsBlocked()))return null;
      stageBusy=true;
      const current=()=>!signal.aborted&&bindingCurrent(seeded,seeded)&&stageRegistration===registered;
      const readProjection=async()=>{
@@ -677,13 +736,17 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
      try{
        if(recovering){
          const recovered=await activeMutation.recoverNatural(scope,signal,async(q,r)=>{
-           const parsed=await readProjection();if(!current()||!parsed||parsed.snapshot.revision!==r.revision||parsed.snapshot.status!==r.phase)return null;
-           if((q.operation==="results-report"||q.operation==="results-reconcile")&&parsed.state.phase==="pending"||q.operation==="results-return"&&parsed.state.phase!=="returned")return null;
+           const parsed=await readProjection();if(!current()||!parsed)return null;
+           // A historical receipt is evidence only of its own action. The
+           // fresh signed own projection must confirm that effect; absence
+           // instead requires a newer canonical CAS revision (checked below).
+           if(r&&((q.operation==="results-report"||q.operation==="results-reconcile")&&parsed.state.phase==="pending"||q.operation==="results-return"&&parsed.state.phase!=="returned"))return null;
            const phase=await phaseReader.readScoped(signal);
            if(!current()||!phase||phase.snapshot.revision!==parsed.snapshot.revision||phase.snapshot.status!==parsed.snapshot.status
             ||phase.proof.roomId!==q.roomId||phase.proof.entryOperationId!==q.entryOperationId||phase.proof.sessionScope!==q.sessionScope)return null;
            const value:NaturalResultReadResponse={...parsed,snapshot:phase.snapshot as unknown as typeof parsed.snapshot,
-             ...(q.operation==="results-reconcile"?{recoveredOriginal:{operation:"results-reconcile",requestId:q.requestId}}:{})};
+             ...(q.operation==="results-report"||q.operation==="results-return"||q.operation==="results-reconcile"
+               ?{recoveredOriginal:{operation:q.operation,requestId:q.requestId,disposition:r?"receipt" as const:"absent" as const}}:{})};
            return {value,verified:phase};
          },x=>current()&&!!registered?.accept(x.verified,liveResultWitness(x.value,scope)));
          if(!current()||!recovered)return null;

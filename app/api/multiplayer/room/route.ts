@@ -1133,6 +1133,12 @@ async function performMountedActiveControl(request:NextRequest,raw:unknown){
  if(!response.ok)return respond(jsonError("Mounted outcome unknown.",503,{code:"storage-unavailable"}));
  const result:unknown=await response.json();
  if(admissionObject(result)&&result.ok===false&&admissionKeys(result,["ok","code"])){
+  // Only the authenticated locked RPC's exact missing-original outcome for
+  // a natural read-only reconciliation is definitive. This is not a receipt.
+  if(result.code==="receipt-unknown"&&w.mode==="reconcile"&&w.operation.startsWith("results-")&&w.match){
+   const {roomId,incarnation,entryOperationId,revision,generation,version,role,requestId,operation,match}=w;
+   return respond(NextResponse.json({ok:false,code:"receipt-unknown",sessionScope:scope.sessionScope,original:{roomId,incarnation,entryOperationId,revision,generation,version,role,requestId,operation,match}},{headers:{"Cache-Control":"no-store, max-age=0"}}));
+  }
   const code=typeof result.code==="string"&&["invalid-request","not-found","not-enrolled","membership-required","forbidden","match-locked","invalid-transition","conflict","unsupported-operation","stale-match","too-early","report-required","request-conflict","revision-conflict","missing-reviewed-media"].includes(result.code)?result.code:"storage-unavailable";
   return respond(jsonError("Mounted outcome unavailable.",code==="not-found"?404:code==="membership-required"||code==="forbidden"?403:code==="invalid-request"?400:code==="storage-unavailable"?503:409,{code}));
  }

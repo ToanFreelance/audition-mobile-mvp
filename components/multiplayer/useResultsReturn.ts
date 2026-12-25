@@ -13,6 +13,8 @@ type Journey = {
   incarnation: string | null;
   reportId: string;
   returnId: string;
+  absentReportId?: string;
+  absentReturnId?: string;
   reconcile: { revision: number; id: string } | null;
   intent: boolean;
 };
@@ -158,25 +160,31 @@ export function useResultsReturn(roomRef: RefObject<RoomState>, room: RoomState,
         // Every uncertain receipt, poll, foreground event or CAS race reads
         // authenticated scope before deciding whether any mutation is needed.
         const response = await request("results-state", signal);
+        // The exact read-only recovery already compare-cleared this
+        // original. Consume metadata even if a newer realtime hint now makes
+        // its projection stale. No replacement write in this cycle.
+        if(valid()&&!signal.aborted&&response?.recoveredOriginal){
+          const recovered=response.recoveredOriginal;
+          if(recovered.operation==="results-reconcile"&&journey.reconcile?.id===recovered.requestId)journey.reconcile=null;
+          else if(recovered.disposition==="absent"&&recovered.operation==="results-report"&&journey.reportId===recovered.requestId)journey.absentReportId=recovered.requestId;
+          else if(recovered.disposition==="absent"&&recovered.operation==="results-return"&&journey.returnId===recovered.requestId)journey.absentReturnId=recovered.requestId;
+          healthy=Boolean(apply(response));
+          return;
+        }
         let state = apply(response);
         if (!state || !valid()) return;
         healthy = true;
-        // A definitive read-only lookup has already confirmed this original
-        // no-op reconcile. Consume only its exact local ID; never replay it.
-        // The next normal cycle handles pending return intent or a fresh poll.
-        if(response?.recoveredOriginal?.operation==="results-reconcile"){
-          if(journey.reconcile?.id===response.recoveredOriginal.requestId)journey.reconcile=null;
-          return;
-        }
         if (finished || !activeBinding(roomRef.current, witness) || roomRef.current.status !== "playing"
           || state.snapshotRevision !== roomRef.current.revision || !eligible()) return;
         if (state.phase === "pending") {
+          if(journey.absentReportId===journey.reportId){journey.reportId=crypto.randomUUID();journey.absentReportId=undefined;}
           state = apply(await request("results-report", signal, state));
           if (!state || !valid()) return;
         }
         if (finished || !activeBinding(roomRef.current, witness)
           || state.snapshotRevision !== roomRef.current.revision || !eligible()) return;
         if (state.phase === "reported" && journey.intent) {
+          if(journey.absentReturnId===journey.returnId){journey.returnId=crypto.randomUUID();journey.absentReturnId=undefined;}
           apply(await request("results-return", signal, state));
           return;
         }

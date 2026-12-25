@@ -155,6 +155,22 @@ export function parseMountedActiveReceipt(v:unknown,q:MountedActiveRequest):{dis
  }
  return {disposition:v.disposition,receipt:r as MountedActiveReceipt,...("results" in v?{results:v.results}:{})};
 }
+// Exact signed missing-original lookup, never inferred from HTTP failures.
+function missingNaturalOriginal(v:unknown,q:MountedActiveRequest){
+ if(q.mode!=="reconcile"||!q.operation.startsWith("results-")||!obj(v)||!exact(v,["ok","code","sessionScope","original"])
+  ||v.ok!==false||v.code!=="receipt-unknown"||v.sessionScope!==q.sessionScope||!obj(v.original))return false;
+ const o=v.original;
+ return exact(o,["roomId","incarnation","entryOperationId","revision","generation","version","role","requestId","operation","match"])
+  &&o.roomId===q.roomId&&o.incarnation===q.incarnation&&o.entryOperationId===q.entryOperationId
+  &&o.revision===q.revision&&o.generation===q.generation&&o.version===q.version&&o.role===q.role
+  &&o.requestId===q.requestId&&o.operation===q.operation&&sameRecord(o.match,q.match);
+}
+function naturalRecoveryPhase(q:MountedActiveRequest,p:ActiveAdmissionProof,r:MountedActiveReceipt|null){
+ return p.roomId===q.roomId&&p.incarnation===q.incarnation&&p.entryOperationId===q.entryOperationId
+  &&p.sessionScope===q.sessionScope&&p.role===q.role&&p.generation===q.generation&&p.version===q.version
+  &&(r?p.revision>=r.revision:p.revision>q.revision)
+  &&(p.phase==="playing"&&sameRecord(p.match,q.match)||p.phase==="waiting"&&p.match===null);
+}
 export function receiptMatchesPhase(r:MountedActiveReceipt,p:ActiveAdmissionProof){
  return r.incarnation===p.incarnation&&r.role===p.role&&r.revision===p.revision&&r.generation===p.generation&&r.version===p.version&&r.phase===p.phase&&sameRecord(r.match,p.match);
 }
@@ -221,6 +237,32 @@ export function createMountedActiveMutation<S extends ActiveSnapshot>(ports:Acti
    original=null;owner=null;return true;
   }catch{return false;}finally{if(n===generation)busy=false;}
  }
+ // A shared, monotone enter-playing operation has no per-actor effect. Its
+ // exact desired canonical state can converge without claiming an own receipt.
+ function retainedPlayingPayload(){
+  const q=original,pin=owner;
+  if(!q||q.operation!=="enter-playing"||!pin||!ports.current(pin)||!q.match||q.match.epochMs===null)return null;
+  return {action:"enter-playing",expectedRevision:q.revision,actorParticipantId:pin.actorId,matchId:q.match.matchId,roomRevision:q.match.roomRevision,startRevision:q.generation};
+ }
+ function playingOriginal(payload:Record<string,unknown>){
+  const q=original,pin=owner;
+  if(busy||!q||q.operation!=="enter-playing"||!pin||!ports.current(pin)||!q.match
+   ||payload.action!=="enter-playing"||payload.actorParticipantId!==pin.actorId||payload.expectedRevision!==q.revision
+   ||payload.matchId!==q.match.matchId||payload.roomRevision!==q.match.roomRevision||payload.startRevision!==q.generation
+   ||q.match.startRevision!==q.generation||q.match.epochMs===null)return null;
+  return {q,pin};
+ }
+ function convergePlaying(payload:Record<string,unknown>,verified:Verified<S>,accept:()=>boolean):boolean{
+  const retained=playingOriginal(payload);if(!retained||!ports.ready())return false;
+  const {q,pin}=retained,p=verified.proof;
+  if(p.roomId!==q.roomId||p.incarnation!==q.incarnation||p.entryOperationId!==q.entryOperationId||p.sessionScope!==q.sessionScope
+   ||p.role!==q.role||p.version!==q.version||p.generation!==q.generation||p.phase!=="playing"||!p.allLoaded
+   ||p.revision<q.revision+1||!sameRecord(q.match,p.match)||verified.snapshot.status!=="playing"||verified.snapshot.roomId!==q.roomId
+   ||verified.snapshot.revision!==p.revision)return false;
+  const n=generation;
+  if(!accept()||!current(n,pin)||original!==q||owner!==pin||!ports.ready())return false;
+  original=null;owner=null;return true;
+ }
  // Same natural journey may resolve only an exact active retained original.
  // A diagnostic lookup is read-only; historical/unknown stays blocked.
  function naturalOriginal(scope:NaturalResultReadScope){
@@ -232,7 +274,7 @@ export function createMountedActiveMutation<S extends ActiveSnapshot>(ports:Acti
   return expected===q.requestId?{q,pin}:null;
  }
  async function recoverNatural<T>(scope:NaturalResultReadScope,signal:AbortSignal,
-   inspect:(q:MountedActiveRequest,r:MountedActiveReceipt)=>Promise<{value:T;verified:Verified<S>}|null>,
+   inspect:(q:MountedActiveRequest,r:MountedActiveReceipt|null)=>Promise<{value:T;verified:Verified<S>}|null>,
    accept:(x:{value:T;verified:Verified<S>})=>boolean):Promise<T|null>{
   const retained=naturalOriginal(scope);if(!retained||signal.aborted)return null;
   const {q,pin}=retained,n=++generation;busy=true;
@@ -241,9 +283,10 @@ export function createMountedActiveMutation<S extends ActiveSnapshot>(ports:Acti
    const lookup={...q,mode:"reconcile" as const};const raw=await ports.send(lookup,signal);
    if(!valid())return null;
    const result=parseMountedActiveReceipt(raw,lookup);
-   if(!result||result.disposition!=="active")return null;
-   const inspected=await inspect(q,result.receipt);
-   if(!valid()||!inspected||!receiptMatchesPhase(result.receipt,inspected.verified.proof))return null;
+   if(!result&&!missingNaturalOriginal(raw,lookup))return null;
+   const receipt=result?.receipt??null;
+   const inspected=await inspect(q,receipt);
+   if(!valid()||!inspected||!naturalRecoveryPhase(q,inspected.verified.proof,receipt))return null;
    if(!accept(inspected)||!valid())return null;
    original=null;owner=null;return inspected.value;
   }catch{return null;}finally{if(n===generation)busy=false;}
@@ -258,5 +301,5 @@ export function createMountedActiveMutation<S extends ActiveSnapshot>(ports:Acti
    return parseMountedActiveReceipt(raw,lookup);
   }catch{return null;}finally{if(n===generation)busy=false;}
  }
- return {mutate,leavePreload,reconcile,recoverNatural,canRecoverNatural:(scope:NaturalResultReadScope)=>!!naturalOriginal(scope),invalidate,unknown:()=>original!==null,blocked:()=>busy||original!==null};
+ return {mutate,leavePreload,reconcile,convergePlaying,retainedPlayingPayload,canConvergePlaying:(payload:Record<string,unknown>)=>!!playingOriginal(payload),recoverNatural,canRecoverNatural:(scope:NaturalResultReadScope)=>!!naturalOriginal(scope),invalidate,unknown:()=>original!==null,blocked:()=>busy||original!==null};
 }

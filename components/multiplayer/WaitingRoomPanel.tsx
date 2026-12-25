@@ -2696,6 +2696,12 @@ function LegacyWaitingRoomPanel({
   ]);
 
   useEffect(() => {
+    // A timed-out retained enter-playing is a read-only convergence task,
+    // including when the existing stage has already adopted Playing.
+    // The dispatcher refuses every other unknown operation or stale owner.
+    if(mountedControl?.playingRecoveryPending()){
+      void mountedControl.recoverPlaying().catch(()=>{});return;
+    }
     if (!syncOptions
       || !matchStartSession
       || !matchStartSessionKey
@@ -2737,6 +2743,7 @@ function LegacyWaitingRoomPanel({
     room.revision,
     room.status,
     syncOptions,
+    mountedControl,
   ]);
 
   const toggleSlot = (slotIndex: RoomSlotIndex) => {
