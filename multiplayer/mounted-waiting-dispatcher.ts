@@ -7,7 +7,7 @@ import {parseSignedWaitingState,parseSignedOriginalReceipt,makeOriginalReconcile
 import type {WaitingReceipt} from "./waiting-lifecycle-contract";
 import {createMountedPlayingObservation,type PlayingSnapshot} from "./mounted-playing-observation";
 import {readOwnActiveBinding} from "./active-binding-draft";
-import {createMountedPhaseReader,createMountedActiveMutation,makeMountedPhaseRead,mountedActiveClientReleased,type MountedActiveRequest,type MountedActiveReceipt} from "./mounted-active-client";
+import {createMountedPhaseReader,createMountedActiveMutation,makeMountedPhaseRead,mountedActiveClientReleased,sameMountedPhase,type MountedActiveRequest,type MountedActiveReceipt} from "./mounted-active-client";
 import {parseResultsReturnResponse,parseUnmarkedStartManifestDraft,type ResultsReturnScope,type ResultsReturnState} from "./results-return-contract";
 import {createMountedPersistentStage,type MountedStageConsumer,type NaturalReturnWitness} from "./mounted-persistent-stage";
 import type {ActiveAdmissionProof} from "./mounted-active-wire";
@@ -31,6 +31,7 @@ type DispatcherView<S>=GateView<S>|{kind:"unknown"};
 type OriginalDiagnostic={disposition:"active"|"historical";receipt:WaitingReceipt|MountedControlReceipt|MountedActiveReceipt};
 export type MountedPanelControlPort<S extends Snapshot>={
  current:()=>{snapshot:S;actorId:string;role:"host"|"guest"}|null;
+ verifiedForRender:()=>{snapshot:S;actorId:string;role:"host"|"guest"}|null;
  renderCurrent:()=>{snapshot:S;actorId:string;role:"host"|"guest"}|null;
  persistentRequested:()=>boolean;
  registerStage:(consumer:MountedStageConsumer<S>)=>(Omit<StageLease<S>,"accept">&{observeLoss:()=>void})|null;
@@ -307,7 +308,8 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
    read:phaseReader.read,
  });
  let stageRegistration:StageLease<S>|null=null;
- let stageBusy=false,persistentRevoked=false,waitingOriginal:MountedControlRequest|null=null;
+ let stageBusy=false,readyAwaiting=false,persistentRevoked=false,waitingOriginal:MountedControlRequest|null=null;
+ let stageRead:ReturnType<StageLease<S>["refresh"]>|null=null;
  const activeMutation=createMountedActiveMutation<S>({
    pin:()=>bindingCurrent(seeded,seeded)?owner.observedPin():null,
    current:pin=>bindingCurrent(pin,pin),
@@ -379,13 +381,25 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
    if(phase&&stageRegistration?.current())return {snapshot:phase.snapshot,actorId:seeded.actorId,role:phase.proof.role};
    const view=gate.getView();return view.kind==="active"?{snapshot:view.snapshot,actorId:seeded.actorId,role}:null;
  };
- const available=()=>!core.controlsBlocked()&&!activeMutation.blocked()&&!waitingOriginal&&!stageBusy&&bindingCurrent(seeded,seeded);
+ // Render proof is independent from temporary background read occupancy.
+ const authorityAvailable=()=>!core.controlsBlocked()&&!activeMutation.blocked()&&!waitingOriginal&&bindingCurrent(seeded,seeded);
+ const available=()=>authorityAvailable()&&!stageBusy&&!readyAwaiting;
+ const refreshRegistered=(registered:StageLease<S>)=>{
+   if(!available()||stageRegistration!==registered)return Promise.resolve(null);
+   stageBusy=true;
+   const pending=registered.refresh().finally(()=>{if(stageRead===pending){stageRead=null;stageBusy=false;}});
+   stageRead=pending;return pending;
+ };
 
  // One visible cadence per mounted document owner; never use transport state
  // as liveness authority. Active signed proof read is private/public/private.
  type PulseWire={kind:"waiting";request:OriginalAction}|{kind:"active";request:EligibilityHeartbeatWire}|{kind:"waiting-blocked"};
  const pulseScope=()=>{
-   if(!P2_ELIGIBILITY_HEARTBEAT_RELEASED||!available()||!bindingCurrent(seeded,seeded))return null;
+   // An exact registered snapshot refresh is read-only. It must not starve
+   // the signed lease cadence; other busy work or an unresolved write still
+   // blocks renewal, and every continuation rechecks the exact pulse key.
+   if(!P2_ELIGIBILITY_HEARTBEAT_RELEASED||!authorityAvailable()||readyAwaiting
+     ||(stageBusy&&stageRead===null)||!bindingCurrent(seeded,seeded))return null;
    const own=renderCurrent(),phase=persistentStage.state();
    if(!own||own.actorId!==seeded.actorId)return null;
    if(own.snapshot.status==="waiting"){
@@ -491,6 +505,7 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
  const panelControl:MountedPanelControlPort<S>={
    rankOwner,
    current:()=>available()&&(!stageRegistration||stageRegistration.verifiedSocket())?renderCurrent():null,
+   verifiedForRender:()=>authorityAvailable()&&(!stageRegistration||stageRegistration.verifiedSocket())?renderCurrent():null,
    renderCurrent,
    scoringEvidence:()=>{
      const phase=persistentStage.state(),own=renderCurrent();
@@ -501,7 +516,15 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
    persistentRequested:()=>Boolean(MOUNTED_ACTIVE_STAGE_OWNER_READY&&mountedActiveClientReleased()),
    registerStage:consumer=>{
      if(!MOUNTED_ACTIVE_STAGE_OWNER_READY||!mountedActiveClientReleased()||persistentRevoked||stageRegistration||!available())return null;
-     const own=renderCurrent();if(!own)return null;
+     const own=renderCurrent(),initialSigned=lastSigned;
+     if(!own||own.snapshot.status!=="waiting"||own.snapshot.matchStart!==null
+       ||initialSigned.state.lifecycle!=="open"||initialSigned.state.revision!==own.snapshot.revision
+       ||initialSigned.state.incarnation!==seeded.incarnation||initialSigned.sessionScope!==seeded.sessionScope
+       ||initialSigned.role!==own.role||initialSigned.role!==role||initialSigned.state.version!==episode)return null;
+     const initialProof:ActiveAdmissionProof=Object.freeze({roomId:seeded.roomId,incarnation:seeded.incarnation,
+       entryOperationId:seeded.entryOperationId,sessionScope:seeded.sessionScope,role:initialSigned.role,
+       revision:initialSigned.state.revision,generation:initialSigned.state.generation,version:initialSigned.state.version,
+       phase:"waiting",match:null,loadedContent:null,allLoaded:false});
      let prior:S|null=null;
      const registered=persistentStage.register({...consumer,detach:()=>{persistentRevoked=true;stopEligibilityPulse();consumer.detach();input.detach();input.publish({kind:"blocked"});},adopt:snapshot=>{
        const before=prior;prior=snapshot;consumer.adopt(snapshot);if(before?.status!==snapshot.status)eligibilityPulse?.invalidateAttempt();
@@ -517,7 +540,7 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
              &&prelossToken&&stageRegistration?.verifiedSocket()===prelossToken)consumer.onPlayingVerified?.();
          });
        }
-     }},own.snapshot);if(!registered)return null;
+     }},own.snapshot,{actorId:seeded.actorId,proof:initialProof});if(!registered)return null;
      stageRegistration=registered;
      const observer=attachPlayingObservation({
        current:()=>{const s=consumer.current(),socket=consumer.socket();
@@ -530,11 +553,7 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
      if(!observer){stageRegistration=null;registered.release();return null;}
      // Refresh coalesced by the stage, but sharing the mutation fence. No
      // concurrent waiting/active write or externally supplied adoption.
-     const lease:Omit<StageLease<S>,"accept">&{observeLoss:()=>void}={current:registered.current,verifiedSocket:registered.verifiedSocket,observeLoss:()=>observer.observeLoss(),refresh:async()=>{
-       if(!available()||stageRegistration!==registered)return null;
-       stageBusy=true;
-       try{return await registered.refresh();}finally{stageBusy=false;}
-     },release:()=>{if(stageRegistration===registered){stageRegistration=null;observer.invalidate();if(playingObserver===observer)playingObserver=null;registered.release();stopEligibilityPulse();}}};
+     const lease:Omit<StageLease<S>,"accept">&{observeLoss:()=>void}={current:registered.current,verifiedSocket:registered.verifiedSocket,observeLoss:()=>observer.observeLoss(),refresh:()=>refreshRegistered(registered),release:()=>{if(stageRegistration===registered){stageRegistration=null;observer.invalidate();if(playingObserver===observer)playingObserver=null;registered.release();stopEligibilityPulse();}}};
      return lease;
    },
    control:async payload=>{
@@ -544,6 +563,33 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
        if(!result){if(activeMutation.unknown()&&bindingCurrent(seeded,seeded))input.publish({kind:"unknown"});return null;}
        return result.snapshot;
      }
+     // A click on a rendered verified Ready may coincide with a background
+     // read. Only that exact read can settle before this single user intent.
+     // Unknown writes, another mutation, or changed signed fence never queue.
+     let readyProof:ActiveAdmissionProof|null=null,readySocket:object|null=null;
+     if(payload.action==="ready"&&stageRegistration){
+       const registered=stageRegistration,prior=persistentStage.state();
+       if(!authorityAvailable()||readyAwaiting||!prior||prior.proof.phase!=="waiting"
+         ||prior.proof.role!=="guest"||payload.expectedRevision!==prior.snapshot.revision
+         ||!(readySocket=registered.verifiedSocket()))return null;
+       readyProof=prior.proof;
+       if(stageBusy){
+         const pending=stageRead;if(!pending)return null;
+         readyAwaiting=true;
+         let timer:ReturnType<typeof setTimeout>|undefined;
+         try{
+           // Bound only the user intent. A timed-out original background read
+           // retains its busy fence until it actually settles; never send later.
+           const settled=await Promise.race([pending,new Promise<null>(resolve=>{
+             timer=setTimeout(()=>resolve(null),12_000);
+           })]);
+           if(!settled)return null;
+         }catch{return null;}finally{if(timer!==undefined)clearTimeout(timer);readyAwaiting=false;}
+       }
+       const now=persistentStage.state();
+       if(!available()||stageRegistration!==registered||registered.verifiedSocket()!==readySocket
+         ||!now||!sameMountedPhase(readyProof,now.proof))return null;
+     }
      if(!available())return null;
      if(stageRegistration){
        const registered=stageRegistration;
@@ -552,6 +598,7 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
          const before=await phaseReader.read();
          if(!before||before.proof.phase!=="waiting"||!bindingCurrent(seeded,seeded)||stageRegistration!==registered)return null;
          const p=before.proof;
+         if(readyProof&&(!sameMountedPhase(readyProof,p)||registered.verifiedSocket()!==readySocket))return null;
          const q=makeMountedControlRequest(payload,{roomId:p.roomId,incarnation:p.incarnation,entryOperationId:p.entryOperationId,sessionScope:p.sessionScope,
            role:p.role,revision:p.revision,generation:p.generation,version:p.version},crypto.randomUUID());
          if(!q)return null;
@@ -656,11 +703,7 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
      const result=await activeMutation.reconcile();
      if(result&&bindingCurrent(seeded,seeded))input.publish({kind:"unknown"},result);
    },
-   refreshStage:async()=>{
-     if(!available()||!stageRegistration)return null;
-     stageBusy=true;
-     try{return (await stageRegistration.refresh())?.snapshot??null;}finally{stageBusy=false;}
-   },
+   refreshStage:async()=>stageRegistration?(await refreshRegistered(stageRegistration))?.snapshot??null:null,
  };
  stopEligibilityPulse=stopPulse;
  eligibilityPulse.start();

@@ -3,6 +3,7 @@ import type {ActiveAdmissionProof} from "./mounted-active-wire";
 import {sameMountedPhase} from "./mounted-active-client";
 export type MountedStageSnapshot={roomId:string;revision:number;status:string;matchStart?:unknown;participants:readonly {participantId:string;kind:string;role:string}[]};
 type Verified<S>={snapshot:S;proof:ActiveAdmissionProof};
+type InitialWaitingAuthority={actorId:string;proof:ActiveAdmissionProof};
 export type MountedStageConsumer<S>={
  current:()=>S;adopt:(snapshot:S)=>void;
  // Same actual transport instance; must be disconnected synchronously by detach.
@@ -39,8 +40,13 @@ export function createMountedPersistentStage<S extends MountedStageSnapshot>(por
   const old=consumer;healthy=false;consumer=null;last=null;pending=null;generation++;
   old?.detach();
  }
- function register(c:MountedStageConsumer<S>,initial:S){
-  if(consumer||!ports.currentOwner()||c.current()!==initial||initial.status!=="waiting"||initial.matchStart!==null)return null;
+ function register(c:MountedStageConsumer<S>,initial:S,authority:InitialWaitingAuthority){
+  const origin=Object.freeze({...authority.proof}),actorId=authority.actorId;
+  const ownMember=(snapshot:S,proof:ActiveAdmissionProof)=>snapshot.participants.some(p=>p.participantId===actorId&&p.kind==="human"&&p.role===proof.role);
+  const waiting=(snapshot:S,proof:ActiveAdmissionProof)=>snapshot.status==="waiting"&&snapshot.matchStart===null
+    &&proof.phase==="waiting"&&proof.match===null&&proof.loadedContent===null&&!proof.allLoaded
+    &&snapshot.roomId===proof.roomId&&snapshot.revision===proof.revision&&ownMember(snapshot,proof);
+  if(consumer||!ports.currentOwner()||c.current()!==initial||!waiting(initial,origin))return null;
   consumer=c;const n=++generation;
   const current=()=>ports.currentOwner()&&consumer===c&&generation===n;
   const accept=(v:Verified<S>,natural?:NaturalReturnWitness)=>{
@@ -53,7 +59,12 @@ export function createMountedPersistentStage<S extends MountedStageSnapshot>(por
      // until its exact authenticated own returned witness is reconciled.
      healthy=false;return false;
    }
-   if(last?!allowedMountedPhaseTransition(last.proof,v.proof,natural):v.snapshot.status!=="waiting"||v.snapshot.revision!==initial.revision){invalidate();return false;}
+   // A peer can legitimately join while the initial signed private/public/private
+   // read is in flight. Only the captured owner and generation may receive
+   // this nondecreasing WAITING revision; never infer a new owner from a snapshot.
+   if(last?!allowedMountedPhaseTransition(last.proof,v.proof,natural):
+      !waiting(v.snapshot,v.proof)||!sameOwner(origin,v.proof)||v.proof.generation!==origin.generation
+        ||v.proof.revision<origin.revision){invalidate();return false;}
    last=v;c.adopt(v.snapshot);
    if(!current()||c.current()!==v.snapshot){if(current())invalidate();return false;}
    healthy=true;return true;

@@ -654,7 +654,7 @@ function LegacyWaitingRoomPanel({
     setCanonicalSync(next);
   };
   const canonicalVerified = mountedControl
-    ? Boolean(mountedControl.current()?.snapshot===roomRef.current)
+    ? Boolean(mountedControl.verifiedForRender()?.snapshot===roomRef.current)
     : !syncOptions || (canonicalSync?.key === syncKey
       && canonicalSync.state === "verified" && syncStatus === "connected");
   // Local speculative preparation only. A START must never wait on this hook;
@@ -2720,9 +2720,25 @@ function LegacyWaitingRoomPanel({
     if (!syncOptions || readyAttemptRef.current || leftRoom) return;
     const participantId = syncOptions.participantId;
     if(mountedControl){
-      const current=mountedControl.current();if(!current||current.role!=="guest")return;
-      void runServerMutation({action:"ready",expectedRevision:current.snapshot.revision,participantId,ready:desiredReady})
-        .catch(()=>{});return;
+      const current=mountedControl.verifiedForRender();
+      const unavailable="Chưa xác nhận READY. Chờ đồng bộ phòng; nếu có biên nhận cũ, hãy kiểm tra trước khi gửi lại.";
+      if(!current||current.role!=="guest"||current.actorId!==participantId
+        ||current.snapshot!==roomRef.current||current.snapshot.status!=="waiting"){
+        setReadyFailure({desiredReady,message:unavailable});return;
+      }
+      const attempt={};readyAttemptRef.current=attempt;
+      setReadyIntentPending(true);setReadyFailure(null);
+      void mountedControl.control({action:"ready",expectedRevision:current.snapshot.revision,participantId,ready:desiredReady})
+        .then(snapshot=>{
+          if(readyAttemptRef.current!==attempt)return;
+          if(snapshot)setSyncDetail("Ready state synced.");
+          else setReadyFailure({desiredReady,message:unavailable});
+        }).catch(()=>{
+          if(readyAttemptRef.current===attempt)setReadyFailure({desiredReady,message:unavailable});
+        }).finally(()=>{
+          if(readyAttemptRef.current!==attempt)return;
+          readyAttemptRef.current=null;setReadyIntentPending(false);
+        });return;
     }
     const local = roomRef.current.participants.find(p => p.participantId === participantId);
     if (!local || local.kind !== "human" || local.role !== "guest" || roomRef.current.status !== "waiting") return;
@@ -3701,6 +3717,7 @@ function LegacyWaitingRoomPanel({
               data-testid="ready-button"
               disabled={Boolean(
                 resultsReadOnly || readyIntentPending
+                || (mountedControl&&!canonicalVerified)
                 || leftRoom
                 || room.status !== "waiting"
                 || (syncOptions?.role === "guest"
@@ -4348,8 +4365,8 @@ function LegacyWaitingRoomPanel({
         {readyFailure && room.status === "waiting" && viewer.kind === "human" && viewer.role === "guest" && (
           <div className={styles.preloadAudioState} role="alert" data-testid="ready-recovery">
             <small className={styles.preloadAudioError}>{readyFailure.message}</small>
-            <button className={styles.preloadAudioButton} type="button" data-testid="retry-ready" disabled={readyIntentPending}
-              onClick={() => requestReady(readyFailure.desiredReady)}>THỬ GỬI {readyFailure.desiredReady ? "READY" : "NOT READY"} LẠI</button>
+            {!mountedControl&&<button className={styles.preloadAudioButton} type="button" data-testid="retry-ready" disabled={readyIntentPending}
+              onClick={() => requestReady(readyFailure.desiredReady)}>THỬ GỬI {readyFailure.desiredReady ? "READY" : "NOT READY"} LẠI</button>}
           </div>
         )}
 
