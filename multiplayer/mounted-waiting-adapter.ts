@@ -7,7 +7,7 @@ export function mountedWaitingRequested():boolean {
   return DM43_MOUNTED_GATE_ENABLED; // literal false in accepted controller.
 }
 
-type Snapshot={roomId:string;revision:number;status:string;matchStart:unknown;
+type Snapshot={roomId:string;revision:number;status:string;matchStart?:unknown;
  participants:readonly {participantId:string;kind:string;role:string}[]};
 type Ports<S extends Snapshot>=Parameters<typeof createDormantMountedWaitingGate<S>>[0];
 /** An actual provider-backed port producer must establish verified same-session

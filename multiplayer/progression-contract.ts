@@ -1,6 +1,6 @@
 /* DM22 P0 isolated contract; not a product route or authorization implementation. */
 export const PROGRESSION_VERSION = 1 as const;
-const I64_MAX = 9223372036854775807n;
+const I64_MAX = BigInt("9223372036854775807");
 type Json = Record<string, unknown>;
 const record = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
 const keys = (v: Json, expected: readonly string[]) =>
@@ -10,10 +10,10 @@ export const parseAccountLevel = (v: unknown): number | null =>
 export function threshold(level: number): bigint {
   if (parseAccountLevel(level) === null) throw new RangeError("Invalid account Level");
   const l=BigInt(level);
-  return 50n*l*(l-1n);
+  return BigInt(50)*l*(l-BigInt(1));
 }
 export function deriveAccountLevel(exp: bigint): number {
-  if (exp < 0n || exp > I64_MAX) throw new RangeError("Invalid lifetime EXP");
+  if (exp < BigInt(0) || exp > I64_MAX) throw new RangeError("Invalid lifetime EXP");
   let lo=1,hi=100;
   while (lo<hi) {
     const mid=Math.ceil((lo+hi)/2);

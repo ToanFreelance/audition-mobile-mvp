@@ -22,7 +22,7 @@ const MOUNTED_ACTIVE_STAGE_OWNER_READY=true as const;
 const enabled=()=>Boolean(MOUNTED_PROVIDER_DISPATCH_RELEASED&&DM43_MOUNTED_GATE_ENABLED);
 export const mountedAdmissionRequested=()=>enabled();
 type StageLease<S extends Snapshot>=NonNullable<ReturnType<ReturnType<typeof createMountedPersistentStage<S>>["register"]>>;
-type Snapshot={roomId:string;revision:number;status:string;matchStart:unknown;participants:readonly {participantId:string;kind:string;role:string}[]};
+type Snapshot={roomId:string;revision:number;status:string;matchStart?:unknown;participants:readonly {participantId:string;kind:string;role:string}[]};
 type ScopeProof=Omit<OwnPin,"bindingEpoch">;
 type Identity<S extends Snapshot>={actorId:string;validateOwnSnapshot:(snapshot:S)=>boolean};
 type IdentityRead<S extends Snapshot>=()=>Promise<Identity<S>|null>;

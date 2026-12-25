@@ -11,7 +11,7 @@ type StateRequest=Extract<WaitingRequest,{action:"state"}>;
 type ActionRequest=Extract<WaitingRequest,{action:"heartbeat"|"leave"|"recover"}>;
 type Fence=Extract<WaitingState,{enrolled:true}>;
 type Snapshot={
-  roomId:string;revision:number;status:string;matchStart:unknown;
+  roomId:string;revision:number;status:string;matchStart?:unknown;
   participants:readonly {participantId:string;kind:string;role:string}[];
 };
 // Local trusted adapter abstractions, NOT new wire response fields.
