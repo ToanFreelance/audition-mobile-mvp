@@ -8,14 +8,15 @@ import JudgementLabel from "../JudgementLabel";
 import Stage3D from "../Stage3D";
 import PortraitGameMenu from "../PortraitGameMenu";
 import { clearGamePrefs, GAME_PREFS_DEFAULTS, gamePrefsStorage, normalizeControlSpacing,
-  readGamePrefs, setGamePref, clearMusicVolumePref, MUSIC_VOLUME_DEFAULT, readMusicVolume, setMusicVolumePref, type CameraPreset, type ControlLayout, type ControlSize } from "../settings/game-prefs";
+  readGamePrefs, setGamePref, clearMusicVolumePref, MUSIC_VOLUME_DEFAULT, readMusicVolume, setMusicVolumePref, readMatchCameraMode, setMatchCameraMode, clearMatchCameraMode, type MatchCameraMode, type CameraPreset, type ControlLayout, type ControlSize } from "../settings/game-prefs";
 import { SCORE_ZONE_END, SCORE_ZONE_START } from "../../game/runtime";
 import { renderedArrowDirection } from "../../game/solo-easy";
 import type { WebAudioTransport } from "../../game/web-audio-transport";
 import type { Direction } from "../../game/types";
-import { isCharacterAssetId, DEFAULT_CHARACTER_ASSET_ID } from "../character/character-catalog";
-import { createCharacterPresentationEvent } from "../character/choreography";
-import { avatarCharacterAssetId } from "../../multiplayer/avatar-character";
+import { resolveGameplayEnsemble } from "../character/gameplay-ensemble";
+import { createMultiplayerCharacterPresentationEvent } from "../character/choreography";
+import type { CharacterPresentationEvent } from "../character/character-types";
+import { acceptRemoteJudgement, remoteActionUntilMs, type RemoteJudgementCursor } from "../../multiplayer/remote-judgement";
 import { describeSharedTurn } from "../../multiplayer/determinism";
 import { acceptLiveScoreSnapshot, type LiveScoreSnapshot } from "../../multiplayer/live-score";
 import type { MultiplayerRoomTransport } from "../../multiplayer/transport";
@@ -73,6 +74,7 @@ export default function LiveMultiplayerGameplay(props: {
   loadedParticipantIds?: readonly string[];
   /** Present only for a reviewed, gated canonical match. */
   resultsReturn?: { onNaturalEnd: () => void; onReturnIntent: () => void };
+  verifiedReturnedPeerIds?: readonly string[];
 }) {
   const [snapshot, setSnapshot] = useState<MultiplayerGameplaySnapshot>(() => props.runtime.snapshot());
   const resultsHeadingRef = useRef<HTMLHeadingElement | null>(null);
@@ -198,15 +200,19 @@ export default function LiveMultiplayerGameplay(props: {
     setStagePresentationReady(true);
     recordC3StartCheckpoint("gameplay-stage-ready");
   }, []);
-  // The banner never lifts until the actual 3D scene, actor, animation mixer
-  // and authoritative shared start have progressed. No artificial deadline.
+  const onStagePresentationFailure = useCallback((message: string) => {
+    setStagePresentationError(message);
+    setStagePresentationReady(false);
+  }, []);
+  // Require the actual shared start, but an explicit presentation failure
+  // must not keep the supported rhythm HUD blocked. No fake stage readiness.
   useEffect(() => {
-    if (!stagePresentationReady || !snapshot.started || snapshot.songTimeMs <= 0) return;
+    if ((!stagePresentationReady && !stagePresentationError) || !snapshot.started || snapshot.songTimeMs <= 0) return;
     const reveal = window.setTimeout(() => setEntryCurtainVisible(false), 350);
     return () => window.clearTimeout(reveal);
-  }, [stagePresentationReady, snapshot.started, snapshot.songTimeMs > 0]);
+  }, [stagePresentationReady, stagePresentationError, snapshot.started, snapshot.songTimeMs > 0]);
   useEffect(() => {
-    if (entryCurtainVisible || launchRecordedRef.current) return;
+    if (entryCurtainVisible || launchRecordedRef.current || stagePresentationError || !stagePresentationReady) return;
     let raf = 0;
     const observe = () => {
       const curtain = curtainRef.current;
@@ -222,7 +228,7 @@ export default function LiveMultiplayerGameplay(props: {
     };
     raf = requestAnimationFrame(observe);
     return () => cancelAnimationFrame(raf);
-  }, [entryCurtainVisible]);
+  }, [entryCurtainVisible, stagePresentationError, stagePresentationReady]);
   const [scoreReceipts, setScoreReceipts] = useState<{
     matchId: string;
     byParticipant: Record<string, LiveScoreSnapshot>;
@@ -239,6 +245,7 @@ export default function LiveMultiplayerGameplay(props: {
   const [exitConfirmOpen, setExitConfirmOpen] = useState(false);
   const [controlLayout, setControlLayout] = useState<ControlLayout>("space-left");
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>("center");
+  const [matchCameraMode,setMatchCameraModeState] = useState<MatchCameraMode>("auto");
   const [controlSize, setControlSize] = useState<ControlSize>("default");
   const [controlSpacing, setControlSpacing] = useState(0);
   const [musicVolume, setMusicVolume] = useState(MUSIC_VOLUME_DEFAULT);
@@ -272,6 +279,7 @@ export default function LiveMultiplayerGameplay(props: {
     const saved = readGamePrefs(storage);
     setControlLayout(saved.layout);
     setCameraPreset(saved.camera);
+    setMatchCameraModeState(readMatchCameraMode(storage));
     setControlSize(saved.size);
     setControlSpacing(saved.spacing);
     setMusicVolume(readMusicVolume(storage));
@@ -430,17 +438,60 @@ export default function LiveMultiplayerGameplay(props: {
   const localParticipant = props.manifest.participants.find(
     participant => participant.participantId === props.participantId,
   );
-  // Frozen player identity only; no player name/gender or localStorage heuristic.
-  const characterCandidate = localParticipant
-    ? avatarCharacterAssetId(localParticipant.avatar)
-    : DEFAULT_CHARACTER_ASSET_ID;
-  const characterAssetId = isCharacterAssetId(characterCandidate)
-    ? characterCandidate : DEFAULT_CHARACTER_ASSET_ID;
+  const ensemble = useMemo(() => resolveGameplayEnsemble(props.manifest, props.participantId), [props.manifest, props.participantId]);
+  const ensembleScores = Object.fromEntries(liveRankings.map(row => [row.participant.participantId, row.stats?.score ?? null]));
+  const remotePresentationDispatchRef = useRef<((id: string, event: CharacterPresentationEvent) => void) | null>(null);
+  const remoteScopeKey = JSON.stringify([props.manifest.roomId, props.manifest.matchId, props.manifest.roomRevision,
+    props.startRevision, props.startAtServerMs, props.participantId]);
+  const returnedPeerProofRef=useRef<{key:string;ids:Set<string>}>({key:"",ids:new Set()});
+  if(returnedPeerProofRef.current.key!==remoteScopeKey) returnedPeerProofRef.current={key:remoteScopeKey,ids:new Set()};
+  if(snapshot.audioEnded && props.runtime.isAudioEnded && props.transport.naturallyEnded) {
+    for(const id of props.verifiedReturnedPeerIds??[]) {
+      if(id!==props.participantId && ensemble.actors.some(actor=>actor.participantId===id))returnedPeerProofRef.current.ids.add(id);
+    }
+  }
+  const remoteCursors = useRef<{ key: string; peers: Map<string, RemoteJudgementCursor> }>({ key: "", peers: new Map() });
+  const remoteScopeRef = useRef({ key: remoteScopeKey, manifest: props.manifest, wire: props.scoreTransport,
+    runtime: props.runtime, audio: props.transport, roomStatus: props.roomStatus });
+  remoteScopeRef.current = { key: remoteScopeKey, manifest: props.manifest, wire: props.scoreTransport,
+    runtime: props.runtime, audio: props.transport, roomStatus: props.roomStatus };
+  useEffect(() => {
+    const wire = props.scoreTransport, revision = props.startRevision;
+    if (remoteCursors.current.key !== remoteScopeKey) remoteCursors.current = { key: remoteScopeKey, peers: new Map() };
+    if (!wire || revision === undefined || wire.roomId !== props.manifest.roomId || wire.participantId !== props.participantId) return;
+    const { runtime, transport: audio, participantId } = props;
+    let active = true;
+    const unsubscribe = wire.onEvent(envelope => {
+      const scope = remoteScopeRef.current;
+      const cursor = remoteCursors.current;
+      if (!active || scope.key !== remoteScopeKey || cursor.key !== remoteScopeKey || scope.wire !== wire ||
+          scope.runtime !== runtime || scope.audio !== audio || wire.status !== "connected" ||
+          (scope.roomStatus !== "countdown" && scope.roomStatus !== "playing") ||
+          !runtime.isStarted || runtime.isAudioEnded || !audio.playing || audio.naturallyEnded) return;
+      const now = audio.getCurrentTimeMs();
+      const sender = envelope?.senderParticipantId;
+      const event = acceptRemoteJudgement({ manifest: scope.manifest, localParticipantId: participantId,
+        startRevision: revision, envelope, nowSongTimeMs: now, durationMs: audio.durationMs,
+        previous: typeof sender === "string" ? cursor.peers.get(sender) : undefined });
+      if (!event) return;
+      // Accepted cursor only. A temporarily unavailable actor is still lossy; no queued replay.
+      cursor.peers.set(event.participantId, { absoluteTurn: event.absoluteTurn, atSongTimeMs: event.atSongTimeMs, observedLocalSongTimeMs: now });
+      const presentation=createMultiplayerCharacterPresentationEvent(
+        event.absoluteTurn + 1, event.judgement,
+        { atMs: event.atSongTimeMs, absoluteTurn: event.absoluteTurn, level: event.level, isFinish: event.isFinish },
+        scope.manifest.gameplay.seed,
+      );
+      remotePresentationDispatchRef.current?.(event.participantId,{...presentation,
+        remoteActionUntilSongTimeMs:remoteActionUntilMs(event.targetSpaceMs,scope.manifest.gameplay.bpmExact,audio.durationMs,
+          event.isFinish ? scope.manifest.gameplay.finishRestTurns : 0)});
+    });
+    return () => { active = false; unsubscribe(); };
+  }, [remoteScopeKey, props.scoreTransport, props.runtime, props.transport]);
   const judgementEvent = props.presentationJudgement?.matchId === props.manifest.matchId
     && props.presentationJudgement.participantId === props.participantId
     ? props.presentationJudgement : null;
   const characterEvent = useMemo(() => judgementEvent
-    ? createCharacterPresentationEvent(
+    ? createMultiplayerCharacterPresentationEvent(
       judgementEvent.absoluteTurn + 1, judgementEvent.judgement,
       {
         atMs: judgementEvent.atSongTimeMs,
@@ -524,13 +575,15 @@ export default function LiveMultiplayerGameplay(props: {
   const restoreGameplayPrefs = () => {
     setControlLayout(GAME_PREFS_DEFAULTS.layout);
     setCameraPreset(GAME_PREFS_DEFAULTS.camera);
+    setMatchCameraModeState("auto");
     setControlSize(GAME_PREFS_DEFAULTS.size);
     setControlSpacing(GAME_PREFS_DEFAULTS.spacing);
     setMusicVolume(MUSIC_VOLUME_DEFAULT);
     props.transport.setMusicVolume(MUSIC_VOLUME_DEFAULT);
     const prefs = gamePrefsStorage();
     const saved = clearGamePrefs(prefs);
-    return clearMusicVolumePref(prefs) && saved;
+    const matchCameraCleared = clearMatchCameraMode(prefs);
+    return clearMusicVolumePref(prefs) && saved && matchCameraCleared;
   };
   const closeMenu = () => { setExitConfirmOpen(false); setMenuOpen(false); };
 
@@ -559,10 +612,12 @@ export default function LiveMultiplayerGameplay(props: {
         <div data-testid="gameplay-3d-stage" data-frozen-stage-id={props.stageId}>
           <Stage3D
             cameraPreset={cameraPreset}
+            matchCameraMode={matchCameraMode}
             selectedStageId={props.stageId}
-            characterAssetId={characterAssetId}
-            characterAvatar={localParticipant?.avatar}
-            m3FrozenReleaseVersion={props.manifest.content.animationReleaseVersion}
+            ensemble={ensemble}
+            ensembleScores={ensembleScores}
+            remotePresentationDispatchRef={remotePresentationDispatchRef}
+            verifiedReturnedPeerIds={snapshot.audioEnded ? [...returnedPeerProofRef.current.ids] : undefined}
             isPlaying={snapshot.started && !snapshot.audioEnded}
             characterEvent={characterEvent}
             getSongTimeMs={getSongTimeMs}
@@ -570,9 +625,10 @@ export default function LiveMultiplayerGameplay(props: {
             performanceDiagnostics={props.performanceDiagnostics}
             cinematicMatchId={props.manifest.matchId}
             onPresentationReady={onStagePresentationReady}
-            onPresentationFailure={setStagePresentationError}
+            onPresentationFailure={onStagePresentationFailure}
           />
         </div>
+        {stagePresentationError && !entryCurtainVisible && !snapshot.audioEnded && <small className={transitionStyles.stagePresentationNotice} role="status">Không thể hiển thị 3D. Thành phần điều khiển vẫn hoạt động.</small>}
         <div
           className={`${transitionStyles.entryCurtain} ${entryCurtainVisible && !snapshot.audioEnded ? "" : transitionStyles.entryCurtainHidden}`}
           ref={curtainRef}
@@ -780,6 +836,7 @@ export default function LiveMultiplayerGameplay(props: {
             <PortraitGameMenu
               controlLayout={controlLayout}
               cameraPreset={cameraPreset}
+              matchCamera={{mode:matchCameraMode,onChange:mode=>{setMatchCameraModeState(mode);setMatchCameraMode(gamePrefsStorage(),mode);}}}
               controlSize={controlSize}
               controlSpacing={controlSpacing}
               exitConfirmOpen={exitConfirmOpen}

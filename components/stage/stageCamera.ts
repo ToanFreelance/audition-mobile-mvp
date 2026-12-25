@@ -184,7 +184,7 @@ export function getMatchStageCameraPose(
   const moment = (songTimeMs + MATCH_CAMERA_STYLES.indexOf(style) * 5_000) % windowMs;
   if (moment < 6_000 || moment > 8_700) return gameplay;
   const envelope = Math.sin(Math.PI * (moment - 6_000) / 2_700);
-  const direction = style === "orbit" || style === "side-sweep" ? -1 : 1;
+  const direction = (style === "orbit" || style === "side-sweep" ? -1 : 1) * (Math.floor((songTimeMs + MATCH_CAMERA_STYLES.indexOf(style) * 5_000) / windowMs) % 2 === 0 ? 1 : -1);
   return {
     ...gameplay,
     x: gameplay.x + direction * envelope * (portrait ? 0.34 : 0.55),

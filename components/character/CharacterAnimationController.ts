@@ -92,6 +92,8 @@ export class CharacterAnimationController {
   private blend: BlendState | null = null;
   private mode: CharacterAnimationState["mode"] = "idle";
   private lastEventId: number | null = null;
+  private remoteActionDeadline: {eventId:number;untilMs:number}|null=null;
+  private unpaintedRemoteOneShotId: number | null = null;
   private gameActive = false;
   private latestSongTimeMs = 0;
   private disposed = false;
@@ -113,19 +115,47 @@ export class CharacterAnimationController {
     this.gameActive = active;
     if (!active) {
       this.lastEventId = null;
+      this.remoteActionDeadline=null;
+      this.unpaintedRemoteOneShotId = null;
       this.installIdleImmediately();
     }
   }
 
-  handlePresentationEvent(event: CharacterPresentationEvent) {
+  handlePresentationEvent(event: CharacterPresentationEvent, remoteSongTimeMs?: number) {
     if (this.disposed || !this.gameActive || event.eventId === this.lastEventId) return false;
+    const remote = remoteSongTimeMs !== undefined;
+    const oneShot = event.kind === "fail" || event.isFinish;
+    if (remote) {
+      const clipName = event.kind === "fail"
+        ? MISS_CLIP_CANDIDATES.find(name => this.clipsByName.has(name.toLowerCase()))
+        : event.isFinish ? this.selectFinalClipName(event) : CHARACTER_CLIP_MAP[event.choreographyId];
+      const clip = clipName ? this.clipsByName.get(clipName.toLowerCase()) : undefined;
+      if (!clip || !Number.isFinite(clip.duration) || clip.duration <= 0 || !Number.isFinite(remoteSongTimeMs) ||
+          remoteSongTimeMs < event.actionStartSongTimeMs ||
+          (oneShot && remoteSongTimeMs >= event.actionStartSongTimeMs + clip.duration*1000)) return false;
+      if(event.remoteActionUntilSongTimeMs!==undefined && (!Number.isFinite(event.remoteActionUntilSongTimeMs) ||
+          remoteSongTimeMs>=event.remoteActionUntilSongTimeMs))return false;
+      // A newer remote event supersedes an unpainted pose; never blend it.
+      if(this.remoteActionDeadline && this.activeSlot?.eventId===this.remoteActionDeadline.eventId)this.installIdleImmediately();
+      // The earlier one-shot guard also covers events without a derived deadline.
+      if (this.unpaintedRemoteOneShotId !== null && this.activeSlot?.eventId === this.unpaintedRemoteOneShotId) this.installIdleImmediately();
+    }
     this.lastEventId = event.eventId;
-    return event.kind === "dance" ? this.transitionToDance(event) : this.transitionToMiss(event);
+    const accepted = event.kind === "dance" ? this.transitionToDance(event) : this.transitionToMiss(event);
+    this.unpaintedRemoteOneShotId = remote && oneShot && accepted ? event.eventId : null;
+    this.remoteActionDeadline=remote && accepted && event.remoteActionUntilSongTimeMs!==undefined
+      ? {eventId:event.eventId,untilMs:event.remoteActionUntilSongTimeMs}:null;
+    return accepted;
   }
 
   update(deltaSeconds: number, songTimeMs: number) {
     if (this.disposed) return;
     this.latestSongTimeMs = Math.max(0, songTimeMs);
+    const unpaintedRemoteOneShotId = this.unpaintedRemoteOneShotId;
+    this.unpaintedRemoteOneShotId = null;
+    const deadline=this.remoteActionDeadline;
+    this.remoteActionDeadline=null;
+    if(deadline && this.latestSongTimeMs>=deadline.untilMs && this.activeSlot?.eventId===deadline.eventId)this.installIdleImmediately();
 
     if (
       (this.activeSlot?.kind === "miss" || this.activeSlot?.kind === "finish")
@@ -134,7 +164,8 @@ export class CharacterAnimationController {
       const completionSongTimeMs =
         this.activeSlot.actionStartSongTimeMs + this.activeSlot.clip.duration * 1000;
       if (this.latestSongTimeMs >= completionSongTimeMs) {
-        this.transitionToIdle(completionSongTimeMs, (this.latestSongTimeMs - completionSongTimeMs) / 1000);
+        if (unpaintedRemoteOneShotId !== null && this.activeSlot.eventId === unpaintedRemoteOneShotId) this.installIdleImmediately();
+        else this.transitionToIdle(completionSongTimeMs, (this.latestSongTimeMs - completionSongTimeMs) / 1000);
       }
     }
 

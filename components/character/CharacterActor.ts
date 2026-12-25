@@ -31,25 +31,31 @@ export class CharacterActor implements CharacterPresentation {
   private loadVersion = 0;
   private disposed = false;
 
-  static fromAssetId(assetId: CharacterAssetId) {
-    return new CharacterActor(resolveCharacterAssetUrl(assetId));
+  static fromAssetId(assetId: CharacterAssetId, frozenReleaseVersion?: number) {
+    return new CharacterActor(resolveCharacterAssetUrl(assetId), frozenReleaseVersion);
   }
 
-  constructor(private readonly assetUrl = DEFAULT_CHARACTER_ASSET_URL) {
+  constructor(private readonly assetUrl = DEFAULT_CHARACTER_ASSET_URL, private readonly frozenReleaseVersion?: number) {
     this.root.name = "CharacterActor";
   }
 
   async load(): Promise<CharacterLoadResult | null> {
     const version = ++this.loadVersion;
     this.releaseCurrentCharacter();
+    let pendingModel: THREE.Object3D | null = null;
 
     try {
-      const publishedDancePromise = loadPublishedDanceRelease();
+      const publishedDancePromise = this.frozenReleaseVersion === 0 ? Promise.resolve(null) : loadPublishedDanceRelease(false, this.frozenReleaseVersion);
+      void publishedDancePromise.catch(() => {});
       const gltf = await this.loader.loadAsync(this.assetUrl);
       const model = gltf.scene;
+      pendingModel = model;
+      if (this.disposed || version !== this.loadVersion) { disposeObjectResources(model); pendingModel=null; return null; }
       normalizeHumanoid(model);
       const skinnedMesh = findPrimarySkinnedMesh(model);
       const publishedDance = await publishedDancePromise;
+      if (this.frozenReleaseVersion !== undefined && this.frozenReleaseVersion > 0 && !publishedDance) throw Error("Frozen gameplay animation release is unavailable.");
+      if (this.disposed || version !== this.loadVersion) { disposeObjectResources(model); pendingModel=null; return null; }
       const catalogEntry = getCharacterCatalogEntryByAssetUrl(this.assetUrl);
       let clips: THREE.AnimationClip[];
 
@@ -83,11 +89,13 @@ export class CharacterActor implements CharacterPresentation {
 
       if (this.disposed || version !== this.loadVersion) {
         disposeObjectResources(model);
+        pendingModel = null;
         return null;
       }
 
       const animationRoot: THREE.Object3D = model;
       this.model = model;
+      pendingModel = null;
       this.animationRoot = animationRoot;
       this.clips = clips;
       this.root.add(this.model);
@@ -105,6 +113,7 @@ export class CharacterActor implements CharacterPresentation {
         metrics: inspectCharacter(this.model, this.clips),
       };
     } catch (error) {
+      if (pendingModel) disposeObjectResources(pendingModel);
       if (this.disposed || version !== this.loadVersion) return null;
       return this.installFallback(error);
     }
@@ -121,7 +130,8 @@ export class CharacterActor implements CharacterPresentation {
     this.animationController?.setGameActive(active);
   }
 
-  handlePresentationEvent(event: CharacterPresentationEvent) {
+  handlePresentationEvent(event: CharacterPresentationEvent, remoteSongTimeMs?: number) {
+    if (remoteSongTimeMs !== undefined) return this.animationController?.handlePresentationEvent(event, remoteSongTimeMs) ?? false;
     this.presentationEvent = event;
     return this.animationController?.handlePresentationEvent(event) ?? false;
   }

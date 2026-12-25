@@ -83,3 +83,17 @@ export function clearMusicVolumePref(storage: Pick<Storage, "removeItem"> | null
   if (!storage) return false;
   try { storage.removeItem(MUSIC_VOLUME_KEY); return true; } catch { return false; }
 }
+
+export type MatchCameraMode = "auto" | "fixed";
+export const MATCH_CAMERA_MODE_KEY = "audition.matchCameraMode";
+export function readMatchCameraMode(storage: Pick<Storage,"getItem"> | null): MatchCameraMode {
+  try { return storage?.getItem(MATCH_CAMERA_MODE_KEY) === "fixed" ? "fixed" : "auto"; } catch { return "auto"; }
+}
+export function setMatchCameraMode(storage: Pick<Storage,"setItem"> | null, value: MatchCameraMode) {
+  if (!storage || (value !== "auto" && value !== "fixed")) return false;
+  try { storage.setItem(MATCH_CAMERA_MODE_KEY,value); return true; } catch { return false; }
+}
+export function clearMatchCameraMode(storage: Pick<Storage,"removeItem"> | null) {
+  if (!storage) return false;
+  try { storage.removeItem(MATCH_CAMERA_MODE_KEY); return true; } catch { return false; }
+}

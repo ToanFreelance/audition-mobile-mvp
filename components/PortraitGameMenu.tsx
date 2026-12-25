@@ -1,11 +1,12 @@
 import { useState } from "react";
-import { CONTROL_SPACING_MAX, CONTROL_SPACING_STEP, type CameraPreset, type ControlLayout, type ControlSize } from "./settings/game-prefs";
+import { CONTROL_SPACING_MAX, CONTROL_SPACING_STEP, type CameraPreset, type MatchCameraMode, type ControlLayout, type ControlSize } from "./settings/game-prefs";
 
 export { CONTROL_SPACING_MAX, CONTROL_SPACING_STEP, type CameraPreset, type ControlLayout, type ControlSize } from "./settings/game-prefs";
 
 type Props = {
   controlLayout: ControlLayout;
   cameraPreset: CameraPreset;
+  matchCamera?: { mode: MatchCameraMode; onChange: (value: MatchCameraMode) => void };
   controlSize: ControlSize;
   controlSpacing: number;
   exitConfirmOpen: boolean;
@@ -40,6 +41,7 @@ const sizeOptions: Array<{ value: ControlSize; label: string }> = [
 export default function PortraitGameMenu({
   controlLayout,
   cameraPreset,
+  matchCamera,
   controlSize,
   controlSpacing,
   exitConfirmOpen,
@@ -104,6 +106,13 @@ export default function PortraitGameMenu({
                 ))}
               </div>
             </SettingRow>
+            {matchCamera && <SettingRow label="Camera Mode">
+              <div className="portrait-segments">
+                {(["auto","fixed"] as const).map(mode => (
+                  <button key={mode} type="button" className={matchCamera.mode === mode ? "selected" : ""} aria-pressed={matchCamera.mode === mode} onClick={() => matchCamera.onChange(mode)}>{mode === "auto" ? "Auto" : "Fixed"}</button>
+                ))}
+              </div>
+            </SettingRow>}
             <SettingRow label="Camera">
               <div className="portrait-segments three">
                 {cameraOptions.map((option) => (

@@ -26,6 +26,7 @@ import { latchLobbyPresence, projectRoomForPresence } from "../../multiplayer/lo
 import { SupabaseRealtimeRoomTransport } from "../../multiplayer/supabase-realtime-transport";
 import { scheduleMultiplayerAudioGameplay } from "../../multiplayer/audio-gameplay-start";
 import type { MultiplayerGameplayJudgementEvent, MultiplayerGameplayRuntime } from "../../multiplayer/gameplay-runtime";
+import { validatePresentationJudgement } from "../../multiplayer/remote-judgement";
 import {
   freezeLobbyMatch,
   matchManifestMatchesRoom,
@@ -2187,6 +2188,7 @@ export default function WaitingRoomPanel({
       || audioScheduleIdentityRef.current !== attemptKey
       || (suppressLegacyAudioWarmup && (activeAudioScheduleAttemptRef.current !== attempt
         || !reviewedScheduleCurrent()));
+    let scheduledRuntime: MultiplayerGameplayRuntime | null = null;
     void scheduleMultiplayerAudioGameplay({
       session: matchStartSession,
       participantId: syncOptions.participantId,
@@ -2194,9 +2196,31 @@ export default function WaitingRoomPanel({
       estimatedServerOffsetMs: clockSyncEstimate.offsetMs,
       ...(suppressLegacyAudioWarmup ? { isCurrent: () => !abandoned() } : {}),
       // Presentation-only callback. Never mutates WebAudio/shared timing.
-      callbacks: { onJudgement: diagnosticsRef.current
-        ? event => { diagnosticsRef.current?.recordJudgement(event); setGameplayPresentationJudgement(event); }
-        : setGameplayPresentationJudgement },
+      callbacks: { onJudgement: event => {
+        diagnosticsRef.current?.recordJudgement(event);
+        setGameplayPresentationJudgement(event);
+        // Lossy presentation only, directly from the actual resolved-turn callback.
+        // No catch-up replay on reconnect and no room/audio/score mutation.
+        const current = roomRef.current;
+        const binding = current.matchStart;
+        const wire = transportRef.current;
+        if (!scheduledRuntime || gameplayRuntimeRef.current !== scheduledRuntime ||
+            !audioScheduleMountedRef.current || audioScheduleIdentityRef.current !== attemptKey ||
+            gameplayAudioRef.current !== prepared || !binding ||
+            (current.status !== "countdown" && current.status !== "playing") ||
+            current.roomId !== matchStartSession.manifest.roomId ||
+            binding.matchId !== matchStartSession.matchId || binding.roomRevision !== matchStartSession.roomRevision ||
+            binding.startRevision !== matchStartSession.startRevision || binding.startAtServerMs !== matchStartSession.startAtServerMs ||
+            !wire || wire.status !== "connected" || wire.roomId !== current.roomId ||
+            wire.participantId !== syncOptions.participantId) return;
+        const accepted = validatePresentationJudgement({ manifest: matchStartSession.manifest,
+          participantId: syncOptions.participantId, candidate: event,
+          nowSongTimeMs: prepared.transport.getCurrentTimeMs(), durationMs: prepared.transport.durationMs });
+        if (!accepted) return;
+        void wire.send({ kind: "player-judgement", roomRevision: matchStartSession.manifest.roomRevision,
+          matchId: matchStartSession.matchId, startRevision: matchStartSession.startRevision,
+          event: accepted }).catch(() => { /* Never queue or replay an expired judgement. */ });
+      } },
     }).then(result => {
       if (abandoned()) {
         result.runtime?.stop();
@@ -2216,6 +2240,7 @@ export default function WaitingRoomPanel({
       }
 
       gameplayRuntimeRef.current?.stop();
+      scheduledRuntime = result.runtime;
       gameplayRuntimeRef.current = result.runtime;
       recordC3StartCheckpoint("shared-epoch-audio-scheduled");
       setGameplaySchedule({
@@ -3125,8 +3150,18 @@ export default function WaitingRoomPanel({
       ? { roomId: syncOptions.roomId, actorParticipantId: syncOptions.participantId,
         matchId: matchStartSession.matchId, startRevision: matchStartSession.startRevision,
         epochMs: matchStartSession.startAtServerMs, reviewedAudio } : null;
+    const state=resultsReturn.current?.state;
+    const verifiedReturnedPeerIds=resultWitness && state && room.status==="playing" && state.roomStatus==="playing" &&
+      state.roomId===resultWitness.roomId && state.actorParticipantId===resultWitness.actorParticipantId &&
+      state.snapshotRevision===room.revision && state.matchId===resultWitness.matchId &&
+      state.startRevision===resultWitness.startRevision && state.epochMs===resultWitness.epochMs &&
+      state.reviewedAudio.sha256===resultWitness.reviewedAudio.sha256 &&
+      state.reviewedAudio.durationMs===resultWitness.reviewedAudio.durationMs
+      ? state.returnedCurrentParticipantIds.filter(id=>id!==resultWitness.actorParticipantId &&
+        matchStartSession.manifest.participants.some(p=>p.kind==="human"&&p.participantId===id)) : undefined;
     return (
       <LiveMultiplayerGameplay
+        verifiedReturnedPeerIds={verifiedReturnedPeerIds}
         resultsTrack={{ songId: content.songId, title: frozenSong?.title }}
         resultsReturn={resultWitness ? {
           onNaturalEnd: () => resultsReturn.observeNaturalEnd(resultWitness),

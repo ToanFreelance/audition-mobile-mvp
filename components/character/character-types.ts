@@ -30,11 +30,13 @@ type CharacterEventBase = {
   level: number;
   isFinish: boolean;
   actionStartSongTimeMs: number;
+  /** Receiver-derived admission deadline only; never part of gameplay authority. */
+  remoteActionUntilSongTimeMs?: number;
 };
 
 export type CharacterDanceEvent = CharacterEventBase & {
   kind: "dance";
-  judgement: CharacterSuccessJudgement;
+  judgement: CharacterSuccessJudgement | "bad";
   choreographyId: CharacterChoreographyId;
   /**
    * Stable presentation-only selection key derived from seed + absoluteTurn.
@@ -88,7 +90,7 @@ export interface CharacterPresentation {
   load(): Promise<CharacterLoadResult | null>;
   update(deltaSeconds: number, renderTimeSeconds: number, songTimeMs: number): void;
   setGameActive(active: boolean): void;
-  handlePresentationEvent(event: CharacterPresentationEvent): boolean;
+  handlePresentationEvent(event: CharacterPresentationEvent, remoteSongTimeMs?: number): boolean;
   setVisible(visible: boolean): void;
   dispose(): void;
 }

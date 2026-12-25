@@ -710,3 +710,5 @@
   from { opacity: 0; }
   to { opacity: 1; }
 }
+
+.stagePresentationNotice {position:absolute;z-index:3;top:34%;left:50%;transform:translateX(-50%);max-width:84%;pointer-events:none;text-align:center;color:#fff;background:#181331e8;border:1px solid #9ea1ff;border-radius:8px;padding:6px 10px;font-size:12px;overflow-wrap:anywhere;}

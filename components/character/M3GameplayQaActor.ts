@@ -62,7 +62,15 @@ export class M3GameplayQaActor implements CharacterPresentation {
       this.root.add(assembly.root);
 
       const [gltf, published] = await Promise.all([
-        sourceLoader.loadAsync(HUMAN_CHARACTER_ASSET_URL),
+        sourceLoader.loadAsync(HUMAN_CHARACTER_ASSET_URL).then(async gltf => {
+          if (this.disposed) {
+            const { disposeObjectResources } = await import("./CharacterActor");
+            disposeObjectResources(gltf.scene);
+            throw Error("QA actor disposed");
+          }
+          sourceScene = gltf.scene;
+          return gltf;
+        }),
         this.frozenReleaseVersion === 0
           ? Promise.resolve(null)
           : loadPublishedDanceRelease(false, this.frozenReleaseVersion),
@@ -163,7 +171,8 @@ export class M3GameplayQaActor implements CharacterPresentation {
     this.active = value;
     this.controller?.setGameActive(value);
   }
-  handlePresentationEvent(event: CharacterPresentationEvent) {
+  handlePresentationEvent(event: CharacterPresentationEvent, remoteSongTimeMs?: number) {
+    if (remoteSongTimeMs !== undefined) return this.controller?.handlePresentationEvent(event, remoteSongTimeMs) ?? false;
     this.pendingEvent = event;
     return this.controller?.handlePresentationEvent(event) ?? false;
   }

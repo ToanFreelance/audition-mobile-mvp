@@ -49,6 +49,7 @@ export function createCharacterPresentationEvent(
   judgement: Judgement,
   meta: JudgementMeta,
   seed?: number,
+  badAsDance = false,
 ): CharacterPresentationEvent {
   const shared = {
     eventId,
@@ -58,7 +59,7 @@ export function createCharacterPresentationEvent(
     actionStartSongTimeMs: meta.atMs,
   };
 
-  if (judgement === "bad" || judgement === "miss") {
+  if (judgement === "miss" || (judgement === "bad" && !badAsDance)) {
     return { ...shared, kind: "fail", judgement };
   }
 
@@ -71,4 +72,9 @@ export function createCharacterPresentationEvent(
       ? selectFinalDanceVariantKey(seed, meta.absoluteTurn)
       : undefined,
   };
+}
+
+/** Golden multiplayer only: BAD still dances; MISS alone fails. Solo keeps its existing mapping. */
+export function createMultiplayerCharacterPresentationEvent(eventId: number, judgement: Judgement, meta: JudgementMeta, seed?: number): CharacterPresentationEvent {
+  return createCharacterPresentationEvent(eventId, judgement, meta, seed, true);
 }

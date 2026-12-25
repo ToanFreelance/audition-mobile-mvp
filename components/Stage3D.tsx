@@ -4,9 +4,13 @@ import { useEffect, useRef } from "react";
 import * as THREE from "three";
 import { clone as cloneSkinnedActor } from "three/examples/jsm/utils/SkeletonUtils.js";
 import type { CameraPreset } from "./PortraitGameMenu";
+import type { MatchCameraMode } from "./settings/game-prefs";
 import { CharacterActor, disposeObjectResources } from "./character/CharacterActor";
 import type { CharacterPresentation, CharacterPresentationEvent } from "./character/character-types";
 import { frozenStageActorIdentityKey, resolveM3Stage3dAvatar } from "./character/m3-stage3d-qa-gate";
+import { ensembleSafeVerticalFov, ensemblePosition, initialEnsembleOrder, updateEnsembleOrder, type GameplayEnsemble, type EnsembleScores } from "./character/gameplay-ensemble";
+import type { EnsembleActorIdentity } from "./character/gameplay-ensemble";
+import { REMOTE_JUDGEMENT_WINDOW_MS } from "../multiplayer/remote-judgement";
 import type { AvatarSnapshot } from "../multiplayer/types";
 import { CHARACTER_STAGE_POSITION, getCharacterCameraFrame } from "./character/framing";
 import { resolveSoloCharacterProfile } from "./character/character-profile";
@@ -179,6 +183,11 @@ type Stage3DProps = {
   /** Frozen participant avatar and animation release for multiplayer. */
   characterAvatar?: AvatarSnapshot;
   m3FrozenReleaseVersion?: number;
+  ensemble?: GameplayEnsemble;
+  ensembleScores?: EnsembleScores;
+  matchCameraMode?: MatchCameraMode;
+  verifiedReturnedPeerIds?: readonly string[];
+  remotePresentationDispatchRef?: { current: ((id: string, event: CharacterPresentationEvent) => void) | null };
   visualCompareMode?: boolean;
   hideCharacter?: boolean;
   /** Isolated classroom visual QA only; not multiplayer participants or game state. */
@@ -204,6 +213,11 @@ export default function Stage3D({
   characterAssetId,
   characterAvatar,
   m3FrozenReleaseVersion,
+  ensemble,
+  ensembleScores,
+  matchCameraMode,
+  verifiedReturnedPeerIds,
+  remotePresentationDispatchRef,
   visualCompareMode = false,
   hideCharacter = false,
   previewActorCount,
@@ -223,12 +237,22 @@ export default function Stage3D({
   const frozenActorKey = characterAvatar ? frozenStageActorIdentityKey(characterAvatar) : null;
   const frozenAvatarRef = useRef(characterAvatar);
   frozenAvatarRef.current = characterAvatar;
+  const ensembleKey = ensemble ? JSON.stringify([ensemble.key, ensemble.localParticipantId]) : null;
+  const ensembleRef = useRef(ensemble);
+  ensembleRef.current = ensemble;
+  const ensembleScoresRef = useRef(ensembleScores);
+  ensembleScoresRef.current = ensembleScores;
+  const ensembleActorsRef = useRef(new Map<string, CharacterPresentation>());
   const characterRef = useRef<CharacterPresentation | null>(null);
   const latestCharacterEventRef = useRef(characterEvent);
   latestCharacterEventRef.current = characterEvent;
   const previewActorCountRef = useRef(previewActorCount);
   previewActorCountRef.current = previewActorCount;
   const cameraPresetRef = useRef(cameraPreset);
+  const matchCameraModeRef=useRef(matchCameraMode);
+  matchCameraModeRef.current=matchCameraMode;
+  const verifiedReturnedPeerIdsRef=useRef(verifiedReturnedPeerIds);
+  verifiedReturnedPeerIdsRef.current=verifiedReturnedPeerIds;
   const isPlayingRef = useRef(isPlaying);
   const getSongTimeMsRef = useRef(getSongTimeMs);
   const bpmRef = useRef(bpm);
@@ -244,7 +268,8 @@ export default function Stage3D({
   bpmRef.current = bpm;
 
   useEffect(() => {
-    characterRef.current?.setGameActive(isPlaying);
+    if (ensembleRef.current) ensembleActorsRef.current.forEach(actor => actor.setGameActive(isPlaying));
+    else characterRef.current?.setGameActive(isPlaying);
   }, [isPlaying]);
 
   useEffect(() => {
@@ -273,11 +298,14 @@ export default function Stage3D({
 
     // Rendering is optional; unavailable GPU must never stop the rhythm runtime.
     const canvas = document.createElement("canvas");
-    const context = canvas.getContext("webgl2");
+    let context: WebGL2RenderingContext | null;
+    try { context=canvas.getContext("webgl2"); }
+    catch { onPresentationFailureRef.current?.("Không thể khởi tạo WebGL2 trên thiết bị."); return; }
     if (!context) {
       onPresentationFailureRef.current?.("Không thể khởi tạo WebGL2 trên thiết bị.");
       return;
     }
+    const renderContext=context;
     const mobileRenderProfile = isMobileStageProfile();
     let renderer: THREE.WebGLRenderer;
     try {
@@ -460,7 +488,7 @@ export default function Stage3D({
     // Multiplayer identity is frozen by MatchManifest, not a client draft.
     // The solo path retains the existing persisted Character Creation behavior.
     let selectedCharacter = resolveSoloCharacterProfile(null);
-    if (!frozenAvatarRef.current) {
+    if (!ensembleRef.current && !frozenAvatarRef.current) {
       try { selectedCharacter = resolveSoloCharacterProfile(window.localStorage); }
       catch { /* inaccessible browser storage retains legacy fallback */ }
     }
@@ -471,11 +499,12 @@ export default function Stage3D({
     // Declared before synchronous legacy attach; async M3 import also observes it.
     let disposed = false;
     let character: CharacterPresentation | null = null;
-    let characterSettled = hideCharacter;
+    let characterSettled = hideCharacter && !ensembleRef.current;
     let qaActorModelReady = false;
+    const frozenEnsemble = ensembleRef.current;
     let qaLastActorCount = -1;
     const qaFormationCopies: THREE.Object3D[] = [];
-    const qaFormationEnabled = hauntedClassroomPresentation && previewActorCount !== undefined;
+    const qaFormationEnabled = !frozenEnsemble && hauntedClassroomPresentation && previewActorCount !== undefined;
     const qaCount = () => qaFormationEnabled
       ? Math.min(5, Math.max(0, Math.floor(previewActorCountRef.current ?? 0))) : 1;
 
@@ -548,7 +577,182 @@ export default function Stage3D({
       });
     };
 
-    if (!hideCharacter) {
+    type RemoteLabel = { sprite: THREE.Sprite; texture: THREE.CanvasTexture; ctx: CanvasRenderingContext2D; atMs: number };
+    type EnsembleEntry = { actor: CharacterPresentation; ready: boolean; label: THREE.Sprite | null; head: THREE.Bone | null; returned: boolean; remoteLabel?: RemoteLabel };
+    const ensembleEntries = new Map<string, EnsembleEntry>();
+    let ensembleOrder: readonly string[] = frozenEnsemble ? initialEnsembleOrder(frozenEnsemble.actors.map(a => a.participantId), frozenEnsemble.seed) : [];
+    const ensembleBaseZ = CHARACTER_STAGE_POSITION.z + (neonPresentation ? NEON_CHARACTER_STAGE_Z_OFFSET : 0);
+    let ensembleFailed = false;
+    const failEnsemble = (message: string) => {
+      if (disposed) return;
+      ensembleFailed = true;
+      characterSettled = false;
+      host.dataset.characterSource = "failed";
+      host.dataset.characterError = message;
+      onPresentationFailureRef.current?.(message);
+    };
+    const findActorHead=(root:THREE.Object3D)=>{
+      const skinBones=new Set<THREE.Bone>();
+      root.traverse(node=>{
+        const mesh=node as THREE.SkinnedMesh;
+        if(mesh.isSkinnedMesh) for(const bone of mesh.skeleton?.bones??[]) skinBones.add(bone);
+      });
+      const heads:THREE.Bone[]=[];
+      root.traverse(node=>{
+        const bone=node as THREE.Bone;
+        if(bone.isBone && skinBones.has(bone) && bone.name.replace(/^mixamorig[:_]?/i,"").toLowerCase()==="head") heads.push(bone);
+      });
+      return heads.length===1?heads[0]:null;
+    };
+    const headPosition=new THREE.Vector3();
+    const positionHeadLabels=(entry:EnsembleEntry)=>{
+      if(!entry.head || entry.returned){
+        if(entry.label)entry.label.visible=false;
+        if(entry.remoteLabel)entry.remoteLabel.sprite.visible=false;
+        return false;
+      }
+      entry.head.getWorldPosition(headPosition);
+      stage.worldToLocal(headPosition);
+      if(!Number.isFinite(headPosition.x)||!Number.isFinite(headPosition.y)||!Number.isFinite(headPosition.z)){
+        if(entry.label)entry.label.visible=false;
+        if(entry.remoteLabel)entry.remoteLabel.sprite.visible=false;
+        return false;
+      }
+      if(entry.label){entry.label.position.copy(headPosition);entry.label.position.y+=.40;entry.label.visible=true;}
+      if(entry.remoteLabel){entry.remoteLabel.sprite.position.copy(headPosition);entry.remoteLabel.sprite.position.y+=.92;}
+      return true;
+    };
+    const positionEnsembleEntry = (id: string, entry: EnsembleEntry, ease: number) => {
+      if (!entry.ready) return;
+      const index = ensembleOrder.indexOf(id);
+      if (index < 0) return;
+      const [x,z] = ensemblePosition(index);
+      const root = entry.actor.root;
+      root.position.x += (x-root.position.x)*ease;
+      root.position.y = CHARACTER_STAGE_POSITION.y;
+      root.position.z += (ensembleBaseZ+z-root.position.z)*ease;
+    };
+    const createEnsembleName = (name: string, local: boolean) => {
+      const canvas = document.createElement("canvas"); canvas.width=512; canvas.height=96;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw Error("Không thể tạo bảng tên nhân vật.");
+      ctx.font="bold 42px sans-serif"; ctx.textAlign="center"; ctx.textBaseline="middle";
+      ctx.fillStyle="rgba(12,10,35,.82)"; ctx.fillRect(0,8,512,80);
+      if (local) { ctx.strokeStyle = "#ffe68b"; ctx.lineWidth = 4; ctx.strokeRect(3, 10, 506, 76); }
+      ctx.fillStyle = local ? "#ffe68b" : "#fff"; ctx.fillText(name,256,48,476);
+      const texture = new THREE.CanvasTexture(canvas);
+      const label = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, transparent: true, depthWrite: false }));
+      label.scale.set(2.2,.4125,1);
+      return label;
+    };
+    const remoteLabelColors = { perfect: "#ffe68b", great: "#8ef05d", cool: "#65bfff", bad: "#cd7654", miss: "#ff303d" } as const;
+    const dispatchRemotePresentation = (id: string, event: CharacterPresentationEvent) => {
+      const now = getSongTimeMsRef.current?.();
+      if (disposed || !frozenEnsemble || ensembleFailed || id === frozenEnsemble.localParticipantId || !isPlayingRef.current ||
+          now === undefined || !Number.isFinite(now) || now < event.actionStartSongTimeMs ||
+          !Number.isFinite(event.remoteActionUntilSongTimeMs) || now >= (event.remoteActionUntilSongTimeMs ?? 0)) return;
+      const entry = ensembleEntries.get(id);
+      if (!entry?.ready || entry.returned) return; // no deferred/pending event, ever
+      try {
+        if (!entry.actor.handlePresentationEvent(event, now)) return;
+        if (!entry.head || now-event.actionStartSongTimeMs >= REMOTE_JUDGEMENT_WINDOW_MS) {
+          if (entry.remoteLabel) entry.remoteLabel.sprite.visible=false;
+          return;
+        }
+        if (!entry.remoteLabel) {
+          const canvas = document.createElement("canvas"); canvas.width=384; canvas.height=96;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) return;
+          const texture = new THREE.CanvasTexture(canvas);
+          const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, transparent:true, depthWrite:false }));
+          sprite.scale.set(1.9,.475,1); sprite.visible=false;
+          stage.add(sprite);
+          entry.remoteLabel = { sprite, texture, ctx, atMs: event.actionStartSongTimeMs };
+        }
+        const label = entry.remoteLabel;
+        const ctx = label.ctx;
+        ctx.clearRect(0,0,384,96);
+        ctx.fillStyle="rgba(12,10,35,.82)"; ctx.fillRect(0,8,384,80);
+        ctx.font="bold 48px sans-serif"; ctx.textAlign="center"; ctx.textBaseline="middle";
+        ctx.fillStyle=remoteLabelColors[event.judgement];
+        ctx.fillText(event.judgement.toUpperCase(),192,48,360);
+        label.atMs=event.actionStartSongTimeMs;
+        label.texture.needsUpdate=true;
+        label.sprite.visible=positionHeadLabels(entry);
+        label.sprite.material.opacity=0;
+      } catch { /* Remote presentation is optional/lossy and never blocks the match. */ }
+    };
+    if (frozenEnsemble && remotePresentationDispatchRef) remotePresentationDispatchRef.current = dispatchRemotePresentation;
+    const attachEnsembleActor = (identity: EnsembleActorIdentity, actor: CharacterPresentation) => {
+      if (disposed || ensembleEntries.has(identity.participantId)) { actor.dispose(); return; }
+      const m3 = Boolean(identity.appearance);
+      if (m3 && (actor.root.position.lengthSq() !== 0 || actor.root.scale.distanceTo(new THREE.Vector3(1,1,1)) > .00001 ||
+        actor.root.rotation.x !== 0 || actor.root.rotation.y !== 0 || actor.root.rotation.z !== 0)) {
+        actor.dispose(); failEnsemble("M3 bind-space root is not identity."); return;
+      }
+      const entry: EnsembleEntry = { actor, ready:false, label:null, head:null, returned:false };
+      ensembleEntries.set(identity.participantId, entry);
+      ensembleActorsRef.current.set(identity.participantId, actor);
+      diagnostics?.actorCreated();
+      actor.setVisible(false);
+      actor.setGameActive(isPlayingRef.current);
+      if (identity.participantId === frozenEnsemble?.localParticipantId) {
+        characterRef.current = actor;
+        if (latestCharacterEventRef.current) actor.handlePresentationEvent(latestCharacterEventRef.current);
+      }
+      stage.add(actor.root);
+      void actor.load().then(result => {
+        if (disposed || ensembleEntries.get(identity.participantId) !== entry) return;
+        if (!result || result.source !== "gltf" || result.error || !result.metrics.animationClips.length)
+          throw Error("Nhân vật hoặc animation chưa sẵn sàng.");
+        if (m3) {
+          const normalization = (actor as CharacterPresentation & { getStage3dNormalization?: () => { attachedMeshes:number } | null }).getStage3dNormalization?.();
+          if (!normalization || normalization.attachedMeshes < 1) throw Error("M3 gameplay attached normalization unavailable.");
+        } else if (neonPresentation) applyNeonCharacterFill(actor.root);
+        entry.head=findActorHead(actor.root);
+        if (entry.head) {
+          try {
+            entry.label = createEnsembleName(identity.displayName, identity.participantId === frozenEnsemble?.localParticipantId);
+            stage.add(entry.label);
+          } catch {
+            if(entry.label){stage.remove(entry.label);entry.label.material.map?.dispose();entry.label.material.dispose();entry.label=null;}
+            host.dataset.ensembleNameLabelFailed=String(Number(host.dataset.ensembleNameLabelFailed??0)+1);
+          }
+        } else host.dataset.ensembleHeadAnchorMissing=String(Number(host.dataset.ensembleHeadAnchorMissing??0)+1);
+        entry.ready = true;
+        positionEnsembleEntry(identity.participantId, entry, 1);
+        positionHeadLabels(entry);
+        actor.setVisible(!entry.returned);
+        const count = [...ensembleEntries.values()].filter(e => e.ready).length;
+        host.dataset.ensembleReadyCount = String(count);
+        if (!ensembleFailed && count === frozenEnsemble?.actors.length) {
+          characterSettled = true;
+          host.dataset.characterSource = "gltf";
+          host.dataset.stageActorReadyMs = String(Math.round(performance.now()-presentationInitAt));
+        }
+      }).catch(error => {
+        if (disposed || ensembleEntries.get(identity.participantId) !== entry) return;
+        entry.ready = false;
+        actor.setVisible(false);
+        if (entry.label) { stage.remove(entry.label); entry.label.material.map?.dispose(); entry.label.material.dispose(); entry.label=null; }
+        failEnsemble(error instanceof Error ? error.message : "Không thể tải nhân vật.");
+      });
+    };
+    if (frozenEnsemble) {
+      host.dataset.ensembleRequiredCount = String(frozenEnsemble.actors.length);
+      host.dataset.ensembleHeadAnchorMissing="0";
+      host.dataset.ensembleNameLabelFailed="0";
+      host.dataset.ensembleReadyCount = "0";
+      host.dataset.characterSource = "loading";
+      if (hideCharacter || frozenEnsemble.error) failEnsemble(frozenEnsemble.error ?? "Không thể ẩn nhân vật trong trận multiplayer.");
+      else for (const identity of frozenEnsemble.actors) {
+        if (identity.appearance) {
+          void import("./character/M3GameplayQaActor").then(({ M3GameplayQaActor }) => {
+            if (!disposed) attachEnsembleActor(identity, new M3GameplayQaActor(identity.assetId, identity.appearance!, identity.releaseVersion, true));
+          }).catch(() => failEnsemble("Không thể khởi tạo M3 Stage3D."));
+        } else attachEnsembleActor(identity, CharacterActor.fromAssetId(identity.assetId, identity.releaseVersion));
+      }
+    } else if (!hideCharacter) {
       let m3Choice: ReturnType<typeof resolveM3Stage3dAvatar> | "blocked" = null;
       if (frozenAvatarRef.current) {
         try { m3Choice = resolveM3Stage3dAvatar(frozenAvatarRef.current); }
@@ -692,13 +896,22 @@ export default function Stage3D({
     // full authored intro after reveal. Gameplay/animation get real song time.
     let cameraIntroOriginSongMs = 0;
     let raf = 0;
+    let renderFailed=false;
+    const reportRenderFailure=()=>{
+      if(disposed||renderFailed)return;
+      renderFailed=true; cancelAnimationFrame(raf); raf=0;
+      host.dataset.presentationReady="0"; host.dataset.stageError="WebGL render unavailable";
+      onPresentationFailureRef.current?.("Không thể hiển thị sân khấu 3D trên thiết bị.");
+    };
+    const onContextLost=()=>{if(frozenEnsemble)reportRenderFailure();};
+    if(frozenEnsemble)renderer.domElement.addEventListener("webglcontextlost",onContextLost);
     const scheduleFrame = () => {
-      if (disposed || document.hidden || raf !== 0) return;
+      if (disposed || renderFailed || document.hidden || raf !== 0) return;
       raf = requestAnimationFrame(animate);
     };
     const animate = () => {
       raf = 0;
-      if (disposed) return;
+      if (disposed || renderFailed) return;
       if (document.hidden) return;
       const diagnosticFrameStart = diagnostics ? performance.now() : 0;
       const delta = Math.min(clock.getDelta(), .1);
@@ -711,7 +924,10 @@ export default function Stage3D({
         : (getSongTimeMsRef.current?.() ?? 0);
       const portrait = host.clientHeight > host.clientWidth;
       const cameraSongTimeMs = Math.max(0, songTimeMs - cameraIntroOriginSongMs);
-      const basePose = cinematicMatchId && !visualCompareMode && !skipIntroCamera
+      const fixedMatchCamera = Boolean(cinematicMatchId && matchCameraModeRef.current === "fixed" && !visualCompareMode);
+      const basePose = fixedMatchCamera
+        ? getStagePresentationCameraPose(songTimeMs,false,portrait,cameraPresetRef.current)
+        : cinematicMatchId && !visualCompareMode && !skipIntroCamera
         ? getMatchStageCameraPose(cameraSongTimeMs, isPlayingRef.current, portrait, cameraPresetRef.current, cinematicMatchId)
         : getStagePresentationCameraPose(
           songTimeMs,
@@ -725,9 +941,12 @@ export default function Stage3D({
         && basketballPose.preset === "gameplay_portrait_locked"
         ? { ...basketballPose, ...getHauntedClassroomFrame(basketballPose, portrait) }
         : basketballPose;
-      const pose = visualCompareMode && neonPresentation
+      const stagePose = visualCompareMode && neonPresentation
         ? getNeonGoldenComparePose(neonPose)
         : classroomPose;
+      const pose = frozenEnsemble && !visualCompareMode
+        ? {...stagePose,fov:ensembleSafeVerticalFov(stagePose.fov,camera.aspect,stagePose.x,stagePose.z,ensembleBaseZ,frozenEnsemble.actors.length)}
+        : stagePose;
       host.dataset.presentationCamera = pose.preset;
       if (qaFormationEnabled) {
         // iPhone QA instrumentation: confirms the camera pose remains exactly
@@ -749,7 +968,7 @@ export default function Stage3D({
       // continuous camera rail through stage geometry. Snap at intro-shot
       // boundaries, then keep the subtle motion inside each shot. Blend only
       // when returning to the locked gameplay camera.
-      if (visualCompareMode || cutToIntroShot || (Boolean(cinematicMatchId) && firstPresentationFrame) || (skipIntroCamera && firstPresentationFrame)) {
+      if (fixedMatchCamera || visualCompareMode || cutToIntroShot || (Boolean(cinematicMatchId) && firstPresentationFrame) || (skipIntroCamera && firstPresentationFrame)) {
         // Visual comparison must be bit-stable: never depend on how many RAFs
         // elapsed before the screenshot was taken.
         camera.position.set(pose.x, pose.y, pose.z);
@@ -767,7 +986,30 @@ export default function Stage3D({
       lastPresentationCamera = pose.preset;
       camera.lookAt(cameraLookTarget);
       camera.updateProjectionMatrix();
-      character?.update(delta, t, songTimeMs);
+      if (frozenEnsemble) {
+        ensembleOrder = updateEnsembleOrder(ensembleOrder, ensembleScoresRef.current ?? {});
+        if (host.dataset.ensembleFrontParticipantId !== (ensembleOrder[0] ?? "")) host.dataset.ensembleFrontParticipantId = ensembleOrder[0] ?? "";
+        const ease = 1-Math.pow(1-.16,delta*60);
+        for (const [id,entry] of ensembleEntries) {
+          if((entry.returned || (!isPlayingRef.current && verifiedReturnedPeerIdsRef.current?.includes(id))) && id!==frozenEnsemble.localParticipantId){
+            entry.returned=true;
+            entry.actor.setVisible(false);
+            if(entry.label)entry.label.visible=false;
+            if(entry.remoteLabel)entry.remoteLabel.sprite.visible=false;
+            continue;
+          }
+          if (!entry.ready) continue;
+          positionEnsembleEntry(id,entry,ease);
+          entry.actor.update(delta,t,songTimeMs);
+          const anchored=positionHeadLabels(entry);
+          if (entry.remoteLabel) {
+            const label = entry.remoteLabel;
+            const age = songTimeMs-label.atMs;
+            label.sprite.visible = anchored && isPlayingRef.current && age >= 0 && age < REMOTE_JUDGEMENT_WINDOW_MS;
+            label.sprite.material.opacity=Math.max(0,Math.min(1,age/100,(REMOTE_JUDGEMENT_WINDOW_MS-age)/180));
+          }
+        }
+      } else character?.update(delta, t, songTimeMs);
       syncQaFormation();
       if (stageEnvironment.root.visible) {
         stageEnvironment.setPresentationCamera(pose.preset);
@@ -776,7 +1018,12 @@ export default function Stage3D({
         const signPulse = 1 + Math.max(0, Math.sin(t * Math.PI * 4.266)) * .008;
         sign.scale.set(signPulse, signPulse, signPulse);
       }
-      renderer.render(scene, camera);
+      try {
+        if(frozenEnsemble && renderContext.isContextLost()){reportRenderFailure();return;}
+        renderer.render(scene, camera);
+        if(frozenEnsemble && renderContext.isContextLost()){reportRenderFailure();return;}
+      } catch(error){if(!frozenEnsemble)throw error;reportRenderFailure();return;}
+      if(renderFailed)return;
       firstPresentationFrame = false;
       if (!presentationReadySent && stageSettled && characterSettled) {
         presentationReadySent = true;
@@ -805,6 +1052,25 @@ export default function Stage3D({
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       observer.disconnect();
       diagnostics?.unbindRenderer(renderer);
+      if (remotePresentationDispatchRef?.current === dispatchRemotePresentation) remotePresentationDispatchRef.current = null;
+      for (const [id,entry] of ensembleEntries) {
+        if (ensembleActorsRef.current.get(id) === entry.actor) ensembleActorsRef.current.delete(id);
+        if (characterRef.current === entry.actor) characterRef.current = null;
+        stage.remove(entry.actor.root);
+        entry.actor.dispose();
+        diagnostics?.actorDisposed();
+        if (entry.remoteLabel) {
+          stage.remove(entry.remoteLabel.sprite);
+          entry.remoteLabel.texture.dispose();
+          entry.remoteLabel.sprite.material.dispose();
+        }
+        if (entry.label) {
+          stage.remove(entry.label);
+          entry.label.material.map?.dispose();
+          entry.label.material.dispose();
+        }
+      }
+      ensembleEntries.clear();
       if (character) diagnostics?.actorDisposed();
       // The visual copies share geometry and materials with the loaded actor;
       // detach them before disposing the authoritative CharacterActor resources.
@@ -814,6 +1080,7 @@ export default function Stage3D({
       stageEnvironment.dispose();
       if (character && characterRef.current === character) characterRef.current = null;
       disposeObjectResources(scene);
+      if(frozenEnsemble)renderer.domElement.removeEventListener("webglcontextlost",onContextLost);
       renderer.dispose();
       // Explicitly release backing stores when this scene is removed, instead
       // of retaining a second WebGL context until Safari decides to run GC.
@@ -821,14 +1088,15 @@ export default function Stage3D({
       if (renderer.domElement.parentElement === host) host.removeChild(renderer.domElement);
       scene.clear();
     };
-  }, [stageEntry, neonPresentation, hideCharacter, visualCompareMode, fixedPresentationTimeSeconds, characterAssetId, frozenActorKey, m3FrozenReleaseVersion, skipIntroCamera, cinematicMatchId]);
+  }, [stageEntry, neonPresentation, hideCharacter, visualCompareMode, fixedPresentationTimeSeconds, characterAssetId, frozenActorKey, m3FrozenReleaseVersion, skipIntroCamera, cinematicMatchId, ensembleKey, remotePresentationDispatchRef]);
 
   return (
     <div
       ref={hostRef}
       className="stage-3d"
       data-camera-preset={cameraPreset}
-      data-preview-actor-count={hauntedClassroomPresentation && previewActorCount !== undefined ? Math.min(5,Math.max(0,previewActorCount)) : undefined}
+      data-match-camera-mode={matchCameraMode}
+      data-preview-actor-count={!ensemble && hauntedClassroomPresentation && previewActorCount !== undefined ? Math.min(5,Math.max(0,previewActorCount)) : undefined}
       data-selected-stage-id={selectedStageId ?? DEFAULT_STAGE_ID}
       data-stage-catalog-id={selectedStageEntry.id}
       data-visual-compare-mode={visualCompareMode ? "1" : "0"}
