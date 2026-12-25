@@ -32,12 +32,15 @@ export function allowedMountedPhaseTransition(a:ActiveAdmissionProof,b:ActiveAdm
  if(!sameFrozen(a,b)||!sameContent(a,b))return false;
  if(a.phase===b.phase)return a.match!.epochMs===b.match!.epochMs;
  if(a.phase==="preloading"&&b.phase==="countdown")return a.match!.epochMs===null&&typeof b.match!.epochMs==="number"&&b.allLoaded;
+ // A fresh exact signed observation can skip the intermediate countdown.
+ // No local countdown, allocation or audio authority is synthesized here.
+ if(a.phase==="preloading"&&b.phase==="playing")return a.match!.epochMs===null&&Number.isSafeInteger(b.match!.epochMs)&&b.match!.epochMs!>0&&b.allLoaded&&b.revision>=a.revision+2;
  return a.phase==="countdown"&&b.phase==="playing"&&a.match!.epochMs===b.match!.epochMs&&b.allLoaded;
 }
 export function createMountedPersistentStage<S extends MountedStageSnapshot>(ports:{currentOwner:()=>boolean;read:()=>Promise<Verified<S>|null>}){
- let healthy=false,generation=0,consumer:MountedStageConsumer<S>|null=null,last:Verified<S>|null=null,pending:Promise<Verified<S>|null>|null=null;
+ let healthy=false,observationOnlyPlaying=false,generation=0,consumer:MountedStageConsumer<S>|null=null,last:Verified<S>|null=null,pending:Promise<Verified<S>|null>|null=null;
  function invalidate(){
-  const old=consumer;healthy=false;consumer=null;last=null;pending=null;generation++;
+  const old=consumer;healthy=false;observationOnlyPlaying=false;consumer=null;last=null;pending=null;generation++;
   old?.detach();
  }
  function register(c:MountedStageConsumer<S>,initial:S,authority:InitialWaitingAuthority){
@@ -51,6 +54,13 @@ export function createMountedPersistentStage<S extends MountedStageSnapshot>(por
   const current=()=>ports.currentOwner()&&consumer===c&&generation===n;
   const accept=(v:Verified<S>,natural?:NaturalReturnWitness)=>{
    if(!current())return false;
+   // An out-of-order exact predecessor read cannot displace or revoke a
+   // newer signed same-owner frozen phase. No adoption or health refresh.
+   if(last&&v.proof.revision<last.proof.revision&&sameOwner(v.proof,last.proof)
+      &&sameFrozen(v.proof,last.proof)&&sameContent(v.proof,last.proof)
+      &&v.snapshot.roomId===v.proof.roomId&&v.snapshot.revision===v.proof.revision
+      &&v.snapshot.status===v.proof.phase&&ownMember(v.snapshot,v.proof)
+      &&allowedMountedPhaseTransition(v.proof,last.proof))return false;
    if(last&&!natural&&last.proof.phase==="playing"&&v.proof.phase==="waiting"
       &&sameOwner(last.proof,v.proof)&&v.proof.generation===last.proof.generation&&v.proof.revision>last.proof.revision&&v.proof.match===null){
      // Last peer may return before our local signed result read arrives.
@@ -65,9 +75,15 @@ export function createMountedPersistentStage<S extends MountedStageSnapshot>(por
    if(last?!allowedMountedPhaseTransition(last.proof,v.proof,natural):
       !waiting(v.snapshot,v.proof)||!sameOwner(origin,v.proof)||v.proof.generation!==origin.generation
         ||v.proof.revision<origin.revision){invalidate();return false;}
+   // No signed current eligibility/ACK witness for a missed countdown.
+   // Retain truthful Playing render only; never turn a subsequent Playing
+   // read into a fabricated observed transition. Server pulse verifies its
+   // own eligibility independently; fresh real countdown path is unchanged.
+   if(last?.proof.phase==="preloading"&&v.proof.phase==="playing")observationOnlyPlaying=true;
+   else if(v.proof.phase!=="playing")observationOnlyPlaying=false;
    last=v;c.adopt(v.snapshot);
    if(!current()||c.current()!==v.snapshot){if(current())invalidate();return false;}
-   healthy=true;return true;
+   healthy=!observationOnlyPlaying;return true;
   };
   const refresh=()=>{
    if(!current())return Promise.resolve(null);
@@ -87,5 +103,6 @@ export function createMountedPersistentStage<S extends MountedStageSnapshot>(por
   }};
  }
  const state=()=>ports.currentOwner()?last:null;
- return {register,invalidate,state,hasConsumer:()=>!!consumer};
+ // Read-only, exact current observation; never a verified socket or capability.
+ return {register,invalidate,state,hasConsumer:()=>!!consumer,observationOnlyPlaying:()=>!!(ports.currentOwner()&&consumer&&last&&last.proof.phase==="playing"&&observationOnlyPlaying&&consumer.current()===last.snapshot)};
 }

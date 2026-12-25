@@ -1538,6 +1538,7 @@ function LegacyWaitingRoomPanel({
   // Terminal only for this exact missed mounted V2 epoch, never a new match.
   const activeLateMountedAudio=matchStartSessionKey&&matchStartSession?.startAtServerMs!=null
     &&lateMountedAudio?.key===`${matchStartSessionKey}:${matchStartSession.startAtServerMs}`?lateMountedAudio:null;
+  const activeMissedMountedStart=room.status==="playing"&&mountedControl?.observationOnlyPlaying?.()===true;
   // Own canonical return (including a historical readback after the last
   // actor resolves) releases only this exact old local runtime/transport.
   // Ordinary roster revisions or pending reports never stop audio.
@@ -1921,7 +1922,7 @@ function LegacyWaitingRoomPanel({
   };
 
   const activateGameplayAudioFromGesture = () => {
-    if(activeLateMountedAudio)return false; // An elapsed shared epoch cannot be retried or cleared.
+    if(activeLateMountedAudio||mountedControl?.observationOnlyPlaying?.())return false; // A missed shared start cannot be retried or cleared.
     try {
       let context = gameplayAudioContextRef.current;
       if (!context || context.state === "closed") {
@@ -2532,7 +2533,7 @@ function LegacyWaitingRoomPanel({
     // matchStartSession object. RoomState revision / presence changes must
     // never cancel scheduling mid-flight while keeping the attempt latch.
     const attemptKey = `${matchStartSessionKey}:${matchStartSession.startAtServerMs}`;
-    if (terminalLateMountedAudioKeyRef.current === attemptKey || gameplayScheduleAttemptRef.current === attemptKey) return;
+    if (mountedControl?.observationOnlyPlaying?.() || terminalLateMountedAudioKeyRef.current === attemptKey || gameplayScheduleAttemptRef.current === attemptKey) return;
     const canonicalStartBinding=roomRef.current.matchStart;
     const offered=canonicalStartBinding?.manifest.gameplay.scoringVersion!==undefined;
     gameplayScheduleAttemptRef.current = attemptKey;
@@ -2540,6 +2541,7 @@ function LegacyWaitingRoomPanel({
     const attempt = { key: attemptKey, cancelled: false };
     activeAudioScheduleAttemptRef.current = attempt;
     const abandoned = () => attempt.cancelled
+      || mountedControl?.observationOnlyPlaying?.()===true
       || !audioScheduleMountedRef.current
       || audioScheduleIdentityRef.current !== attemptKey
       || (suppressLegacyAudioWarmup && (activeAudioScheduleAttemptRef.current !== attempt
@@ -4264,7 +4266,12 @@ function LegacyWaitingRoomPanel({
           <div className={`${styles.preloadOverlay} ${styles.stageLaunchOverlay}`} data-testid="preload-overlay"
             role="dialog" aria-modal="true" aria-label="Đang chuẩn bị trận đấu">
           <StageLaunchArtwork />
-          {activeLateMountedAudio?<section className={styles.preloadBanner} role="alert" data-testid="mounted-audio-late-terminal">
+          {activeMissedMountedStart?<section className={styles.preloadBanner} role="alert" data-testid="mounted-start-observation-terminal">
+            <h2>KHÔNG XÁC MINH ĐƯỢC MỐC BẮT ĐẦU</h2>
+            <p>Máy chủ đã chuyển sang Playing, nhưng thiết bị không xác minh được mốc Countdown của trận này. Không thể phát lại từ đầu hoặc đổi giờ bắt đầu.</p>
+            <p>Không gửi kết thúc hoặc điểm thay cho lượt chơi chưa thực hiện. Phòng vẫn theo trạng thái máy chủ.</p>
+            <a className={styles.preloadAudioButton} href="/rooms">QUAY LẠI SẢNH</a>
+          </section>:activeLateMountedAudio?<section className={styles.preloadBanner} role="alert" data-testid="mounted-audio-late-terminal">
             <h2>ĐÃ LỠ MỐC BẮT ĐẦU</h2>
             <p>Thiết bị vào nhịp muộn {Math.round(activeLateMountedAudio.lateByMs)} ms. Trận này không thể phát lại từ đầu hoặc đổi giờ bắt đầu.</p>
             <p>Không gửi kết thúc hoặc điểm thay cho lượt chơi chưa thực hiện. Phòng vẫn theo trạng thái máy chủ.</p>

@@ -33,6 +33,7 @@ export type MountedPanelControlPort<S extends Snapshot>={
  current:()=>{snapshot:S;actorId:string;role:"host"|"guest"}|null;
  verifiedForRender:()=>{snapshot:S;actorId:string;role:"host"|"guest"}|null;
  renderCurrent:()=>{snapshot:S;actorId:string;role:"host"|"guest"}|null;
+ observationOnlyPlaying:()=>boolean;
  persistentRequested:()=>boolean;
  registerStage:(consumer:MountedStageConsumer<S>)=>(Omit<StageLease<S>,"accept">&{observeLoss:()=>void})|null;
  control:(payload:Record<string,unknown>)=>Promise<S|null>;
@@ -584,6 +585,7 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
    current:()=>available()&&(!stageRegistration||stageRegistration.verifiedSocket())?renderCurrent():null,
    verifiedForRender:()=>authorityAvailable()&&(!stageRegistration||stageRegistration.verifiedSocket())?renderCurrent():null,
    renderCurrent,
+   observationOnlyPlaying:()=>bindingCurrent(seeded,seeded)&&Boolean(stageRegistration?.current())&&persistentStage.observationOnlyPlaying(),
    scoringEvidence,refreshScoringEvidence,
    persistentRequested:()=>Boolean(MOUNTED_ACTIVE_STAGE_OWNER_READY&&mountedActiveClientReleased()),
    registerStage:consumer=>{
