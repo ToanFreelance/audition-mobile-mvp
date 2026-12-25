@@ -805,6 +805,8 @@ export default function WaitingRoomStage3D({
 }: Props) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [danceUpDecorReady, setDanceUpDecorReady] = useState(false);
+  const webglUnavailableRef = useRef(false);
+  const [webglUnavailable, setWebglUnavailable] = useState(false);
   const showDanceUpDecor = visualPreset === "sketch" && !blueprintMode && !calibrationMode;
   const useExternalArtwork = roomArtworkReady !== undefined;
   const useArtworkScenery = showDanceUpDecor && (roomArtworkReady ?? danceUpDecorReady);
@@ -841,7 +843,7 @@ export default function WaitingRoomStage3D({
   const hasM3Participant = participants.some(participant =>
     Boolean(getCharacterCatalogEntry(participantCharacterAssetId(participant))?.m3RigFamily));
   // Legacy C1/C4 fallback behavior remains unchanged; M3 must fail closed.
-  const stagePresentationReady = loadState !== "loading"
+  const stagePresentationReady = !webglUnavailable && loadState !== "loading"
     && renderedActorCount >= participants.length
     && !(hasM3Participant && loadState === "fallback");
 
@@ -914,7 +916,7 @@ export default function WaitingRoomStage3D({
 
   useEffect(() => {
     const mount = mountRef.current;
-    if (!mount) return;
+    if (!mount || webglUnavailableRef.current) return;
 
     let disposed = false;
     setSceneGeneration(current => current + 1);
@@ -995,11 +997,33 @@ export default function WaitingRoomStage3D({
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 100);
     if (sketchVisual) camera.layers.enable(1);
-    const renderer = new THREE.WebGLRenderer({
-      antialias: true,
-      alpha: true,
-      powerPreference: "high-performance",
-    });
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({
+        antialias: true,
+        alpha: true,
+        powerPreference: "high-performance",
+      });
+    } catch {
+      // The room and its controls do not depend on a working GPU.
+      // Never retry or report a ready 3D stage after context creation fails.
+      disposed = true;
+      webglUnavailableRef.current = true;
+      initialByteAbort?.abort();
+      renderRef.current = null;
+      layoutRef.current = null;
+      reconcileParticipantsRef.current = null;
+      qaPhaseRef.current = null;
+      qaStageReadySent.current = false;
+      setRenderedActorCount(0);
+      setIdleRuntimeCount(0);
+      setM3IdleCount(0);
+      setM3ScratchReadyCount(0);
+      setIdleSource("none");
+      setLoadState("fallback");
+      setWebglUnavailable(true);
+      return;
+    }
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.15));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -2394,6 +2418,42 @@ export default function WaitingRoomStage3D({
     // The witness matches the actual current pair, never counts alone.
     onQaStageReady?.(participants.length === 2 ? qaRosterKey : null);
   }, [sceneGeneration, hasM3Participant, stagePresentationReady, renderedActorCount, m3IdleCount, participants, qaRosterKey, onQaStageReady]);
+
+  if (webglUnavailable) {
+    // Keep a usable roster even in Golden layout, where the slot dock only
+    // selects a participant and the stage buttons open the player sheet.
+    return (
+      <div className={styles.stage} data-testid="waiting-room-stage" data-stage={stageId}
+        data-stage-ready="0" data-renderer-status="unavailable"
+        data-actor-count="0" data-idle-count="0" data-m3-idle-count="0"
+        data-m3-scratch-ready-count="0" data-idle-source="none">
+        <section aria-label="Danh sách người chơi" style={{
+          position: "relative", zIndex: 1, height: "100%", boxSizing: "border-box",
+          overflowY: "auto", padding: 12, display: "flex", flexDirection: "column",
+          gap: 8, color: "#fff",
+        }}>
+          <p role="status" style={{ margin: 0, flexShrink: 0 }}>
+            Thiết bị không thể mở 3D. Bạn vẫn có thể sử dụng phòng chờ.
+          </p>
+          {participants.map(participant => (
+            <button key={participant.participantId} type="button" disabled={calibrationMode}
+              onClick={() => onSelectParticipant?.(participant)}
+              aria-pressed={participant.participantId === focusedParticipant?.participantId}
+              style={{
+                minHeight: 44, flexShrink: 0, width: "100%", padding: "8px 12px",
+                background: "#202047", color: "#fff", border: "1px solid #8ab8ff",
+                borderRadius: 8, textAlign: "left", overflowWrap: "anywhere",
+              }}>
+              <strong>{participant.displayName}</strong>
+              {" · "}{resultsReturnLabels
+                ? resultsReturnLabels.get(participant.participantId) ?? "Đang đồng bộ"
+                : statusLabel(participant)}
+            </button>
+          ))}
+        </section>
+      </div>
+    );
+  }
 
   const blueprintLogoRect = sketchStageRect(WAITING_ROOM_SKETCH_BLUEPRINT.screen.logo.bbox);
   const sketchCssVariables = visualPreset === "sketch"
