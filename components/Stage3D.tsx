@@ -609,6 +609,28 @@ export default function Stage3D({
       });
       return heads.length===1?heads[0]:null;
     };
+    type PlateRect={x:number;y:number;w:number;h:number};
+    type PlateAnchor={id:string;x:number;top:number;bottom:number;depth:number;pxPerWorld:number};
+    // Screen-space packing, deterministic from actual projected heads. Keep
+    // top HUD/sign band and lower command area clear; never cover a real head.
+    const packHeadplates=(anchors:readonly PlateAnchor[],width:number,height:number,obstacles:readonly PlateRect[])=>{
+      const portrait=height>width, w=Math.min(portrait?118:138,Math.max(72,Math.floor((width-16)/3))),h=Math.round(w*96/512);
+      const top=Math.max(8,Math.round(height*(portrait?.13:.08))),bottom=Math.round(height*(portrait?.65:.84)),gap=4;
+      const overlap=(a:PlateRect,b:PlateRect)=>a.x<b.x+b.w+gap&&a.x+a.w+gap>b.x&&a.y<b.y+b.h+gap&&a.y+a.h+gap>b.y;
+      const occupied:PlateRect[]=[...obstacles];
+      const result=new Map<string,PlateRect>();
+      for(const a of [...anchors].sort((a,b)=>a.top-b.top||a.x-b.x||a.id.localeCompare(b.id))){
+        let chosen:PlateRect|undefined;
+        for(let row=0;row<5&&!chosen;row++)for(const shift of [0,-.45,.45,-.85,.85]){
+          const x=Math.max(4,Math.min(width-w-4,a.x-w/2+shift*w));
+          const y=Math.min(a.top-h-5-row*(h+gap),bottom-h);
+          const r={x,y,w,h};
+          if(y>=top&&x>=4&&x+w<=width-4&&!occupied.some(b=>overlap(r,b))){chosen=r;break;}
+        }
+        if(chosen){result.set(a.id,chosen);occupied.push(chosen);}
+      }
+      return result;
+    };
     const headPosition=new THREE.Vector3();
     const positionHeadLabels=(entry:EnsembleEntry)=>{
       if(!entry.head || entry.returned){
@@ -623,9 +645,72 @@ export default function Stage3D({
         if(entry.remoteLabel)entry.remoteLabel.sprite.visible=false;
         return false;
       }
-      if(entry.label){entry.label.position.copy(headPosition);entry.label.position.y+=.40;entry.label.visible=true;}
+      // Nameplates are laid out after all real actor poses update, using the
+      // current camera and all visible heads. Remote timing remains unchanged.
       if(entry.remoteLabel){entry.remoteLabel.sprite.position.copy(headPosition);entry.remoteLabel.sprite.position.y+=.92;}
       return true;
+    };
+    const plateViewport=new THREE.Vector2(),plateWorld=new THREE.Vector3(),plateNdc=new THREE.Vector3(),plateCamera=new THREE.Vector3(),
+      plateCorner=new THREE.Vector3(),plateScale=new THREE.Vector3();
+    const projectPlatePoint=(point:THREE.Vector3,width:number,height:number)=>{
+      plateCamera.copy(point).applyMatrix4(camera.matrixWorldInverse);
+      plateCorner.copy(point).project(camera);
+      if(plateCamera.z>=-camera.near||![plateCorner.x,plateCorner.y,plateCorner.z,plateCamera.z].every(Number.isFinite))return null;
+      return {x:(plateCorner.x+1)*width/2,y:(1-plateCorner.y)*height/2,
+        depth:plateCorner.z,pxPerWorld:height*camera.projectionMatrix.elements[5]/(2*Math.abs(plateCamera.z))};
+    };
+    // World-aligned box around the actual animated head joint. Project ALL
+    // corners (including near side), not a clamped pixel radius. Conservative
+    // proxy covers hair/face through turns and intro closeups; a near-plane
+    // intersection reserves the view instead of laying a plate over a head.
+    const projectHeadBounds=(head:THREE.Vector3,width:number,height:number):PlateRect=>{
+      let left=Infinity,right=-Infinity,top=Infinity,bottom=-Infinity;
+      for(const dx of [-.60,.60])for(const dy of [-.40,.75])for(const dz of [-.60,.60]){
+        plateNdc.copy(head);plateNdc.x+=dx;plateNdc.y+=dy;plateNdc.z+=dz;
+        const p=projectPlatePoint(plateNdc,width,height);
+        if(!p)return {x:0,y:0,w:width,h:height};
+        left=Math.min(left,p.x);right=Math.max(right,p.x);top=Math.min(top,p.y);bottom=Math.max(bottom,p.y);
+      }
+      return {x:left-2,y:top-2,w:right-left+4,h:bottom-top+4};
+    };
+    const projectRemoteBounds=(sprite:THREE.Sprite,width:number,height:number):PlateRect=>{
+      sprite.getWorldPosition(plateWorld);
+      const p=projectPlatePoint(plateWorld,width,height);
+      if(!p)return {x:0,y:0,w:width,h:height};
+      sprite.getWorldScale(plateScale);
+      const rw=Math.abs(plateScale.x)*p.pxPerWorld,rh=Math.abs(plateScale.y)*p.pxPerWorld;
+      if(![rw,rh,sprite.center.x,sprite.center.y].every(Number.isFinite))return {x:0,y:0,w:width,h:height};
+      return {x:p.x-rw*sprite.center.x-2,y:p.y-rh*(1-sprite.center.y)-2,w:rw+4,h:rh+4};
+    };
+    const placeEnsembleNameplates=()=>{
+      renderer.getSize(plateViewport);
+      const width=plateViewport.x,height=plateViewport.y;
+      if(width<1||height<1)return;
+      camera.updateMatrixWorld();
+      const anchors:PlateAnchor[]=[],obstacles:PlateRect[]=[];let eligibleCount=0;
+      for(const [id,entry] of ensembleEntries){
+        if(entry.label)entry.label.visible=false;
+        if(!entry.ready||entry.returned||!entry.actor.root.visible)continue;
+        if(entry.remoteLabel?.sprite.visible)obstacles.push(projectRemoteBounds(entry.remoteLabel.sprite,width,height));
+        if(!entry.head)continue;
+        if(entry.label)eligibleCount++;
+        entry.head.getWorldPosition(plateWorld);
+        const head=projectHeadBounds(plateWorld,width,height);
+        obstacles.push(head);
+        const p=projectPlatePoint(plateWorld,width,height);
+        if(!entry.label||!p||p.depth< -1||p.depth>1||p.x<0||p.x>width||p.y<0||p.y>height)continue;
+        anchors.push({id,x:p.x,top:head.y,bottom:head.y+head.h,depth:p.depth,pxPerWorld:p.pxPerWorld});
+      }
+      const packed=packHeadplates(anchors,width,height,obstacles);
+      for(const a of anchors){
+        const r=packed.get(a.id),entry=ensembleEntries.get(a.id);
+        if(!r||!entry?.label)continue;
+        plateWorld.set(2*(r.x+r.w/2)/width-1,1-2*(r.y+r.h/2)/height,a.depth).unproject(camera);
+        stage.worldToLocal(plateWorld);
+        entry.label.position.copy(plateWorld);entry.label.scale.set(r.w/a.pxPerWorld,r.h/a.pxPerWorld,1);entry.label.visible=true;
+      }
+      const degraded=String(eligibleCount-packed.size);
+      if(host.dataset.ensembleNameLayoutDegraded!==degraded)host.dataset.ensembleNameLayoutDegraded=degraded;
     };
     const positionEnsembleEntry = (id: string, entry: EnsembleEntry, ease: number) => {
       if (!entry.ready) return;
@@ -641,13 +726,16 @@ export default function Stage3D({
       const canvas = document.createElement("canvas"); canvas.width=512; canvas.height=96;
       const ctx = canvas.getContext("2d");
       if (!ctx) throw Error("Không thể tạo bảng tên nhân vật.");
-      ctx.font="bold 42px sans-serif"; ctx.textAlign="center"; ctx.textBaseline="middle";
+      ctx.font="bold 56px sans-serif"; ctx.textAlign="center"; ctx.textBaseline="middle";
       ctx.fillStyle="rgba(12,10,35,.82)"; ctx.fillRect(0,8,512,80);
       if (local) { ctx.strokeStyle = "#ffe68b"; ctx.lineWidth = 4; ctx.strokeRect(3, 10, 506, 76); }
-      ctx.fillStyle = local ? "#ffe68b" : "#fff"; ctx.fillText(name,256,48,476);
+      ctx.fillStyle = local ? "#ffe68b" : "#fff";
+      const nameChars=Array.from(name);let visibleName=name;
+      while(ctx.measureText(visibleName).width>476&&nameChars.length){nameChars.pop();visibleName=nameChars.join("")+"…";}
+      ctx.fillText(visibleName,256,48);
       const texture = new THREE.CanvasTexture(canvas);
-      const label = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, transparent: true, depthWrite: false }));
-      label.scale.set(2.2,.4125,1);
+      const label = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, transparent: true, depthTest:false, depthWrite: false }));
+      label.scale.set(2.2,.4125,1);label.renderOrder=100;label.visible=false;
       return label;
     };
     const remoteLabelColors = { perfect: "#ffe68b", great: "#8ef05d", cool: "#65bfff", bad: "#cd7654", miss: "#ff303d" } as const;
@@ -1039,6 +1127,7 @@ export default function Stage3D({
             label.sprite.material.opacity=Math.max(0,Math.min(1,age/100,(REMOTE_JUDGEMENT_WINDOW_MS-age)/180));
           }
         }
+        placeEnsembleNameplates();
       } else character?.update(delta, t, songTimeMs);
       syncQaFormation();
       if (stageEnvironment.root.visible) {

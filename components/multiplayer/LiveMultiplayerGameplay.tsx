@@ -780,7 +780,7 @@ export default function LiveMultiplayerGameplay(props: {
           {launchObservation.current?.origin === "host-start" ? "START" : "MATCH"} → GAME {(launchElapsedMs / 1000).toFixed(2)}s
         </div>
       )}
-      <section className="audition-stage">
+      <section className={`audition-stage ${transitionStyles.nameLayoutScope}`}>
         <div data-testid="gameplay-3d-stage" data-frozen-stage-id={props.stageId}>
           <Stage3D
             cameraPreset={cameraPreset}
