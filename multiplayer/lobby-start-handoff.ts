@@ -2,7 +2,7 @@ import {
   allClientsLoaded,
   applyLoadedAck,
   beginServerClockSampling,
-  createLoadedAckForSession,
+  restoreCanonicalLoadedParticipant,
   createMatchStartSession,
   issueSharedStartEpoch,
   markParticipantLoadFailed,
@@ -89,10 +89,7 @@ export function restoreRoomMatchStartSession(
       if (participant.loadState === "loading") {
         session = markParticipantLoading(session, participant.participantId);
       } else if (participant.loadState === "loaded") {
-        const result = applyLoadedAck(
-          session,
-          createLoadedAckForSession(session, participant.participantId),
-        );
+        const result = restoreCanonicalLoadedParticipant(session, participant.participantId);
         if (!result.accepted) throw new Error(`Persisted Loaded state is invalid: ${result.reason}.`);
         session = result.session;
       } else if (participant.loadState === "failed") {
@@ -107,10 +104,7 @@ export function restoreRoomMatchStartSession(
     // Countdown is only legal after the all-loaded gate, so the binding itself
     // is sufficient to recover protocol state when participant rows are omitted.
     for (const participant of session.participants) {
-      const result = applyLoadedAck(
-        session,
-        createLoadedAckForSession(session, participant.participantId),
-      );
+      const result = restoreCanonicalLoadedParticipant(session, participant.participantId);
       if (!result.accepted) throw new Error(`Persisted Loaded state is invalid: ${result.reason}.`);
       session = result.session;
     }

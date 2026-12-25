@@ -6,6 +6,8 @@ import AuditionGauge from "../AuditionGauge";
 import GameCommandTokenVisual from "../GameCommandTokenVisual";
 import JudgementLabel from "../JudgementLabel";
 import Stage3D from "../Stage3D";
+import { isCapturedPortrait } from "../../multiplayer/results-scoreboard";
+import { gameplayPortraitLookKey } from "./waiting-room-portrait";
 import PortraitGameMenu from "../PortraitGameMenu";
 import { clearGamePrefs, GAME_PREFS_DEFAULTS, gamePrefsStorage, normalizeControlSpacing,
   readGamePrefs, setGamePref, clearMusicVolumePref, MUSIC_VOLUME_DEFAULT, readMusicVolume, setMusicVolumePref, readMatchCameraMode, setMatchCameraMode, clearMatchCameraMode, type MatchCameraMode, type CameraPreset, type ControlLayout, type ControlSize } from "../settings/game-prefs";
@@ -19,6 +21,11 @@ import type { CharacterPresentationEvent } from "../character/character-types";
 import { acceptRemoteJudgement, remoteActionUntilMs, type RemoteJudgementCursor } from "../../multiplayer/remote-judgement";
 import { describeSharedTurn } from "../../multiplayer/determinism";
 import { acceptLiveScoreSnapshot, type LiveScoreSnapshot } from "../../multiplayer/live-score";
+import { isHistoricalPeerScoreV1, verifiedPeerV2ScopeKey, ProvisionalV2ScoreInbox, V2_TERMINAL_REPAIR_GRACE_MS, type ProvisionalScorePin, type LiveScoreSnapshotV2 } from "../../multiplayer/live-score-v2";
+import { emptyTerminalResults, latchFirstAcceptedTerminal, projectUnrankedResults, type TerminalResults } from "../../multiplayer/results-scoreboard";
+import ResultsScoreboard from "./ResultsScoreboard";
+import { terminalRankClientReleased, stepTerminalRankDraft, type RankOwnerPort } from "../../multiplayer/terminal-rank-client";
+import { projectRankResultsDraft, type RankDisplayScope, type ValidatedRankProjection } from "../../multiplayer/rank-results-display";
 import type { MultiplayerRoomTransport } from "../../multiplayer/transport";
 import type {
   MultiplayerGameplayJudgementEvent,
@@ -67,6 +74,11 @@ export default function LiveMultiplayerGameplay(props: {
   /** Realtime score metadata only; never participates in WebAudio scheduling. */
   scoreTransport?: MultiplayerRoomTransport | null;
   startRevision?: number;
+  /** Dormant future server-owned scoring binding, never peer-selected. */
+  verifiedScoringPin?: ProvisionalScorePin | null;
+  retainedScheduledScoringPin?: ProvisionalScorePin | null;
+  /** Actual mounted signed owner port only; absent for historical/unmounted paths. */
+  rankOwner?: RankOwnerPort;
   performanceDiagnostics?: PerformanceDiagnostics | null;
   diagnosticAudioContext?: AudioContext | null;
   launchObservation?: { atMs: number; origin: "host-start" | "match-observed" } | null;
@@ -75,6 +87,7 @@ export default function LiveMultiplayerGameplay(props: {
   /** Present only for a reviewed, gated canonical match. */
   resultsReturn?: { onNaturalEnd: () => void; onReturnIntent: () => void };
   verifiedReturnedPeerIds?: readonly string[];
+  resultsPortraits?: Readonly<Record<string, string>>;
 }) {
   const [snapshot, setSnapshot] = useState<MultiplayerGameplaySnapshot>(() => props.runtime.snapshot());
   const resultsHeadingRef = useRef<HTMLHeadingElement | null>(null);
@@ -229,10 +242,65 @@ export default function LiveMultiplayerGameplay(props: {
     raf = requestAnimationFrame(observe);
     return () => cancelAnimationFrame(raf);
   }, [entryCurtainVisible, stagePresentationError, stagePresentationReady]);
+  const legacyPeerScore=isHistoricalPeerScoreV1(props.manifest);
+  const retainedPin=props.retainedScheduledScoringPin;
+  const v2BindingKey=retainedPin&&props.transport.matchesReviewedTransportIdentity({...retainedPin.reviewedAudio,audioVersion:retainedPin.audioVersion})
+    &&Math.abs(props.transport.durationMs-retainedPin.reviewedAudio.durationMs)<=1
+    ?verifiedPeerV2ScopeKey(props.manifest,props.verifiedScoringPin,retainedPin,props.startRevision,props.startAtServerMs,props.runtime.getScoringCapability(),props.participantId):null;
+  const retainedResultsBindingKey=verifiedPeerV2ScopeKey(props.manifest,retainedPin,retainedPin,props.startRevision,props.startAtServerMs,props.runtime.getScoringCapability(),props.participantId);
+  const v2ScoreScopeKey=v2BindingKey?JSON.stringify([v2BindingKey,props.participantId]):null;
+  const terminalRankKey=terminalRankClientReleased()&&v2BindingKey&&retainedResultsBindingKey
+    ? JSON.stringify([v2BindingKey,retainedResultsBindingKey,props.participantId]):null;
+  const terminalRankOwnerRef=useRef({runtime:props.runtime,owner:props.rankOwner,key:terminalRankKey});
+  terminalRankOwnerRef.current={runtime:props.runtime,owner:props.rankOwner,key:terminalRankKey};
+  const [terminalRank,setTerminalRank]=useState<{runtime:MultiplayerGameplayRuntime;owner:RankOwnerPort;key:string;expected:RankDisplayScope;projection:ValidatedRankProjection}|null>(null);
+  useEffect(()=>{
+    const owner=props.rankOwner,key=terminalRankKey,revision=props.startRevision;
+    if(!terminalRankClientReleased()||!owner||!key||!naturalEndObserved||!props.transport.naturallyEnded
+       ||revision===undefined||!v2BindingKey||!retainedResultsBindingKey)return;
+    const expected:RankDisplayScope={roomId:props.manifest.roomId,matchId:props.manifest.matchId,
+      actorParticipantId:props.participantId,generation:revision,epochMs:props.startAtServerMs,scoringVersion:"danceup-scoring-v2"};
+    let disposed=false,timer:number|undefined,reads=0;
+    const stillLive=()=>!disposed&&terminalRankOwnerRef.current.runtime===props.runtime
+      &&terminalRankOwnerRef.current.owner===owner&&terminalRankOwnerRef.current.key===key
+      &&props.runtime.isAudioEnded&&props.transport.naturallyEnded;
+    const observe=async()=>{
+      if(!stillLive()||++reads>16)return;
+      const terminal=props.runtime.getLiveScoreV2Snapshot();
+      if(!terminal||terminal.audioEnded!==true)return; // never fabricate/repair a ledger
+      const result=await stepTerminalRankDraft({runtime:props.runtime,manifest:props.manifest,expected,owner,
+        retainedBindingKey:retainedResultsBindingKey,terminal,trueNaturalEnd:stillLive(),stillLive});
+      if(!stillLive())return;
+      if(result?.projection){
+        setTerminalRank({runtime:props.runtime,owner,key,expected,projection:result.projection});
+        if(result.projection.status!=="pending")return;
+      }
+      // Bounded read-only reconciliation/state polling; never blocks existing
+      // natural Results reveal, manual or 30s automatic same-room return.
+      if(reads<16)timer=window.setTimeout(observe,2000);
+    };
+    void observe();
+    return()=>{disposed=true;if(timer!==undefined)window.clearTimeout(timer);};
+  },[terminalRankKey,props.rankOwner,props.runtime,props.transport,props.manifest,props.participantId,props.startRevision,props.startAtServerMs,naturalEndObserved,v2BindingKey,retainedResultsBindingKey]);
+  const resultsScoreScopeKey = JSON.stringify([props.manifest.roomId, props.manifest.matchId, props.manifest.roomRevision,
+    props.startRevision, props.startAtServerMs, props.participantId,...(retainedResultsBindingKey?[JSON.stringify([retainedResultsBindingKey,props.participantId])]:[])]);
+  const v2ScopeRef=useRef(v2ScoreScopeKey);v2ScopeRef.current=v2ScoreScopeKey;
+  const v2WireOwnerRef=useRef(props.scoreTransport);v2WireOwnerRef.current=props.scoreTransport;
+  const v2InboxRef=useRef<{key:string;inbox:ProvisionalV2ScoreInbox}|null>(null);
+  const v2TerminalSentRef=useRef<string|null>(null);
+  const resultsScoreScopeRef = useRef(resultsScoreScopeKey);
+  resultsScoreScopeRef.current = resultsScoreScopeKey;
+  // A queued V1 callback must not overwrite the current score owner's live map.
+  // Keep same-scope receipts across a real wire replacement, but reject its old callbacks.
+  const v1ScoreOwnerRef = useRef({ scopeKey: legacyPeerScore ? resultsScoreScopeKey : null, wire: props.scoreTransport });
+  v1ScoreOwnerRef.current = { scopeKey: legacyPeerScore ? resultsScoreScopeKey : null, wire: props.scoreTransport };
   const [scoreReceipts, setScoreReceipts] = useState<{
     matchId: string;
-    byParticipant: Record<string, LiveScoreSnapshot>;
-  }>(() => ({ matchId: props.manifest.matchId, byParticipant: {} }));
+    byParticipant: Record<string, LiveScoreSnapshot | LiveScoreSnapshotV2>;
+    v1ScopeKey?: string;
+    v2ScopeKey?: string;
+    terminal: TerminalResults;
+  }>(() => ({ matchId: props.manifest.matchId, byParticipant: {}, terminal: emptyTerminalResults(resultsScoreScopeKey) }));
   const lastResolvedScoreTurnRef = useRef<{ matchId: string; absoluteTurn: number }>({
     matchId: props.manifest.matchId,
     absoluteTurn: -1,
@@ -342,11 +410,23 @@ export default function LiveMultiplayerGameplay(props: {
   const publishLocalScore = useCallback(() => {
     const transport = props.scoreTransport;
     if (!transport || transport.status !== "connected"
+      || transport.roomId !== props.manifest.roomId || transport.participantId !== props.participantId
       || props.startRevision === undefined
       || !props.manifest.participants.some(participant =>
         participant.participantId === props.participantId && participant.kind === "human"
       )) return;
 
+    if (v2ScoreScopeKey) {
+      if(v2ScopeRef.current!==v2ScoreScopeKey||v2WireOwnerRef.current!==transport
+        ||resultsScoreScopeRef.current!==resultsScoreScopeKey)return;
+      const update=props.runtime.getLiveScoreV2Snapshot();
+      if(!update)return;
+      void transport.send({kind:"player-score-snapshot-v2",roomRevision:props.manifest.roomRevision,
+        matchId:props.manifest.matchId,startRevision:props.startRevision,update}).catch(()=>{/* provisional repair only */});
+      return;
+    }
+    if (!legacyPeerScore || v1ScoreOwnerRef.current.scopeKey !== resultsScoreScopeKey
+      || v1ScoreOwnerRef.current.wire !== transport) return; // never fall back from mismatched/unknown V2
     const lastTurn = lastResolvedScoreTurnRef.current.matchId === props.manifest.matchId
       ? lastResolvedScoreTurnRef.current.absoluteTurn : -1;
     const update: LiveScoreSnapshot = {
@@ -366,46 +446,108 @@ export default function LiveMultiplayerGameplay(props: {
       // Lossy score/presence telemetry. The next cumulative snapshot repairs
       // reception when Realtime reconnects; never halt local gameplay.
     });
-  }, [props.manifest, props.participantId, props.runtime, props.scoreTransport, props.startRevision]);
+  }, [props.manifest, props.participantId, props.runtime, props.scoreTransport, props.startRevision, legacyPeerScore, v2ScoreScopeKey, resultsScoreScopeKey]);
 
   useEffect(() => {
     const transport = props.scoreTransport;
-    if (!transport || props.startRevision === undefined) return;
+    if (!transport || props.startRevision === undefined || !legacyPeerScore
+      || transport.roomId !== props.manifest.roomId || transport.participantId !== props.participantId) return;
+    let active = true;
+    const isCurrentV1Owner = () => active && v1ScoreOwnerRef.current.scopeKey === resultsScoreScopeKey
+      && v1ScoreOwnerRef.current.wire === transport
+      && transport.roomId === props.manifest.roomId && transport.participantId === props.participantId;
     const unsubscribeEvent = transport.onEvent(envelope => {
+      if (!isCurrentV1Owner()) return;
       const payload = envelope.payload;
       if (payload.kind !== "player-score-snapshot"
-        || envelope.roomId !== transport.roomId
+        || envelope.roomId !== props.manifest.roomId
         || payload.matchId !== props.manifest.matchId
         || payload.roomRevision !== props.manifest.roomRevision
         || payload.startRevision !== props.startRevision) return;
       setScoreReceipts(current => {
-        const existing = current.matchId === props.manifest.matchId
-          ? current.byParticipant : {};
+        if (!isCurrentV1Owner()) return current;
+        const existing = current.matchId === props.manifest.matchId && current.v1ScopeKey === resultsScoreScopeKey
+          && !current.v2ScopeKey ? current.byParticipant : {};
+        const priorScore=existing[payload.update?.participantId];
+        if(priorScore&&"scoringVersion" in priorScore)return current;
         const accepted = acceptLiveScoreSnapshot({
           manifest: props.manifest,
           localParticipantId: props.participantId,
           senderParticipantId: envelope.senderParticipantId,
           candidate: payload.update,
-          previous: existing[payload.update?.participantId],
+          previous: priorScore,
         });
         if (!accepted) return current;
         return {
           matchId: props.manifest.matchId,
+          v1ScopeKey: resultsScoreScopeKey,
           byParticipant: { ...existing, [accepted.participantId]: accepted },
+          terminal: resultsScoreScopeRef.current === resultsScoreScopeKey
+            ? latchFirstAcceptedTerminal(current.terminal, resultsScoreScopeKey, accepted) : current.terminal,
         };
       });
     });
+    const repair = () => { if (isCurrentV1Owner()) publishLocalScore(); };
     const unsubscribeStatus = transport.onStatus(status => {
-      if (status === "connected") publishLocalScore();
+      if (status === "connected") repair();
     });
-    publishLocalScore();
-    const interval = window.setInterval(publishLocalScore, 2500);
+    repair();
+    const interval = window.setInterval(repair, 2500);
     return () => {
+      active = false;
       window.clearInterval(interval);
       unsubscribeStatus();
       unsubscribeEvent();
     };
-  }, [props.scoreTransport, props.manifest, props.participantId, props.startRevision, publishLocalScore]);
+  }, [props.scoreTransport, props.manifest, props.participantId, props.startRevision, publishLocalScore, legacyPeerScore, resultsScoreScopeKey]);
+
+  // Dormant V2 subscription shares the same live transport and cumulative
+  // repair cadence; its inbox is per exact canonical scope, not sender claims.
+  useEffect(()=>{
+    const wire=props.scoreTransport,pin=props.verifiedScoringPin,key=v2ScoreScopeKey,revision=props.startRevision;
+    if(!wire||!pin||!retainedPin||!key||revision===undefined||wire.roomId!==props.manifest.roomId||wire.participantId!==props.participantId)return;
+    if(v2InboxRef.current?.key!==key)v2InboxRef.current={key,inbox:new ProvisionalV2ScoreInbox({manifest:props.manifest,pin,expectedCanonicalPin:retainedPin,capability:props.runtime.getScoringCapability(),startRevision:revision,
+      expectedEpochMs:props.startAtServerMs,localParticipantId:props.participantId})};
+    const inbox=v2InboxRef.current.inbox;
+    let active=true;
+    const isCurrentV2Scope=()=>v2ScopeRef.current===key&&resultsScoreScopeRef.current===resultsScoreScopeKey&&v2InboxRef.current?.inbox===inbox;
+    const isCurrentV2Owner=()=>active&&isCurrentV2Scope()&&v2WireOwnerRef.current===wire
+      &&wire.roomId===props.manifest.roomId&&wire.participantId===props.participantId;
+    const unsubscribeEvent=wire.onEvent(envelope=>{
+      if(!isCurrentV2Owner())return;
+      const naturalLocalEnd=props.runtime.isAudioEnded&&props.transport.naturallyEnded&&Math.abs(props.transport.durationMs-pin.reviewedAudio.durationMs)<=1;
+      const accepted=inbox.receive(envelope,naturalLocalEnd?pin.reviewedAudio.durationMs:props.transport.getCurrentTimeMs());
+      if(!accepted)return;
+      // Receipt was synchronously accepted by the current wire. Preserve it if
+      // only the wire changes before React commits, but never across an inbox/scope change.
+      setScoreReceipts(current=>!isCurrentV2Scope()?current:({matchId:props.manifest.matchId,v2ScopeKey:key,byParticipant:{
+        ...(current.v2ScopeKey===key?current.byParticipant:{}),[accepted.participantId]:accepted},
+        terminal:resultsScoreScopeRef.current===resultsScoreScopeKey?latchFirstAcceptedTerminal(current.terminal,resultsScoreScopeKey,accepted):current.terminal}));
+    });
+    const repair=()=>{if(isCurrentV2Owner())publishLocalScore();};
+    const unsubscribeStatus=wire.onStatus(status=>{if(status==="connected")repair();});
+    repair();
+    const interval=window.setInterval(repair,V2_TERMINAL_REPAIR_GRACE_MS);
+    return()=>{active=false;window.clearInterval(interval);unsubscribeStatus();unsubscribeEvent();};
+  },[props.scoreTransport,props.manifest,props.participantId,props.startRevision,props.startAtServerMs,props.verifiedScoringPin,retainedPin,props.transport,v2ScoreScopeKey,publishLocalScore,resultsScoreScopeKey]);
+
+  // A peer may finish a fraction ahead of our local WebAudio. Hold the first
+  // validated terminal without display, then release only at local media end.
+  const v2MediaDuration=retainedPin?.reviewedAudio.durationMs;
+  const v2LocalEnd=Boolean(v2ScoreScopeKey&&v2MediaDuration!==undefined&&snapshot.audioEnded&&props.runtime.isAudioEnded
+    &&props.transport.naturallyEnded&&Math.abs(props.transport.durationMs-v2MediaDuration)<=1);
+  const v2ClockReached=Boolean(v2ScoreScopeKey&&v2MediaDuration!==undefined&&(snapshot.songTimeMs>=v2MediaDuration||v2LocalEnd));
+  useEffect(()=>{
+    const key=v2ScoreScopeKey,holder=v2InboxRef.current;
+    if(!key||!holder||holder.key!==key||!v2ClockReached||v2MediaDuration===undefined
+      ||v2ScopeRef.current!==key||resultsScoreScopeRef.current!==resultsScoreScopeKey)return;
+    // Local media, not wire availability, releases previously accepted pending terminals.
+    const updates=holder.inbox.flush(v2LocalEnd?v2MediaDuration:props.transport.getCurrentTimeMs());
+    if(updates.length)setScoreReceipts(current=>v2ScopeRef.current!==key||resultsScoreScopeRef.current!==resultsScoreScopeKey||v2InboxRef.current!==holder?current:({matchId:props.manifest.matchId,v2ScopeKey:key,byParticipant:{
+      ...(current.v2ScopeKey===key?current.byParticipant:{}),...Object.fromEntries(updates.map(row=>[row.participantId,row]))},
+      terminal:resultsScoreScopeRef.current===resultsScoreScopeKey?updates.reduce((prior,row)=>latchFirstAcceptedTerminal(prior,resultsScoreScopeKey,row),current.terminal):current.terminal}));
+    if(v2LocalEnd&&v2TerminalSentRef.current!==key){v2TerminalSentRef.current=key;publishLocalScore();}
+  },[v2ScoreScopeKey,v2ClockReached,v2LocalEnd,v2MediaDuration,props.manifest.matchId,props.transport,publishLocalScore,resultsScoreScopeKey]);
 
   useEffect(() => {
     const event = props.presentationJudgement;
@@ -422,6 +564,8 @@ export default function LiveMultiplayerGameplay(props: {
   }, [props.presentationJudgement, props.manifest.matchId, props.participantId, publishLocalScore]);
 
   const currentRemoteScores = scoreReceipts.matchId === props.manifest.matchId
+    && (v2ScoreScopeKey ? scoreReceipts.v2ScopeKey===v2ScoreScopeKey
+      : legacyPeerScore && !scoreReceipts.v2ScopeKey && scoreReceipts.v1ScopeKey===resultsScoreScopeKey)
     ? scoreReceipts.byParticipant : {};
   const liveRankings = props.manifest.participants.map((participant, slot) => ({
     participant,
@@ -439,6 +583,34 @@ export default function LiveMultiplayerGameplay(props: {
     participant => participant.participantId === props.participantId,
   );
   const ensemble = useMemo(() => resolveGameplayEnsemble(props.manifest, props.participantId), [props.manifest, props.participantId]);
+  const captureScope=JSON.stringify([ensemble.key,props.manifest.roomId,props.manifest.matchId,props.startRevision,props.startAtServerMs]);
+  const [capturedResultsPortraits,setCapturedResultsPortraits]=useState<{scope:string;byId:Record<string,string>}|null>(null);
+  const fallbackPortraits=capturedResultsPortraits?.scope===captureScope?capturedResultsPortraits.byId:{};
+  const resultPortraits:Record<string,string>=Object.create(null);
+  const missingPortraits:Record<string,string>=Object.create(null);
+  for(const actor of ensemble.actors){
+    const id=actor.participantId;
+    const primary=props.resultsPortraits&&Object.prototype.hasOwnProperty.call(props.resultsPortraits,id)?props.resultsPortraits[id]:undefined;
+    const fallback=Object.prototype.hasOwnProperty.call(fallbackPortraits,id)?fallbackPortraits[id]:undefined;
+    if(isCapturedPortrait(primary))resultPortraits[id]=primary;
+    else if(isCapturedPortrait(fallback))resultPortraits[id]=fallback;
+    else {
+      const frozen=props.manifest.participants.find(p=>p.participantId===id&&p.kind==="human");
+      if(frozen&&frozen.avatar.accessoryIds.length===0)missingPortraits[id]=gameplayPortraitLookKey(ensemble.key,actor);
+    }
+  }
+  const portraitOwnerRef=useRef({scope:captureScope,missing:missingPortraits,naturalEndObserved});
+  portraitOwnerRef.current={scope:captureScope,missing:missingPortraits,naturalEndObserved};
+  const onCapturedResultsPortrait=useCallback((scope:string,id:string,look:string,src:string)=>{
+    const current=()=>portraitOwnerRef.current.scope===scope&&portraitOwnerRef.current.naturalEndObserved&&portraitOwnerRef.current.missing[id]===look;
+    if(!current()||!isCapturedPortrait(src))return;
+    setCapturedResultsPortraits(previous=>{
+      if(!current())return previous;
+      const byId=previous?.scope===scope?previous.byId:{};
+      if(isCapturedPortrait(byId[id]))return previous;
+      return {scope,byId:{...byId,[id]:src}};
+    });
+  },[]);
   const ensembleScores = Object.fromEntries(liveRankings.map(row => [row.participant.participantId, row.stats?.score ?? null]));
   const remotePresentationDispatchRef = useRef<((id: string, event: CharacterPresentationEvent) => void) | null>(null);
   const remoteScopeKey = JSON.stringify([props.manifest.roomId, props.manifest.matchId, props.manifest.roomRevision,
@@ -616,6 +788,8 @@ export default function LiveMultiplayerGameplay(props: {
             selectedStageId={props.stageId}
             ensemble={ensemble}
             ensembleScores={ensembleScores}
+            resultsPortraitCapture={{scopeKey:captureScope,matchId:props.manifest.matchId,ensembleKey:ensemble.key,
+              missing:missingPortraits,active:naturalEndObserved,onCapture:onCapturedResultsPortrait}}
             remotePresentationDispatchRef={remotePresentationDispatchRef}
             verifiedReturnedPeerIds={snapshot.audioEnded ? [...returnedPeerProofRef.current.ids] : undefined}
             isPlaying={snapshot.started && !snapshot.audioEnded}
@@ -688,7 +862,7 @@ export default function LiveMultiplayerGameplay(props: {
           <div className="hud-song">
             <div className="song-cover">♫</div>
             <div className="song-copy">
-              <strong>{props.manifest.content.songId}</strong>
+              <strong>{resultsTrackTitle}</strong>
               <span>BPM <b>{props.manifest.gameplay.bpmExact.toFixed(2)}</b></span>
               <div className="song-progress"><i style={{ width: `${songProgress}%` }} /></div>
               <small>{formatTime(snapshot.songTimeMs)} / {formatTime(props.transport.durationMs)}</small>
@@ -701,14 +875,8 @@ export default function LiveMultiplayerGameplay(props: {
               <span aria-hidden="true">Ⅱ</span><small>MENU</small>
             </button>
           </div>
-          <div className="level-panel">
-            <div className="level-title">LEVEL <b>{snapshot.globalLevel ?? 1}</b></div>
-            <div className="mission">
-              <strong>{localParticipant?.displayName ?? "MY SCORE"}</strong>
-              <span data-testid="gameplay-score">{snapshot.stats.score.toLocaleString()} SCORE</span>
-              <small>Perfect {snapshot.stats.perfect} · Great {snapshot.stats.great}</small>
-            </div>
-            <div className="function-key">PLAYERS {props.manifest.participants.length} · WEB AUDIO</div>
+          <div className={`level-panel ${transitionStyles.gameplayScorePanel}`} aria-label="Tổng điểm của bạn">
+            <strong data-testid="gameplay-score">{snapshot.stats.score.toLocaleString()}</strong>
           </div>
           {props.manifest.participants.length > 1 && (
             <div className="leaderboard" aria-label="Bảng điểm trực tiếp tạm tính, do client báo cáo" data-testid="gameplay-live-scores">
@@ -729,10 +897,6 @@ export default function LiveMultiplayerGameplay(props: {
               ))}
             </div>
           )}
-          <div className="combo-panel">
-            <span>COMBO</span><strong>{snapshot.stats.combo}</strong>
-            <b>{perfectStreak > 1 ? `Perfect x${perfectStreak}` : perfectStreak === 1 ? "Perfect" : ""}</b>
-          </div>
           {judgementVisible && snapshot.lastJudgement && (
             <JudgementLabel
               key={`judgement-${snapshot.judgementAtSongTimeMs}`}
@@ -754,13 +918,11 @@ export default function LiveMultiplayerGameplay(props: {
             data-command-visible={snapshot.commandVisible ? "1" : "0"}
             data-testid="gameplay-command"
           >
-            <div className={`command-label ${finishCommandVisible ? "finish" : "normal"}`}>
+            <div className={`command-label ${finishCommandVisible ? "finish" : "normal"} ${transitionStyles.gameplayCommandLabel}`}>
               <span>
                 <span className="command-level-prefix">LEVEL <b>{snapshot.activeCommandLevel}</b></span>
                 {finishCommandVisible && <strong data-testid="finish-label" style={{ color: "#ffde79", textShadow: "0 0 10px #f43" }}> FINISH MOVE</strong>}
               </span>
-              <small className="command-progress">{snapshot.commandVisible
-                ? snapshot.completedDirections : 0} / {arrowCommand.length}</small>
             </div>
             <div className="command-strip">
               {arrowCommand.map((token, index) => {
@@ -872,9 +1034,22 @@ export default function LiveMultiplayerGameplay(props: {
         {visibleResults && (
           <section className={transitionStyles.resultsOverlay} aria-label="Kết quả của bạn" data-testid="gameplay-audio-ended">
             <div className={transitionStyles.resultsPanel} ref={resultsPanelRef}>
-              <h1 ref={resultsHeadingRef} tabIndex={-1}>Kết quả</h1>
+              <h1 className={transitionStyles.resultsTitle} ref={resultsHeadingRef} tabIndex={-1}>
+                <NextImage src="/ui/results/golden-laurel-left.png" width={48} height={80} unoptimized alt="" aria-hidden="true" className={transitionStyles.resultsTitleLaurel} />
+                <span className={transitionStyles.resultsTitleWord}>Kết quả</span>
+                <NextImage src="/ui/results/golden-laurel-right.png" width={48} height={81} unoptimized alt="" aria-hidden="true" className={transitionStyles.resultsTitleLaurel} />
+              </h1>
               <p className={transitionStyles.resultsTrack} data-testid="results-track">{resultsTrackTitle} · {resultsModeLabel}</p>
-              <p className={transitionStyles.resultsScore}>Điểm của bạn <strong data-testid="results-local-score">{visibleResults.stats.score.toLocaleString("vi-VN")}</strong></p>
+              <ResultsScoreboard
+                rows={projectUnrankedResults({ manifest: props.manifest, localParticipantId: props.participantId,
+                  localNaturalScore: visibleResults.stats.score, scopeKey: resultsScoreScopeKey,
+                  terminal: scoreReceipts.terminal, verifiedReturnedPeerIds: [...returnedPeerProofRef.current.ids] })}
+                portraits={resultPortraits}
+                rankedDisplay={terminalRank&&terminalRank.key===terminalRankKey&&terminalRank.runtime===props.runtime
+                  &&terminalRank.owner===props.rankOwner?projectRankResultsDraft({manifest:props.manifest,
+                    expected:terminalRank.expected,projection:terminalRank.projection,localParticipantId:props.participantId,
+                    localNaturalScore:visibleResults.stats.score,scopeKey:resultsScoreScopeKey,terminal:scoreReceipts.terminal,
+                    verifiedReturnedPeerIds:[...returnedPeerProofRef.current.ids]}):undefined} />
               <h2 className={transitionStyles.resultsStatsHeading}>Thống kê của bạn</h2>
               <dl className={transitionStyles.resultsJudgments} aria-label="Thống kê lượt nhảy">
                 <div><dt>Perfect</dt><dd>{visibleResults.stats.perfect}</dd></div>
@@ -888,6 +1063,16 @@ export default function LiveMultiplayerGameplay(props: {
                 {visibleResults.maxPerfectStreak !== undefined && (
                   <p className={transitionStyles.resultsCombo}>Max Perfect Streak <strong data-testid="results-max-perfect-streak">{visibleResults.maxPerfectStreak}</strong></p>
                 )}
+              </div>
+              <div className={transitionStyles.resultsRewardPending} aria-label="Phần thưởng chưa xác nhận">
+                <div className={transitionStyles.resultsRewardTile}>
+                  <span className={`${transitionStyles.resultsRewardGlyph} ${transitionStyles.resultsRewardGlyphExp}`} aria-hidden="true">★</span>
+                  <span><strong>EXP</strong><small>Đang xác nhận</small></span>
+                </div>
+                <div className={transitionStyles.resultsRewardTile}>
+                  <span className={`${transitionStyles.resultsRewardGlyph} ${transitionStyles.resultsRewardGlyphCoin}`} aria-hidden="true">★</span>
+                  <span><strong>Coin</strong><small>Đang xác nhận</small></span>
+                </div>
               </div>
               {resultsReturnEnabled ? (
                 <>

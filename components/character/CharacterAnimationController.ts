@@ -92,8 +92,10 @@ export class CharacterAnimationController {
   private blend: BlendState | null = null;
   private mode: CharacterAnimationState["mode"] = "idle";
   private lastEventId: number | null = null;
-  private remoteActionDeadline: {eventId:number;untilMs:number}|null=null;
-  private unpaintedRemoteOneShotId: number | null = null;
+  // Active remote ownership survives frames. The separate unpainted marker
+  // tracks whether this exact slot ever contributed to an evaluated skeleton.
+  private remoteActionFence: { owner: ActionSlot; untilMs: number | null } | null = null;
+  private unpaintedRemoteSlot: ActionSlot | null = null;
   private gameActive = false;
   private latestSongTimeMs = 0;
   private disposed = false;
@@ -115,8 +117,6 @@ export class CharacterAnimationController {
     this.gameActive = active;
     if (!active) {
       this.lastEventId = null;
-      this.remoteActionDeadline=null;
-      this.unpaintedRemoteOneShotId = null;
       this.installIdleImmediately();
     }
   }
@@ -135,27 +135,33 @@ export class CharacterAnimationController {
           (oneShot && remoteSongTimeMs >= event.actionStartSongTimeMs + clip.duration*1000)) return false;
       if(event.remoteActionUntilSongTimeMs!==undefined && (!Number.isFinite(event.remoteActionUntilSongTimeMs) ||
           remoteSongTimeMs>=event.remoteActionUntilSongTimeMs))return false;
-      // A newer remote event supersedes an unpainted pose; never blend it.
-      if(this.remoteActionDeadline && this.activeSlot?.eventId===this.remoteActionDeadline.eventId)this.installIdleImmediately();
-      // The earlier one-shot guard also covers events without a derived deadline.
-      if (this.unpaintedRemoteOneShotId !== null && this.activeSlot?.eventId === this.unpaintedRemoteOneShotId) this.installIdleImmediately();
+      // A valid successor must never blend a never-painted or already-expired
+      // remote pose. A painted, still-relevant remote predecessor may blend.
+      const active = this.activeSlot;
+      const fence = this.remoteActionFence;
+      if (active && fence?.owner === active) {
+        const pastDeadline = fence.untilMs !== null && remoteSongTimeMs >= fence.untilMs;
+        const pastOneShot = (active.kind === "miss" || active.kind === "finish")
+          && active.actionStartSongTimeMs !== null
+          && remoteSongTimeMs >= active.actionStartSongTimeMs + active.clip.duration * 1000;
+        if (this.unpaintedRemoteSlot === active || pastDeadline || pastOneShot) this.installIdleImmediately();
+      }
     }
     this.lastEventId = event.eventId;
     const accepted = event.kind === "dance" ? this.transitionToDance(event) : this.transitionToMiss(event);
-    this.unpaintedRemoteOneShotId = remote && oneShot && accepted ? event.eventId : null;
-    this.remoteActionDeadline=remote && accepted && event.remoteActionUntilSongTimeMs!==undefined
-      ? {eventId:event.eventId,untilMs:event.remoteActionUntilSongTimeMs}:null;
+    if (remote && accepted && this.activeSlot) {
+      this.unpaintedRemoteSlot = this.activeSlot;
+      this.remoteActionFence = { owner: this.activeSlot, untilMs: event.remoteActionUntilSongTimeMs ?? null };
+    }
     return accepted;
   }
 
   update(deltaSeconds: number, songTimeMs: number) {
     if (this.disposed) return;
     this.latestSongTimeMs = Math.max(0, songTimeMs);
-    const unpaintedRemoteOneShotId = this.unpaintedRemoteOneShotId;
-    this.unpaintedRemoteOneShotId = null;
-    const deadline=this.remoteActionDeadline;
-    this.remoteActionDeadline=null;
-    if(deadline && this.latestSongTimeMs>=deadline.untilMs && this.activeSlot?.eventId===deadline.eventId)this.installIdleImmediately();
+    const fence = this.remoteActionFence;
+    if (fence && fence.owner === this.activeSlot && fence.untilMs !== null
+      && this.latestSongTimeMs >= fence.untilMs) this.installIdleImmediately();
 
     if (
       (this.activeSlot?.kind === "miss" || this.activeSlot?.kind === "finish")
@@ -164,7 +170,7 @@ export class CharacterAnimationController {
       const completionSongTimeMs =
         this.activeSlot.actionStartSongTimeMs + this.activeSlot.clip.duration * 1000;
       if (this.latestSongTimeMs >= completionSongTimeMs) {
-        if (unpaintedRemoteOneShotId !== null && this.activeSlot.eventId === unpaintedRemoteOneShotId) this.installIdleImmediately();
+        if (this.unpaintedRemoteSlot === this.activeSlot) this.installIdleImmediately();
         else this.transitionToIdle(completionSongTimeMs, (this.latestSongTimeMs - completionSongTimeMs) / 1000);
       }
     }
@@ -190,6 +196,9 @@ export class CharacterAnimationController {
     // Beat-critical actions receive explicit clip times. update(0) evaluates
     // the blended skeleton only; WebAudio remains the phase authority.
     this.mixer.update(0);
+    if (this.activeSlot && this.unpaintedRemoteSlot === this.activeSlot && this.activeSlot.weight > 0) {
+      this.unpaintedRemoteSlot = null;
+    }
   }
 
   getState(): CharacterAnimationState {
@@ -211,6 +220,7 @@ export class CharacterAnimationController {
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
+    this.clearRemotePresentationOwner();
     this.mixer.stopAllAction();
     for (const clip of this.clonedClips) this.mixer.uncacheClip(clip);
     this.actionLanes.clear();
@@ -260,6 +270,7 @@ export class CharacterAnimationController {
   }
 
   private transitionToIdle(startSongTimeMs: number, initialLocalTimeSeconds = 0) {
+    this.clearRemotePresentationOwner();
     if (this.activeSlot?.kind === "idle" && !this.previousSlot) return true;
     const slot = this.createFirstAvailableSlot(
       IDLE_CLIP_CANDIDATES,
@@ -282,7 +293,13 @@ export class CharacterAnimationController {
     return true;
   }
 
+  private clearRemotePresentationOwner() {
+    this.remoteActionFence = null;
+    this.unpaintedRemoteSlot = null;
+  }
+
   private installIdleImmediately() {
+    this.clearRemotePresentationOwner();
     this.stopSlot(this.previousSlot);
     this.stopSlot(this.activeSlot);
     this.previousSlot = null;
@@ -295,6 +312,8 @@ export class CharacterAnimationController {
   }
 
   private beginBlend(nextSlot: ActionSlot, startSongTimeMs: number) {
+    // A successfully installed successor supersedes the exact remote owner.
+    this.clearRemotePresentationOwner();
     this.stopSlot(this.previousSlot);
     this.previousSlot = this.activeSlot;
     this.activeSlot = nextSlot;

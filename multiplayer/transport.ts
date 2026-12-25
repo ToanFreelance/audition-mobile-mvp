@@ -1,5 +1,6 @@
 import type { MultiplayerGameplayJudgementEvent } from "./gameplay-runtime";
 import type { LiveScoreSnapshot } from "./live-score";
+import type { LiveScoreSnapshotV2 } from "./live-score-v2";
 import type { MatchLoadedAck } from "./match-start-protocol";
 import type { MatchManifest, RoomState } from "./types";
 
@@ -101,6 +102,14 @@ export type RoomTransportPayload =
       update: LiveScoreSnapshot;
     }
   | {
+      /** Dormant V2 evidence shape; not accepted by historical V1 consumers. */
+      kind: "player-score-snapshot-v2";
+      roomRevision: number;
+      matchId: string;
+      startRevision: number;
+      update: LiveScoreSnapshotV2;
+    }
+  | {
       kind: "qa-ping";
       nonce: string;
     }
@@ -121,11 +130,17 @@ export type RoomTransportEventListener = (event: RoomTransportEnvelope) => void;
 export type RoomTransportPresenceListener = (presence: readonly RoomTransportPresence[]) => void;
 export type RoomTransportStatusListener = (status: RoomTransportStatus, detail?: string) => void;
 
+/** Opaque local socket identity; never membership or server authority. */
+declare const ackProvenSocketOwnerBrand: unique symbol;
+export type AckProvenSocketOwner = Readonly<{[ackProvenSocketOwnerBrand]: true}>;
+
 export interface MultiplayerRoomTransport {
   readonly roomId: string;
   readonly participantId: string;
   readonly status: RoomTransportStatus;
 
+  /** Optional for legacy transports; null until the exact current socket is admitted. */
+  getAckProvenSocketOwner?(): AckProvenSocketOwner | null;
   connect(): Promise<void>;
   disconnect(): void;
   send(payload: RoomTransportPayload): Promise<void>;

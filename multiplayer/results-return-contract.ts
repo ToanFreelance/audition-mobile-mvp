@@ -1,5 +1,7 @@
 import { isStrictCanonicalRoomSnapshot } from "./room-sync";
 import { isReviewedAudioIdentity, type ReviewedAudioIdentity, type RoomState } from "./types";
+import { parseAccountLevel } from "./progression-contract";
+import { accountIdFromParticipant } from "./progression-frozen";
 export type { ReviewedAudioIdentity } from "./types";
 
 export type ResultsReturnTuple = { matchId: string; startRevision: number; epochMs: number };
@@ -95,10 +97,31 @@ function publicAvatar(value: unknown): boolean {
 }
 function publicParticipant(value: unknown, frozen: boolean): boolean {
   const keys = ["participantId", "displayName", "slotIndex", "kind", "role", "avatar", "botProfile",
-    ...(frozen ? [] : ["readyState", "loadState", "connectionState"])];
+    ...(frozen ? ["accountLevel"] : ["readyState", "loadState", "connectionState"])];
   return only(value, keys) && allStrings(value, ["participantId", "displayName", "kind", "role"])
+    && (!Object.prototype.hasOwnProperty.call(value, "accountLevel") || (frozen && value.kind === "human"
+      && accountIdFromParticipant(value.participantId) !== null && parseAccountLevel(value.accountLevel) !== null))
     && Number.isSafeInteger(value.slotIndex) && nullableString(value.botProfile)
     && (frozen || allStrings(value, ["readyState", "loadState", "connectionState"])) && publicAvatar(value.avatar);
+}
+function validPublicMatchManifest(manifest: unknown, reviewedAudioValue: unknown):boolean {
+  if (!only(manifest, ["manifestVersion","matchId","roomId","roomRevision","participants","content","gameplay"]) || !allStrings(manifest, ["matchId", "roomId"]) || !allFinite(manifest, ["manifestVersion", "roomRevision"])
+      || !Array.isArray(manifest.participants) || !manifest.participants.every(p => publicParticipant(p, true))
+      || !only(manifest.content, ["songId", "audioVersion", "audioHash", "chartVersion", "chartHash",
+        "characterRuntimeVersion", "animationReleaseVersion", "animationReleaseHash"])
+      || !allStrings(manifest.content, ["songId", "audioVersion", "audioHash", "chartVersion", "chartHash", "characterRuntimeVersion", "animationReleaseHash"])
+      || !allFinite(manifest.content, ["animationReleaseVersion"])
+      || !only(manifest.gameplay, ["configVersion", "configHash", "modeId", "seed", "bpmExact", "spaceStartMs",
+        "sequenceCounts", "commandLengths", "finishRestTurns", "scoringVersion"])
+      || ("scoringVersion" in manifest.gameplay && (!Object.prototype.hasOwnProperty.call(manifest.gameplay,"scoringVersion")||manifest.gameplay.scoringVersion!=="danceup-scoring-v2"||!isReviewedAudioIdentity(reviewedAudioValue)))
+      || !allStrings(manifest.gameplay, ["configVersion", "configHash", "modeId"])
+      || !allFinite(manifest.gameplay, ["seed", "bpmExact", "spaceStartMs", "finishRestTurns"])
+      || !Array.isArray(manifest.gameplay.sequenceCounts) || !manifest.gameplay.sequenceCounts.every(v => typeof v === "number" && Number.isFinite(v))
+      || !Array.isArray(manifest.gameplay.commandLengths) || !manifest.gameplay.commandLengths.every(v => typeof v === "number" && Number.isFinite(v))) return false;
+  return true;
+}
+export function parseUnmarkedStartManifestDraft(raw:unknown):boolean {
+  return validPublicMatchManifest(raw,undefined)&&record(raw)&&raw.manifestVersion===1&&record(raw.gameplay)&&!("scoringVersion" in raw.gameplay)&&Array.isArray(raw.participants)&&raw.participants.every(p=>record(p)&&!("accountLevel" in p));
 }
 export function parsePublicRoomSnapshot(raw: unknown): RoomState | null {
   if (!only(raw, ["roomId", "roomName", "status", "hostParticipantId", "maxPlayers", "modeId",
@@ -116,19 +139,7 @@ export function parsePublicRoomSnapshot(raw: unknown): RoomState | null {
       || (raw.matchStart.reviewedAudio !== undefined && !isReviewedAudioIdentity(raw.matchStart.reviewedAudio))
       || !only(raw.matchStart.manifest,
       ["manifestVersion", "matchId", "roomId", "roomRevision", "participants", "content", "gameplay"])) return null;
-    const manifest = raw.matchStart.manifest;
-    if (!allStrings(manifest, ["matchId", "roomId"]) || !allFinite(manifest, ["manifestVersion", "roomRevision"])
-      || !Array.isArray(manifest.participants) || !manifest.participants.every(p => publicParticipant(p, true))
-      || !only(manifest.content, ["songId", "audioVersion", "audioHash", "chartVersion", "chartHash",
-        "characterRuntimeVersion", "animationReleaseVersion", "animationReleaseHash"])
-      || !allStrings(manifest.content, ["songId", "audioVersion", "audioHash", "chartVersion", "chartHash", "characterRuntimeVersion", "animationReleaseHash"])
-      || !allFinite(manifest.content, ["animationReleaseVersion"])
-      || !only(manifest.gameplay, ["configVersion", "configHash", "modeId", "seed", "bpmExact", "spaceStartMs",
-        "sequenceCounts", "commandLengths", "finishRestTurns"])
-      || !allStrings(manifest.gameplay, ["configVersion", "configHash", "modeId"])
-      || !allFinite(manifest.gameplay, ["seed", "bpmExact", "spaceStartMs", "finishRestTurns"])
-      || !Array.isArray(manifest.gameplay.sequenceCounts) || !manifest.gameplay.sequenceCounts.every(v => typeof v === "number" && Number.isFinite(v))
-      || !Array.isArray(manifest.gameplay.commandLengths) || !manifest.gameplay.commandLengths.every(v => typeof v === "number" && Number.isFinite(v))) return null;
+    if (!validPublicMatchManifest(raw.matchStart.manifest, raw.matchStart.reviewedAudio)) return null;
   }
   try {
     const snapshot = raw as unknown as RoomState;

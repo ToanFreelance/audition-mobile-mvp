@@ -1,5 +1,9 @@
 import { getGaugeTiming } from "../game/gauge-timing";
 import { PERFECT_CENTER, RhythmEngine } from "../game/rhythm";
+import {MultiplayerScoringV2Engine} from "../game/multiplayer-scoring-v2-engine";
+import {selectFrozenScoringVersion,sealedScoringPin,type ScoringVersion,type FrozenScoringCapability} from "./scoring-version";
+import { ResolvedV2ScoreLedger } from "./live-score-v2-ledger";
+import type { LiveScoreSnapshotV2 } from "./live-score-v2";
 import {
   missPenaltyTurns,
   successHiddenTurns,
@@ -70,7 +74,11 @@ function finite(value: number, name: string) {
  * Finish cadence, or song clock.
  */
 export class MultiplayerGameplayRuntime {
-  private engine = new RhythmEngine();
+  private engine:RhythmEngine|MultiplayerScoringV2Engine;
+  private readonly scoringVersion:ScoringVersion;
+  private readonly v2ScoreLedger:ResolvedV2ScoreLedger|null;
+  private scoringV2Started=false;
+  private createEngine(){return this.scoringVersion==="danceup-scoring-v2"?new MultiplayerScoringV2Engine():new RhythmEngine();}
   private timeSource: (() => number) | null = null;
   private started = false;
   private audioEnded = false;
@@ -90,6 +98,7 @@ export class MultiplayerGameplayRuntime {
     private readonly manifest: MatchManifest,
     private readonly participantId: string,
     private readonly callbacks: MultiplayerGameplayCallbacks = {},
+    private readonly scoringCapability?: FrozenScoringCapability|null,
   ) {
     if (!manifest.participants.some(participant => participant.participantId === participantId)) {
       throw new Error(`Participant ${participantId} is not part of match ${manifest.matchId}.`);
@@ -99,6 +108,9 @@ export class MultiplayerGameplayRuntime {
     if (manifest.gameplay.finishRestTurns !== 4) {
       throw new Error("Multiplayer gameplay requires the locked finishRestTurns = 4 contract.");
     }
+    this.scoringVersion=selectFrozenScoringVersion(manifest,scoringCapability,{actorId:participantId,phase:"countdown",epochMs:sealedScoringPin(scoringCapability)?.epochMs});
+    this.v2ScoreLedger=this.scoringVersion==="danceup-scoring-v2"?new ResolvedV2ScoreLedger(manifest.roomId,manifest.matchId,participantId):null;
+    this.engine=this.createEngine();
     this.revealAtSongTimeMs = Math.max(
       0,
       targetSpaceMs(manifest.gameplay.spaceStartMs, manifest.gameplay.bpmExact, 0)
@@ -126,13 +138,22 @@ export class MultiplayerGameplayRuntime {
     return { ...this.engine.stats };
   }
 
+  get perfectStreak():number{return this.consecutivePerfect;}
+
+  getScoringCapability():FrozenScoringCapability|null{return this.scoringCapability??null;}
+  getLiveScoreV2Snapshot():LiveScoreSnapshotV2|null{
+    return this.v2ScoreLedger?.snapshot(this.stats,this.perfectStreak,this.maxPerfectStreak)??null;
+  }
+
   get maxPerfectStreak(): number {
     return this.peakPerfectStreak;
   }
 
   start() {
     if (!this.timeSource) throw new Error("Multiplayer gameplay requires a WebAudio song-time source.");
-    this.engine = new RhythmEngine();
+    if(this.scoringVersion==="danceup-scoring-v2"&&this.scoringV2Started)return;
+    this.engine = this.createEngine();
+    if(this.scoringVersion==="danceup-scoring-v2")this.scoringV2Started=true;
     this.consecutivePerfect = 0;
     this.peakPerfectStreak = 0;
     this.started = true;
@@ -157,7 +178,9 @@ export class MultiplayerGameplayRuntime {
   markAudioEnded() {
     if (!this.started) return;
     this.advance();
+    if(this.engine instanceof MultiplayerScoringV2Engine)this.engine.seal();
     this.audioEnded = true;
+    this.v2ScoreLedger?.finish(this.stats,this.perfectStreak,this.maxPerfectStreak);
     this.started = false;
     this.commandVisible = false;
   }
@@ -240,7 +263,9 @@ export class MultiplayerGameplayRuntime {
       spaceStartMs: this.manifest.gameplay.spaceStartMs,
       perfectCenterPercent: PERFECT_CENTER,
     }, now).sliderPercent;
-    const judgement = this.engine.judgeMove(this.activeCommandTurn, gaugePercent);
+    const judgement = this.engine instanceof MultiplayerScoringV2Engine
+      ? this.engine.judgeMove(this.activeCommandTurn,gaugePercent,active.level)
+      : this.engine.judgeMove(this.activeCommandTurn, gaugePercent);
     if (!judgement) return null;
     this.resolve(judgement, now, true);
     return judgement;
@@ -251,12 +276,20 @@ export class MultiplayerGameplayRuntime {
     const active = this.activeSharedTurn();
     if (!engineAlreadyApplied) {
       if (judgement !== "miss") throw new Error("Only Miss may be resolved without a prior RhythmEngine judgement.");
-      if (!this.engine.missMove(this.activeCommandTurn)) return;
+      const applied=this.engine instanceof MultiplayerScoringV2Engine
+        ? this.engine.missMove(this.activeCommandTurn,active.level)
+        : this.engine.missMove(this.activeCommandTurn);
+      if (!applied) return;
     }
 
     // Count only actually resolved local judgments, not rests or hidden turns.
-    this.consecutivePerfect = judgement === "perfect" ? this.consecutivePerfect + 1 : 0;
-    this.peakPerfectStreak = Math.max(this.peakPerfectStreak, this.consecutivePerfect);
+    if(this.engine instanceof MultiplayerScoringV2Engine){
+      this.consecutivePerfect=this.engine.perfectStreak;
+      this.peakPerfectStreak=this.engine.maxPerfectStreak;
+    }else{
+      this.consecutivePerfect = judgement === "perfect" ? this.consecutivePerfect + 1 : 0;
+      this.peakPerfectStreak = Math.max(this.peakPerfectStreak, this.consecutivePerfect);
+    }
     this.lastJudgement = judgement;
     this.judgementAtSongTimeMs = atSongTimeMs;
     this.resolvedActiveTurn = true;
@@ -264,7 +297,7 @@ export class MultiplayerGameplayRuntime {
     this.commandIndex = 0;
     this.awaitingSpace = false;
 
-    this.callbacks.onJudgement?.({
+    const resolvedEvent:MultiplayerGameplayJudgementEvent={
       matchId: this.manifest.matchId,
       roomId: this.manifest.roomId,
       participantId: this.participantId,
@@ -275,7 +308,9 @@ export class MultiplayerGameplayRuntime {
       level: active.level,
       isFinish: active.isFinish,
       commandHash: active.commandHash,
-    });
+    };
+    this.v2ScoreLedger?.append(resolvedEvent);
+    this.callbacks.onJudgement?.(resolvedEvent);
 
     if (active.isFinish) {
       const nextTurn = this.activeCommandTurn + this.manifest.gameplay.finishRestTurns + 1;

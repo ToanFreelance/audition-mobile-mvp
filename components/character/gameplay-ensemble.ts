@@ -1,6 +1,8 @@
 import type { MatchManifest, M3LobbyAppearance } from "../../multiplayer/types";
 import { avatarCharacterAssetId } from "../../multiplayer/avatar-character";
 import { deriveDeterministicSeed } from "../../multiplayer/determinism";
+import { parseAccountLevel } from "../../multiplayer/progression-contract";
+import { accountIdFromParticipant } from "../../multiplayer/progression-frozen";
 import { CHARACTER_CATALOG_VERSION, isCharacterAssetId, type CharacterAssetId } from "./character-catalog";
 import { NORMALIZED_CHARACTER_HEIGHT } from "./framing";
 import { frozenStageActorIdentityKey, resolveM3Stage3dAvatar, isM3Stage3dRuntimeVersion } from "./m3-stage3d-qa-gate";
@@ -8,6 +10,7 @@ import { frozenStageActorIdentityKey, resolveM3Stage3dAvatar, isM3Stage3dRuntime
 export type EnsembleActorIdentity = Readonly<{
   participantId: string;
   displayName: string;
+  accountLevel?: number;
   slotIndex: number;
   assetId: CharacterAssetId;
   appearance: M3LobbyAppearance | null;
@@ -38,7 +41,9 @@ export function resolveGameplayEnsemble(manifest: MatchManifest, localParticipan
       if (!isCharacterAssetId(assetId)) throw Error("Unknown frozen character.");
       const m3 = resolveM3Stage3dAvatar(p.avatar);
       const appearance = m3 ? Object.freeze({ ...m3.appearance, m3Outfit: Object.freeze({ ...m3.appearance.m3Outfit }) }) : null;
+      const accountLevel = accountIdFromParticipant(p.participantId) ? parseAccountLevel(p.accountLevel) : null;
       return { actor: Object.freeze({ participantId: p.participantId, displayName: p.displayName, slotIndex: p.slotIndex,
+        ...(accountLevel !== null ? { accountLevel } : {}),
         assetId, appearance, releaseVersion: manifest.content.animationReleaseVersion }), avatarKey: frozenStageActorIdentityKey(p.avatar) };
     }).sort((a,b) => a.actor.participantId < b.actor.participantId ? -1 : a.actor.participantId > b.actor.participantId ? 1 : 0);
     if (!ids.has(localParticipantId)) throw Error("Frozen local participant missing.");
@@ -47,7 +52,7 @@ export function resolveGameplayEnsemble(manifest: MatchManifest, localParticipan
     if (hasM3 ? !isM3Stage3dRuntimeVersion(runtimeVersion) : runtimeVersion !== "character-catalog:v"+CHARACTER_CATALOG_VERSION) throw Error("Frozen actor runtime mismatch.");
     if (!/^sha256:[a-f0-9]{64}$/.test(manifest.content.animationReleaseHash)) throw Error("Frozen animation identity invalid.");
     return Object.freeze({ key: JSON.stringify([manifest.matchId, manifest.gameplay.seed, manifest.content.characterRuntimeVersion, manifest.content.animationReleaseVersion, manifest.content.animationReleaseHash,
-      identities.map(i => [i.actor.participantId,i.actor.displayName,i.actor.slotIndex,i.avatarKey])]), localParticipantId,
+      identities.map(i => [i.actor.participantId,i.actor.displayName,i.actor.slotIndex,i.avatarKey,...(i.actor.accountLevel === undefined ? [] : [i.actor.accountLevel])])]), localParticipantId,
       seed: manifest.gameplay.seed, actors: Object.freeze(identities.map(i=>i.actor)), error: null });
   } catch {
     return Object.freeze({ key: JSON.stringify([manifest.matchId,"invalid-frozen-roster"]), localParticipantId,

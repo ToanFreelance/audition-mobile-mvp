@@ -10,6 +10,10 @@ import styles from "./EntryWaitingRoom.module.css";
 import EntryLoadingScreen from "./EntryLoadingScreen";
 import { isEntryRoomId } from "./entry-session";
 import { resolveWaitingRoomIdentity, roomAvatarMatchesSavedIdentity } from "./entry-room-identity";
+import { mountedWaitingRequested } from "../../multiplayer/mounted-waiting-adapter";
+import MountedWaitingRoomEntry from "./MountedWaitingRoomEntry";
+import {probeOwnMountedEntryMode} from "../../multiplayer/mounted-waiting-dispatcher";
+import {readRoomEntrySelection} from "../../multiplayer/room-entry-mode";
 
 type ActiveEntry = {
   snapshot: RoomState;
@@ -17,12 +21,49 @@ type ActiveEntry = {
   participantId: string;
 };
 
-export default function EntryWaitingRoom({ roomId, suppressLegacyAudioWarmup = false }: {
-  roomId: string; suppressLegacyAudioWarmup?: boolean;
-}) {
-  const [entry, setEntry] = useState<ActiveEntry | null>(null);
+type EntryWaitingRoomProps = {roomId:string;suppressLegacyAudioWarmup?:boolean};
+/** Select the mounted P1a branch BEFORE any legacy identity/public GET effect.
+ * Literal hard-disabled; old ordinary OFF behavior remains unchanged. */
+export default function EntryWaitingRoom(props:EntryWaitingRoomProps){
+  if(mountedWaitingRequested())return <ClassifiedEntryWaitingRoom key={props.roomId} {...props}/>;
+  return <LegacyEntryWaitingRoom {...props}/>;
+}
+function ClassifiedEntryWaitingRoom(props:EntryWaitingRoomProps){
+ const {roomId}=props;
+ const [selection,setSelection]=useState<{mode:"mounted"}|{mode:"legacy";entry:ActiveEntry}|null>(null);
+ const [error,setError]=useState("");
+ useEffect(()=>{
+   let current=true;const abort=new AbortController();
+   const revoke=()=>{current=false;abort.abort();};window.addEventListener("pagehide",revoke);
+   void(async()=>{
+     try{
+       if(!isEntryRoomId(roomId))throw Error("Mã phòng không hợp lệ.");
+       const resolved=await resolveWaitingRoomIdentity();if(!current)return;
+       if(resolved.kind==="signed-out"){window.location.replace("/auth?next="+encodeURIComponent("/rooms/"+roomId));return;}
+       const identity=resolved.identity;if(!identity){window.location.replace("/character/create");return;}
+       const prior=await probeOwnMountedEntryMode(roomId,identity.participantId,()=>current);
+       if(!current)return;
+       if(prior==="blocked")throw Error("Chưa xác minh quyền tham gia hiện tại.");
+       if(prior==="mounted"){setSelection({mode:"mounted"});return;}
+       const pair=await readRoomEntrySelection(roomId,abort.signal);if(!current)return;
+       if(!pair)throw Error("Chưa xác minh chế độ phòng.");
+       if(pair.mode.controlMode==="mounted")throw Error("Cần biên nhận tham gia đã xác minh. Quay lại sảnh phòng.");
+       const member=pair.snapshot.participants.find(p=>p.participantId===identity.participantId);
+       if(!member||member.kind!=="human"||!roomAvatarMatchesSavedIdentity(member,identity))throw Error("Tài khoản hoặc nhân vật không khớp phòng.");
+       setSelection({mode:"legacy",entry:{snapshot:pair.snapshot,participantId:identity.participantId,role:member.role}});
+     }catch(cause){if(current)setError(cause instanceof Error?cause.message:"Không mở được phòng.");}
+   })();
+   return()=>{window.removeEventListener("pagehide",revoke);revoke();};
+ },[roomId]);
+ if(error)return <main className={styles.cover} data-testid="entry-room-cover"><StageLaunchArtwork/><section className={styles.status} role="status" aria-live="polite"><strong>KHÔNG VÀO ĐƯỢC PHÒNG</strong><p>{error}</p><a href="/rooms">← Quay lại sảnh phòng</a></section></main>;
+ if(!selection)return <EntryLoadingScreen phase="room"/>;
+ return selection.mode==="mounted"?<MountedWaitingRoomEntry key={roomId} roomId={roomId}/>:<LegacyEntryWaitingRoom {...props} classifiedEntry={selection.entry}/>;
+}
+function LegacyEntryWaitingRoom({ roomId, suppressLegacyAudioWarmup = false,classifiedEntry }: EntryWaitingRoomProps&{classifiedEntry?:ActiveEntry}) {
+  const [entry, setEntry] = useState<ActiveEntry | null>(classifiedEntry??null);
   const [error, setError] = useState("");
   useEffect(() => {
+    if(classifiedEntry)return; // same room/revision already verified by the classifier branch
     if (!isEntryRoomId(roomId)) {
       setError("Mã phòng không hợp lệ.");
       return;
@@ -89,7 +130,7 @@ export default function EntryWaitingRoom({ roomId, suppressLegacyAudioWarmup = f
       }
     })();
     return () => { canceled = true; };
-  }, [roomId]);
+  }, [roomId,classifiedEntry]);
 
   if (error) return (
     <main className={styles.cover} data-testid="entry-room-cover">

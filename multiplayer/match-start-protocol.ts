@@ -1,5 +1,6 @@
 import { planSharedAudioStart, type SharedStartPlan } from "./shared-clock";
 import type { MatchManifest } from "./types";
+import {selectFrozenScoringVersion,type FrozenScoringCapability} from "./scoring-version";
 
 export const MATCH_START_PROTOCOL_VERSION = 1 as const;
 export const P44_DEFAULT_START_LEAD_MS = 4_500;
@@ -24,6 +25,7 @@ export type MatchLoadedAck = {
     chartHash: string;
     gameplayConfigVersion: string;
     gameplayConfigHash: string;
+    scoringVersion?: "danceup-scoring-v2";
     characterRuntimeVersion: string;
     animationReleaseVersion: number;
     animationReleaseHash: string;
@@ -92,7 +94,14 @@ function replaceParticipant(
   });
 }
 
+function expectedScoringMarker(manifest:MatchManifest):"danceup-scoring-v2"|undefined {
+  const g=manifest.gameplay;
+  if(!("scoringVersion" in g))return undefined;
+  if(!Object.prototype.hasOwnProperty.call(g,"scoringVersion")||g.scoringVersion!=="danceup-scoring-v2")throw new Error("Unknown frozen scoring marker.");
+  return g.scoringVersion;
+}
 function expectedAckContent(manifest: MatchManifest): MatchLoadedAck["content"] {
+  const scoringVersion=expectedScoringMarker(manifest);
   return {
     manifestVersion: manifest.manifestVersion,
     audioVersion: manifest.content.audioVersion,
@@ -101,6 +110,7 @@ function expectedAckContent(manifest: MatchManifest): MatchLoadedAck["content"] 
     chartHash: manifest.content.chartHash,
     gameplayConfigVersion: manifest.gameplay.configVersion,
     gameplayConfigHash: manifest.gameplay.configHash,
+    ...(scoringVersion===undefined?{}:{scoringVersion}),
     characterRuntimeVersion: manifest.content.characterRuntimeVersion,
     animationReleaseVersion: manifest.content.animationReleaseVersion,
     animationReleaseHash: manifest.content.animationReleaseHash,
@@ -118,6 +128,8 @@ function contentMatchesManifest(ack: MatchLoadedAck, manifest: MatchManifest) {
     && ack.content.chartHash === expected.chartHash
     && ack.content.gameplayConfigVersion === expected.gameplayConfigVersion
     && ack.content.gameplayConfigHash === expected.gameplayConfigHash
+    && (expected.scoringVersion===undefined? !("scoringVersion" in ack.content)
+      : Object.prototype.hasOwnProperty.call(ack.content,"scoringVersion")&&ack.content.scoringVersion===expected.scoringVersion)
     && ack.content.characterRuntimeVersion === expected.characterRuntimeVersion
     && ack.content.animationReleaseVersion === expected.animationReleaseVersion
     && ack.content.animationReleaseHash === expected.animationReleaseHash
@@ -173,7 +185,7 @@ export function markParticipantLoadFailed(
   return replaceParticipant(session, participantId, { state: "failed", detail });
 }
 
-export function createLoadedAckForSession(
+function constructLoadedAckForSession(
   session: MatchStartSession,
   participantId: string,
   presentation?: {
@@ -198,6 +210,26 @@ export function createLoadedAckForSession(
       animationReadiness: presentation?.animationReadiness ?? "ready",
     },
   };
+}
+
+/** Real client readiness, never inferred by echoing the manifest marker. */
+export function createLoadedAckForSession(session:MatchStartSession,participantId:string,presentation?:{
+ characterReadiness?:PresentationResourceReadiness;
+ animationReadiness?:PresentationResourceReadiness;
+ scoringVersion?:"danceup-scoring-v2";
+ scoringCapability?:FrozenScoringCapability|null;
+}):MatchLoadedAck{
+ const expected=expectedScoringMarker(session.manifest);
+ const selected=selectFrozenScoringVersion(session.manifest,presentation?.scoringCapability,{actorId:participantId,phase:"preloading"});
+ if(expected===undefined?(selected!=="danceup-scoring-v1"||(presentation&&"scoringVersion" in presentation))
+   :(selected!==expected||!presentation||!Object.prototype.hasOwnProperty.call(presentation,"scoringVersion")||presentation.scoringVersion!==expected))
+   throw new Error("Local scoring capability mismatch.");
+ return constructLoadedAckForSession(session,participantId,presentation);
+}
+/** Local protocol reconstruction only for persisted canonical server LOADED evidence.
+ * No ACK is exposed or sent, no new server readiness may originate here. */
+export function restoreCanonicalLoadedParticipant(session:MatchStartSession,participantId:string):LoadedAckResult{
+ return applyLoadedAck(session,constructLoadedAckForSession(session,participantId));
 }
 
 export function applyLoadedAck(session: MatchStartSession, ack: MatchLoadedAck): LoadedAckResult {

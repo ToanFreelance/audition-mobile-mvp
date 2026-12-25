@@ -1,0 +1,729 @@
+// Local actual dispatcher and same document owner bridge. No activation until
+// server signed state/session/action/lookup contracts and Entry admission pin
+// producer, storage lifecycle and actual stage/transport integration reviewed.
+import {DM43_MOUNTED_GATE_ENABLED,createDormantMountedWaitingGate,type MountedScope,type OwnPin,type GateView} from "./mounted-waiting-gate";
+import {createDetachedBindingOwner} from "./mounted-waiting-adapter";
+import {parseSignedWaitingState,parseSignedOriginalReceipt,makeOriginalReconcileRequest,parseSignedReconcileReceipt,validSessionScope,type OriginalAction,type SignedWaitingState} from "./mounted-waiting-wire";
+import type {WaitingReceipt} from "./waiting-lifecycle-contract";
+import {createMountedPlayingObservation,type PlayingSnapshot} from "./mounted-playing-observation";
+import {readOwnActiveBinding} from "./active-binding-draft";
+import {createMountedPhaseReader,createMountedActiveMutation,makeMountedPhaseRead,mountedActiveClientReleased,type MountedActiveRequest,type MountedActiveReceipt} from "./mounted-active-client";
+import {parseResultsReturnResponse,parseUnmarkedStartManifestDraft,type ResultsReturnScope,type ResultsReturnState} from "./results-return-contract";
+import {createMountedPersistentStage,type MountedStageConsumer,type NaturalReturnWitness} from "./mounted-persistent-stage";
+import type {ActiveAdmissionProof} from "./mounted-active-wire";
+import {makeMountedControlRequest,parseMountedControlReceipt,type MountedControlRequest,type MountedControlReceipt} from "./mounted-control-wire";
+import {terminalRankClientReleased,type RankOwnerPort,type RankOwnerProof} from "./terminal-rank-client";
+import type {RankDisplayScope} from "./rank-results-display";
+import {P2_ELIGIBILITY_HEARTBEAT_RELEASED,buildActiveEligibilityHeartbeat,parseHeartbeatDisposition,parseSignedWaitingPulseDenial,createEligibilityHeartbeatPulse,type EligibilityHeartbeatWire} from "./eligibility-heartbeat";
+export const MOUNTED_PROVIDER_DISPATCH_RELEASED=true as const;
+// Current mounted Entry is verified WAITING only. No verified persistent
+// active Panel/transport owner exists, so this gate MUST remain false.
+const MOUNTED_ACTIVE_STAGE_OWNER_READY=true as const;
+const enabled=()=>Boolean(MOUNTED_PROVIDER_DISPATCH_RELEASED&&DM43_MOUNTED_GATE_ENABLED);
+export const mountedAdmissionRequested=()=>enabled();
+type StageLease<S extends Snapshot>=NonNullable<ReturnType<ReturnType<typeof createMountedPersistentStage<S>>["register"]>>;
+type Snapshot={roomId:string;revision:number;status:string;matchStart:unknown;participants:readonly {participantId:string;kind:string;role:string}[]};
+type ScopeProof=Omit<OwnPin,"bindingEpoch">;
+type Identity<S extends Snapshot>={actorId:string;validateOwnSnapshot:(snapshot:S)=>boolean};
+type IdentityRead<S extends Snapshot>=()=>Promise<Identity<S>|null>;
+type StoredPin=ScopeProof;
+type DispatcherView<S>=GateView<S>|{kind:"unknown"};
+type OriginalDiagnostic={disposition:"active"|"historical";receipt:WaitingReceipt|MountedControlReceipt|MountedActiveReceipt};
+export type MountedPanelControlPort<S extends Snapshot>={
+ current:()=>{snapshot:S;actorId:string;role:"host"|"guest"}|null;
+ renderCurrent:()=>{snapshot:S;actorId:string;role:"host"|"guest"}|null;
+ persistentRequested:()=>boolean;
+ registerStage:(consumer:MountedStageConsumer<S>)=>(Omit<StageLease<S>,"accept">&{observeLoss:()=>void})|null;
+ control:(payload:Record<string,unknown>)=>Promise<S|null>;
+ leave:()=>Promise<boolean>;
+ // Current exact mounted canonical phase evidence; not a new read or authority issuer.
+ scoringEvidence:()=>{snapshot:S;proof:ActiveAdmissionProof;actorId:string}|null;
+ // Signed phase read does not mint stage/transport authority.
+ readActivePhase:()=>Promise<{snapshot:S;proof:ActiveAdmissionProof}|null>;
+ /** Dormant read-only terminal rank owner; no room mutation or new admission. */
+ rankOwner:RankOwnerPort;
+ readNaturalResult:(scope:ResultsReturnScope,signal:AbortSignal)=>Promise<ReturnType<typeof parseResultsReturnResponse>>;
+ mutateNaturalResult:(scope:ResultsReturnScope,action:"results-report"|"results-return"|"results-reconcile",incarnation:string,expectedRevision:number,requestId:string,signal:AbortSignal)=>Promise<ReturnType<typeof parseResultsReturnResponse>>;
+ refreshStage:()=>Promise<S|null>;
+ exitPreload:(payload:Record<string,unknown>)=>Promise<"waiting"|"left"|null>;
+ reconcilePreloadExit:()=>Promise<void>;
+};
+const uuid=(v:unknown):v is string=>typeof v==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v);
+const storageKey=(roomId:string,actorId:string)=>"danceup-waiting-pin-v1:"+roomId+":"+actorId;
+function parseStoredPin(raw:string|null,roomId:string,actorId:string):StoredPin|null{
+ if(!raw)return null;
+ try{
+ const v=JSON.parse(raw) as Record<string,unknown>;
+ if(!v||typeof v!=="object"||Array.isArray(v)||Object.keys(v).length!==5
+  ||v.roomId!==roomId||v.actorId!==actorId||!uuid(v.incarnation)||!uuid(v.entryOperationId)||!validSessionScope(v.sessionScope))return null;
+ return {roomId,actorId,incarnation:v.incarnation,sessionScope:v.sessionScope,entryOperationId:v.entryOperationId};
+ }catch{return null;}
+}
+const sameStored=(a:StoredPin|null,b:ScopeProof)=>!!a&&a.roomId===b.roomId&&a.actorId===b.actorId&&a.incarnation===b.incarnation&&a.sessionScope===b.sessionScope&&a.entryOperationId===b.entryOperationId;
+type DocumentAuthority=Readonly<{roomId:string;actorParticipantId:string;role:"host"|"guest";incarnation:string;sessionScope:string;entryOperationId:string;bindingEpoch:number;episode:number}>;
+type CurrentDocumentOwner={token:object;readPlaying:()=>DocumentAuthority|null;revoke:()=>void};
+let currentDocumentOwner:CurrentDocumentOwner|null=null;
+let documentAttemptEpoch=0;
+// I29 obtains authority only from same actual mounted Entry owner. Waiting
+// state is not a proof of Playing episode: until signed active-phase adapter
+// exists, mounted owner readPlaying deliberately returns null. No public fallback.
+export function readMountedPlayingAuthorityDraft():DocumentAuthority|null{
+ return enabled()?currentDocumentOwner?.readPlaying()??null:null;
+}
+function claimDocument(owner:CurrentDocumentOwner,attempt:number):boolean{
+ if(attempt!==documentAttemptEpoch)return false;
+ const old=currentDocumentOwner;
+ if(old===owner)return true;
+ currentDocumentOwner=null;
+ if(old)old.revoke();
+ if(attempt!==documentAttemptEpoch||currentDocumentOwner!==null)return false; // reentrant newer owner may win, never clobber
+ currentDocumentOwner=owner;return true;
+}
+function releaseDocument(owner:CurrentDocumentOwner){if(currentDocumentOwner===owner)currentDocumentOwner=null;}
+type CorePorts<S extends Snapshot>=Parameters<typeof createDormantMountedWaitingGate<S>>[0];
+type DispatchDeps<S extends Snapshot>={
+ gate:ReturnType<typeof createDormantMountedWaitingGate<S>>;
+ verifiedCurrent:()=>boolean;
+ // fresh signed state must still equal exact original action fence.
+ checkOriginal:(request:OriginalAction)=>Promise<boolean>;
+ sendOriginal:(request:OriginalAction)=>Promise<WaitingReceipt|null>;
+ lookupOriginal:(request:OriginalAction)=>Promise<OriginalDiagnostic|null>;
+ publish:(view:DispatcherView<S>,diagnostic?:OriginalDiagnostic)=>void;
+ makeControl?:(payload:Record<string,unknown>)=>MountedControlRequest|null;
+ checkControl?:(request:MountedControlRequest)=>Promise<boolean>;
+ sendControl?:(request:MountedControlRequest)=>Promise<{disposition:"active"|"historical";receipt:MountedControlReceipt}|null>;
+ verifyControl?:(receipt:MountedControlReceipt)=>boolean;
+};
+export function createMountedDispatcherCore<S extends Snapshot>(deps:DispatchDeps<S>){
+ let serial=0,busy=false,pendingControl:MountedControlRequest|null=null;
+ const invalidate=()=>{serial++;busy=false;deps.gate.invalidate();deps.publish(deps.gate.getView());};
+ const current=(n:number)=>n===serial&&deps.verifiedCurrent();
+ async function refresh(){
+   if(busy||pendingControl||!deps.verifiedCurrent())return;
+   const n=++serial;busy=true;
+   try{await deps.gate.readOnlyReconcile();if(current(n)){busy=false;deps.publish(deps.gate.getView());}}
+   finally{if(n===serial)busy=false;}
+ }
+ async function explicit(action:"leave"|"recover",requestId:string){
+   if(busy||pendingControl||!deps.verifiedCurrent())return false;
+   const request=deps.gate.planExplicit(action,requestId);
+   if(!request)return false;
+   const n=++serial;busy=true;deps.publish(deps.gate.getView());
+   try{
+     if(!await deps.checkOriginal(request)||!current(n)){if(n===serial)deps.gate.markUnknown(request);return false;}
+     const receipt=await deps.sendOriginal(request); // once; NEVER replay automatically
+     if(!current(n))return false;
+     if(!receipt){deps.gate.markUnknown(request);return false;}
+     const accepted=await deps.gate.acceptOriginalReceipt(request,receipt);
+     if(n===serial)deps.publish(deps.gate.getView());
+     return accepted;
+   }catch{if(n===serial)deps.gate.markUnknown(request);return false;}
+   finally{if(n===serial){busy=false;deps.publish(deps.gate.getView());}}
+ }
+ async function control(payload:Record<string,unknown>):Promise<S|null>{
+   if(busy||pendingControl||deps.gate.pendingRequest()||!deps.verifiedCurrent()||deps.gate.getView().kind!=="active")return null;
+   const request=deps.makeControl?.(payload);if(!request||!deps.checkControl||!deps.sendControl||!deps.verifyControl)return null;
+   const n=++serial;busy=true;pendingControl=request;deps.gate.invalidate();deps.publish({kind:"unknown"});
+   try{
+     if(!current(n)||!await deps.checkControl(request)||!current(n))return null;
+     const result=await deps.sendControl(request);
+     if(!current(n)||!result||result.disposition!=="active")return null;
+     await deps.gate.readOnlyReconcile();
+     const view=deps.gate.getView();
+     if(!current(n)||view.kind!=="active"||view.snapshot.revision!==result.receipt.revision||!deps.verifyControl(result.receipt)){
+       if(n===serial)deps.gate.invalidate();return null;
+     }
+     pendingControl=null;busy=false;deps.publish(view);return view.snapshot;
+   }catch{if(n===serial)deps.gate.invalidate();return null;}
+   finally{if(n===serial){busy=false;if(pendingControl)deps.publish({kind:"unknown"});}}
+ }
+ async function reconcileUnknown(){
+   if(pendingControl){
+     if(busy||!deps.verifiedCurrent()||!deps.sendControl)return null;
+     const request=pendingControl,n=++serial;busy=true;
+     try{
+       const result=await deps.sendControl({...request,mode:"reconcile"});
+       if(!current(n)||pendingControl!==request||!result)return null;
+       deps.publish({kind:"unknown"},result);return result;
+     }catch{return null;}finally{if(n===serial)busy=false;}
+   }
+   const request=deps.gate.pendingRequest();
+   if(busy||!request||deps.gate.getView().kind!=="unknown"||!deps.verifiedCurrent())return null;
+   const n=++serial;busy=true;
+   try{
+     // Explicit lookup only; historical OR active proof is diagnostic and
+     // never remints, clears or mounts from a newer uncertain episode.
+     const receipt=await deps.lookupOriginal(request);
+     if(!current(n)||deps.gate.pendingRequest()!==request||!receipt)return null;
+     deps.publish(deps.gate.getView(),receipt);
+     return receipt;
+   }catch{return null;}
+   finally{if(n===serial)busy=false;}
+ }
+ return {refresh,explicit,control,reconcileUnknown,invalidate,controlsBlocked:()=>busy||pendingControl!==null};
+}
+
+// Browser network operations, literal release guard above; no raw actor/session
+// from JS in request. Credentials same origin and no-store.
+async function postSigned(payload:unknown, distinguishDenial=false,signal?:AbortSignal):Promise<unknown>{
+ if(!enabled()||signal?.aborted)return null;
+ try{
+   const response=await fetch("/api/multiplayer/waiting-lifecycle",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload),signal});
+   if(signal?.aborted)return null;
+   return response.ok?await response.json():distinguishDenial&&[400,401,403,404,409].includes(response.status)?{ok:false}:null;
+ }catch{return null;}
+}
+async function postMountedControl(request:MountedControlRequest){
+ if(!enabled())return null;
+ try{const response=await fetch("/api/multiplayer/room",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify(request)});
+  return response.ok?parseMountedControlReceipt(await response.json(),request):null;
+ }catch{return null;}
+}
+async function postMountedActive(request:MountedActiveRequest):Promise<unknown>{
+ if(!enabled()||!mountedActiveClientReleased()||!MOUNTED_ACTIVE_STAGE_OWNER_READY)return null;
+ try{const response=await fetch("/api/multiplayer/room",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify(request)});
+ return response.ok?await response.json():null;}catch{return null;}
+}
+async function signedState(roomId:string,incarnation:string,signal?:AbortSignal):Promise<SignedWaitingState|null>{
+ const req={action:"state" as const,roomId,incarnation};
+ const raw=await postSigned(req,false,signal);
+ return signal?.aborted?null:parseSignedWaitingState(raw,req);
+}
+/** Read-only private classifier for an already issued own stored pin. A local
+ * pin merely chooses which signed state to ask; denial/unavailability must
+ * never fall through to public/legacy admission. */
+export async function probeOwnMountedEntryMode(roomId:string,actorId:string,current:()=>boolean):Promise<"absent"|"mounted"|"blocked">{
+ if(!enabled()||!current())return "blocked";
+ try{
+   const k=storageKey(roomId,actorId),raw=sessionStorage.getItem(k);
+   if(raw===null)return "absent";
+   const pin=parseStoredPin(raw,roomId,actorId);if(!pin)return "blocked";
+   const proof=await signedState(pin.roomId,pin.incarnation);
+   return current()&&sameStored(parseStoredPin(sessionStorage.getItem(k),roomId,actorId),pin)&&proof?.sessionScope===pin.sessionScope?"mounted":"blocked";
+ }catch{return "blocked";}
+}
+type MountedPlayingSource={current:()=>{snapshot:PlayingSnapshot;verifiedSocket:boolean;socketOwner:object|null}|null;canonical:(snapshot:PlayingSnapshot)=>boolean;cancelRecovery:()=>void};
+export type BrowserMountedDispatcher<S extends Snapshot>=Omit<ReturnType<typeof createMountedDispatcherCore<S>>,"reconcileUnknown">&{
+ reconcileUnknown:()=>Promise<OriginalDiagnostic|null>;
+ panelControl:MountedPanelControlPort<S>;
+ attachPlayingObservation:(source:MountedPlayingSource)=>ReturnType<typeof createMountedPlayingObservation>|null;
+};
+export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
+ roomId:string;resolveIdentity:IdentityRead<S>;active:()=>boolean;
+ publish:(view:DispatcherView<S>,diagnostic?:OriginalDiagnostic)=>void;
+ detach:()=>void;
+}):Promise<BrowserMountedDispatcher<S>|null>{
+ if(!enabled()||!input.active())return null; // even before identity, storage, fetch or claim
+ // The actual admission receipt producer is not integrated. An unavailable
+ // storage pin cannot mint from public room or state without prior inc.
+ const attempt=++documentAttemptEpoch;
+ const old=currentDocumentOwner;currentDocumentOwner=null;try{if(old)old.revoke();}catch{return null;}
+ if(!input.active()||attempt!==documentAttemptEpoch||currentDocumentOwner)return null;
+ const identity=await input.resolveIdentity();
+ if(!input.active()||attempt!==documentAttemptEpoch||!identity||!identity.actorId.startsWith("player-")||!uuid(identity.actorId.slice(7)))return null;
+ let storage:Storage,stored:StoredPin|null,key=storageKey(input.roomId,identity.actorId);
+ try{storage=sessionStorage;stored=parseStoredPin(storage.getItem(key),input.roomId,identity.actorId);}catch{return null;}
+ if(!stored)return null;
+ const initial=await signedState(stored.roomId,stored.incarnation);
+ if(!input.active()||attempt!==documentAttemptEpoch||!initial||initial.sessionScope!==stored.sessionScope)return null;
+ let disposed=false,role=initial.role,episode=initial.state.version,lastSigned=initial,currentIdentity=identity;
+ let cancelCore:()=>void=()=>{};
+ let eligibilityPulse:{start:()=>void;stop:()=>void;invalidateAttempt:()=>void;tick:()=>Promise<void>}|null=null;
+ let stopEligibilityPulse:()=>void=()=>{};
+ let playingObserver:ReturnType<typeof createMountedPlayingObservation>|null=null;
+ const owner=createDetachedBindingOwner(input.detach);
+ const seeded=owner.acceptSyntheticVerifiedSeed(stored);
+ if(!seeded)return null;
+ const currentPin=()=>{try{return parseStoredPin(storage.getItem(key),input.roomId,identity.actorId)}catch{return null;}};
+ const sameStoredPin=()=>sameStored(currentPin(),seeded);
+ const documentOwner:CurrentDocumentOwner={token:{},readPlaying:()=>playingObserver?.currentAuthority()??null,revoke:()=>{
+   disposed=true;playingObserver?.invalidate();owner.invalidate();cancelCore();input.publish({kind:"blocked"});
+ }};
+ if(!input.active()||attempt!==documentAttemptEpoch){owner.invalidate();return null;}
+ if(!claimDocument(documentOwner,attempt))return null;
+ if(!input.active()||attempt!==documentAttemptEpoch||currentDocumentOwner!==documentOwner){
+   releaseDocument(documentOwner);documentOwner.revoke();return null;
+ }
+ const bindingCurrent=(scope:MountedScope,pin:OwnPin)=>input.active()&&!disposed&&currentDocumentOwner===documentOwner&&sameStoredPin()&&owner.isCurrentBinding(scope,pin);
+ const readScope=async()=>{
+   const now=await input.resolveIdentity();
+   if(now?.actorId!==seeded.actorId||!input.active()||disposed||!sameStoredPin())return null;
+   currentIdentity=now;return owner.observedScope();
+ };
+ const readMountedPublic=async(roomId:string,signal?:AbortSignal)=>{
+   if(disposed||!sameStoredPin()||signal?.aborted)throw Error("Mounted binding unavailable.");
+   const response=await fetch("/api/multiplayer/room?roomId="+encodeURIComponent(roomId),{credentials:"same-origin",cache:"no-store",signal});
+   const raw=await response.json();
+   if(signal?.aborted||!response.ok||raw?.ok!==true||!raw.snapshot)throw Error("Mounted room unavailable.");
+   return raw.snapshot as S;
+ };
+ const ports:CorePorts<S>={
+   readVerifiedScope:readScope,readOwnPin:async()=>sameStoredPin()?owner.observedPin():null,
+   isCurrentBinding:bindingCurrent,
+   readPrivate:async(req,scope)=>{
+     const raw=await postSigned(req);
+     const proof=parseSignedWaitingState(raw,req);
+     if(!proof||proof.sessionScope!==scope.sessionScope||!bindingCurrent(scope,seeded))return {kind:"unknown"};
+     // Actual role only from signed state; a role/episode switch blocks old
+     // owner and must be reconciled explicitly before new stage activation.
+     if(proof.role!==role&&proof.state.revision===lastSigned.state.revision
+       &&proof.state.generation===lastSigned.state.generation&&proof.state.version===lastSigned.state.version)return {kind:"unknown"};
+     if(proof.role!==role||proof.state.version!==episode){
+       // Signed phase/role transition detaches old stage/transport before
+       // adoption. No Playing authority is minted here; actual active-phase
+       // proof and synchronous provider-revocation adapter still absent.
+       playingObserver?.invalidate();input.detach();if(!bindingCurrent(scope,seeded))return {kind:"unknown"};
+       role=proof.role;episode=proof.state.version;
+     }
+     lastSigned=proof;
+     return {kind:"verified",raw:proof.state};
+   },
+   readPublic:readMountedPublic,
+   validateOwnSnapshot:(snapshot,scope)=>scope.actorId===currentIdentity.actorId&&currentIdentity.validateOwnSnapshot(snapshot)
+     &&snapshot.participants.some(p=>p.participantId===scope.actorId&&p.kind==="human"&&p.role===role),
+   hideAndDetach:input.detach,
+   clearExactPin:pin=>{
+     if(!bindingCurrent(pin,pin))return null;
+     // Same JS turn exact compare-clear; no storage write/mutation/async gap.
+     try{if(!sameStoredPin())return null;storage.removeItem(key);if(storage.getItem(key)!==null)return null;}
+     catch{return null;}
+     return owner.compareClear(pin);
+   },
+   isCurrentClearedBinding:w=>{
+     try{return !disposed&&currentDocumentOwner===documentOwner&&storage.getItem(key)===null&&owner.isCurrentClearedBinding(w)}
+     catch{return false;}
+   },
+ };
+ const phaseReader=createMountedPhaseReader<S>({
+   pin:()=>bindingCurrent(seeded,seeded)?owner.observedPin():null,
+   current:pin=>bindingCurrent(pin,pin),
+   readPrivate:(pin,signal)=>postSigned(makeMountedPhaseRead(pin),true,signal),
+   denied:()=>{phaseReader.invalidate();invalidate();},
+   readPublic:(pin,signal)=>readMountedPublic(pin.roomId,signal),
+   canonical:(snapshot,pin)=>ports.validateOwnSnapshot(snapshot,pin),
+ });
+ const persistentStage=createMountedPersistentStage<S>({
+   currentOwner:()=>bindingCurrent(seeded,seeded),
+   read:phaseReader.read,
+ });
+ let stageRegistration:StageLease<S>|null=null;
+ let stageBusy=false,persistentRevoked=false,waitingOriginal:MountedControlRequest|null=null;
+ const activeMutation=createMountedActiveMutation<S>({
+   pin:()=>bindingCurrent(seeded,seeded)?owner.observedPin():null,
+   current:pin=>bindingCurrent(pin,pin),
+   readVerified:phaseReader.read,
+   send:postMountedActive,
+   ready:()=>Boolean(MOUNTED_ACTIVE_STAGE_OWNER_READY&&mountedActiveClientReleased()&&stageRegistration?.verifiedSocket()),
+   // START manifest freezing remains existing Panel callback. Do not
+   // claim its canonical validator until actual persistent owner is wired.
+   validateManifest:(manifest,snapshot)=>parseUnmarkedStartManifestDraft(manifest)&&ownObject(manifest)
+     &&manifest.roomId===snapshot.roomId&&manifest.roomRevision===snapshot.revision,
+   validateNatural:(request,receipt,raw)=>{
+     const m=request.match;if(!m||m.epochMs===null)return false;
+     const parsed=parseResultsReturnResponse(raw,{roomId:request.roomId,actorParticipantId:seeded.actorId,matchId:m.matchId,startRevision:m.startRevision,epochMs:m.epochMs});
+     return !!parsed&&parsed.state.incarnation===seeded.incarnation&&parsed.snapshot.revision===receipt.revision&&parsed.snapshot.status===receipt.phase
+       &&(request.operation!=="results-report"||parsed.state.phase!=="pending")&&(request.operation!=="results-return"||parsed.state.phase==="returned");
+   },
+ });
+ const gate=createDormantMountedWaitingGate(ports);
+ const core=createMountedDispatcherCore({
+  gate,verifiedCurrent:()=>input.active()&&!disposed&&currentDocumentOwner===documentOwner&&sameStoredPin(),
+  checkOriginal:async req=>{
+   const proof=await signedState(req.roomId,req.incarnation);
+   return !!proof&&proof.sessionScope===seeded.sessionScope&&proof.state.revision===req.revision&&proof.state.generation===req.generation&&proof.state.version===req.version
+    &&bindingCurrent(seeded,seeded);
+  },
+  sendOriginal:async req=>parseSignedOriginalReceipt(await postSigned(req),req,seeded.sessionScope),
+  lookupOriginal:async req=>{
+   const q=makeOriginalReconcileRequest(req);
+   return q?parseSignedReconcileReceipt(await postSigned(q),req,seeded.sessionScope):null;
+  },
+  makeControl:payload=>makeMountedControlRequest(payload,{roomId:seeded.roomId,incarnation:seeded.incarnation,entryOperationId:seeded.entryOperationId,sessionScope:seeded.sessionScope,
+    role,revision:lastSigned.state.revision,generation:lastSigned.state.generation,version:lastSigned.state.version},crypto.randomUUID()),
+  checkControl:async req=>{
+    const proof=await signedState(req.roomId,req.incarnation);
+    return !!proof&&proof.sessionScope===req.sessionScope&&proof.role===req.role&&proof.state.lifecycle==="open"&&proof.state.revision===req.revision
+      &&proof.state.generation===req.generation&&proof.state.version===req.version&&bindingCurrent(seeded,seeded);
+  },
+  sendControl:postMountedControl,
+  verifyControl:r=>bindingCurrent(seeded,seeded)&&lastSigned.state.lifecycle==="open"&&lastSigned.state.revision===r.revision
+    &&lastSigned.state.generation===r.generation&&lastSigned.state.version===r.version&&lastSigned.role===r.role&&lastSigned.state.incarnation===r.incarnation,
+  publish:(view,diagnostic)=>{
+    // On every attempted active paint, require exact latest signed role and
+    // same owner. Current shell intentionally does not mount legacy stage.
+    if(view.kind==="active"&&(!bindingCurrent(seeded,seeded)||
+      !view.snapshot.participants.some(p=>p.participantId===seeded.actorId&&p.kind==="human"&&p.role===role))){
+      input.detach();input.publish({kind:"blocked"});return;
+    }
+    input.publish(view,diagnostic);
+  },
+ });
+ cancelCore=()=>{stopEligibilityPulse();stageRegistration=null;persistentStage.invalidate();activeMutation.invalidate();phaseReader.invalidate();core.invalidate();};
+ // Only a future actual mounted Panel owned by THIS Entry may register
+ // its canonical/live-socket observation. The current blocked Panel is not
+ // that adapter and supplies none. No network/observer created otherwise.
+ const attachPlayingObservation=(source:MountedPlayingSource)=>{
+   if(!bindingCurrent(seeded,seeded)||playingObserver)return null;
+   playingObserver=createMountedPlayingObservation({
+     pin:()=>bindingCurrent(seeded,seeded)?owner.observedPin():null,
+     signedWaitingRole:()=>bindingCurrent(seeded,seeded)?{role,episode}:null,
+     current:source.current,canonical:source.canonical,read:readOwnActiveBinding,
+     detachAndCancel:source.cancelRecovery,
+   });
+   return playingObserver;
+ };
+ const invalidate=()=>{releaseDocument(documentOwner);if(!disposed){disposed=true;playingObserver?.invalidate();owner.invalidate();cancelCore();}};
+ const renderCurrent=()=>{
+   if(persistentRevoked||!bindingCurrent(seeded,seeded))return null;
+   const phase=persistentStage.state();
+   if(phase&&stageRegistration?.current())return {snapshot:phase.snapshot,actorId:seeded.actorId,role:phase.proof.role};
+   const view=gate.getView();return view.kind==="active"?{snapshot:view.snapshot,actorId:seeded.actorId,role}:null;
+ };
+ const available=()=>!core.controlsBlocked()&&!activeMutation.blocked()&&!waitingOriginal&&!stageBusy&&bindingCurrent(seeded,seeded);
+
+ // One visible cadence per mounted document owner; never use transport state
+ // as liveness authority. Active signed proof read is private/public/private.
+ type PulseWire={kind:"waiting";request:OriginalAction}|{kind:"active";request:EligibilityHeartbeatWire}|{kind:"waiting-blocked"};
+ const pulseScope=()=>{
+   if(!P2_ELIGIBILITY_HEARTBEAT_RELEASED||!available()||!bindingCurrent(seeded,seeded))return null;
+   const own=renderCurrent(),phase=persistentStage.state();
+   if(!own||own.actorId!==seeded.actorId)return null;
+   if(own.snapshot.status==="waiting"){
+     const version=phase?.proof.phase==="waiting"?phase.proof.version:lastSigned.state.version;
+     const generation=phase?.proof.phase==="waiting"?phase.proof.generation:lastSigned.state.generation;
+     return {key:JSON.stringify([seeded.roomId,seeded.incarnation,seeded.entryOperationId,seeded.sessionScope,own.role,version,"waiting",generation]),phase:"waiting" as const,role:own.role,version,generation};
+   }
+   if(!stageRegistration?.current()||!phase||phase.snapshot!==own.snapshot||phase.proof.phase!==own.snapshot.status||!phase.proof.match)return null;
+   const p=phase.proof,m=p.match;if(!m)return null;
+   return {key:JSON.stringify([seeded.roomId,seeded.incarnation,seeded.entryOperationId,seeded.sessionScope,p.role,p.version,p.phase,p.generation,m.matchId,m.epochMs]),phase:p.phase,role:p.role,version:p.version,generation:p.generation};
+ };
+ const visibilityChanged=()=>{if(document.visibilityState!=="visible")eligibilityPulse?.invalidateAttempt();};
+ const stopPulse=()=>{eligibilityPulse?.stop();document.removeEventListener("visibilitychange",visibilityChanged);};
+ eligibilityPulse=createEligibilityHeartbeatPulse<PulseWire>({
+   enabled:()=>P2_ELIGIBILITY_HEARTBEAT_RELEASED&&enabled()&&mountedActiveClientReleased()&&MOUNTED_ACTIVE_STAGE_OWNER_READY,
+   visible:()=>document.visibilityState==="visible",
+   currentKey:()=>pulseScope()?.key??null,
+   read:async(key,signal)=>{
+     const cur=pulseScope();if(!cur||cur.key!==key||signal.aborted)return null;
+     if(cur.phase==="waiting"){
+       // Read-only signed state can establish a blocked current owner if an
+       // earlier heartbeat committed closure but its response was lost.
+       const req={action:"state" as const,roomId:seeded.roomId,incarnation:seeded.incarnation};
+       const response=await fetch("/api/multiplayer/waiting-lifecycle",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify(req),signal});
+       const raw:unknown=await response.json();
+       if(signal.aborted||pulseScope()?.key!==key)return null;
+       if(!response.ok)return parseSignedWaitingPulseDenial(response.status,raw,seeded.sessionScope)?{kind:"waiting-blocked"}:null;
+       const proof=parseSignedWaitingState(raw,req);
+       if(!proof||proof.sessionScope!==seeded.sessionScope||proof.state.incarnation!==seeded.incarnation
+         ||proof.role!==cur.role||proof.state.version!==cur.version||proof.state.generation!==cur.generation)return null;
+       return {kind:"waiting",request:{action:"heartbeat",roomId:seeded.roomId,incarnation:seeded.incarnation,revision:proof.state.revision,generation:proof.state.generation,version:proof.state.version,requestId:null}};
+     }
+     const fresh=await phaseReader.readScoped(signal);
+     if(signal.aborted||pulseScope()?.key!==key||!fresh||fresh.proof.phase!==cur.phase||fresh.proof.generation!==cur.generation)return null;
+     const current=persistentStage.state()?.proof,m=current?.match,n=fresh.proof.match;
+     if(!m||!n||m.matchId!==n.matchId||m.startRevision!==n.startRevision||m.epochMs!==n.epochMs)return null;
+     const wire=buildActiveEligibilityHeartbeat({roomId:seeded.roomId,incarnation:seeded.incarnation,entryOperationId:seeded.entryOperationId,sessionScope:seeded.sessionScope,role:cur.role,version:cur.version},fresh.proof);
+     return wire?{kind:"active",request:wire}:null;
+   },
+   send:async(wire,signal)=>{
+     try{
+       if(wire.kind==="waiting-blocked")return "blocked"; // already signed read, no second mutation
+       const url=wire.kind==="active"?"/api/multiplayer/room":"/api/multiplayer/waiting-lifecycle";
+       const response=await fetch(url,{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify(wire.request),signal});
+       if(signal.aborted)return null;
+       const raw:unknown=await response.json();
+       if(signal.aborted)return null;
+       if(wire.kind==="active")return response.ok?parseHeartbeatDisposition(raw):null;
+       if(!response.ok)return parseSignedWaitingPulseDenial(response.status,raw,seeded.sessionScope);
+       return parseSignedOriginalReceipt(raw,wire.request,seeded.sessionScope)?"eligible":null;
+     }catch{return null;}
+   },
+   onClosed:()=>invalidate(),
+   onBlocked:()=>invalidate(), // hide/detach blocked, keep exact admission pin, no fabricated closure
+   interval:(callback,ms)=>window.setInterval(callback,ms),clear:handle=>window.clearInterval(handle as number),
+ });
+ if(P2_ELIGIBILITY_HEARTBEAT_RELEASED)document.addEventListener("visibilitychange",visibilityChanged);
+ const liveResultWitness=(parsed:NonNullable<ReturnType<typeof parseResultsReturnResponse>>,scope:ResultsReturnScope):NaturalReturnWitness|undefined=>
+   parsed.state.phase==="returned"&&parsed.snapshot.status==="waiting"&&parsed.snapshot.matchStart===null?
+   {roomId:scope.roomId,incarnation:seeded.incarnation,matchId:scope.matchId,startRevision:scope.startRevision,epochMs:scope.epochMs,revision:parsed.snapshot.revision,phase:"returned"}:undefined;
+ const acceptResultProjection=async(parsed:NonNullable<ReturnType<typeof parseResultsReturnResponse>>,scope:ResultsReturnScope,signal:AbortSignal)=>{
+   if(signal.aborted||!bindingCurrent(seeded,seeded)||parsed.state.incarnation!==seeded.incarnation||!stageRegistration)return null;
+   const phase=await phaseReader.read();
+   if(signal.aborted||!bindingCurrent(seeded,seeded)||!phase||phase.snapshot.revision!==parsed.snapshot.revision||phase.snapshot.status!==parsed.snapshot.status)return null;
+   // Projection is exact same signed read witness; retain phaseReader's
+   // canonical snapshot object in mounted Panel (no raw result adoption).
+   const proof=liveResultWitness(parsed,scope);
+   if(!stageRegistration.accept(phase,proof))return null;
+   return {...parsed,snapshot:phase.snapshot as unknown as typeof parsed.snapshot};
+ };
+ const rankProof=(scope:RankDisplayScope,phase:ReturnType<typeof persistentStage.state>):RankOwnerProof|null=>{
+   if(!terminalRankClientReleased()||!mountedActiveClientReleased()||!MOUNTED_ACTIVE_STAGE_OWNER_READY||!bindingCurrent(seeded,seeded)
+     ||!stageRegistration?.current()||!phase||scope.roomId!==seeded.roomId||scope.actorParticipantId!==seeded.actorId
+     ||scope.scoringVersion!=="danceup-scoring-v2")return null;
+   const own=playingObserver?.currentAuthority(),p=phase.proof,m=p.match;
+   if(!own||!m||!bindingCurrent(seeded,seeded)||p.phase!=="playing"||phase.snapshot.status!=="playing"
+     ||p.loadedContent?.scoringVersion!==scope.scoringVersion||p.generation!==scope.generation
+     ||m.matchId!==scope.matchId||m.startRevision!==scope.generation||m.epochMs!==scope.epochMs
+     ||own.roomId!==scope.roomId||own.actorParticipantId!==scope.actorParticipantId
+     ||own.incarnation!==p.incarnation||own.incarnation!==seeded.incarnation
+     ||own.entryOperationId!==p.entryOperationId||own.entryOperationId!==seeded.entryOperationId
+     ||own.sessionScope!==p.sessionScope||own.sessionScope!==seeded.sessionScope
+     ||own.role!==p.role||own.episode!==p.version||own.bindingEpoch!==seeded.bindingEpoch)return null;
+   return Object.freeze({...scope,incarnation:own.incarnation,entryOperationId:own.entryOperationId,sessionScope:own.sessionScope,
+     role:own.role,episode:own.episode,bindingEpoch:own.bindingEpoch});
+ };
+ const sameRankOwner=(a:RankOwnerProof|null,b:RankOwnerProof)=>
+   !!a&&a.roomId===b.roomId&&a.matchId===b.matchId&&a.generation===b.generation&&a.epochMs===b.epochMs
+   &&a.actorParticipantId===b.actorParticipantId&&a.scoringVersion===b.scoringVersion&&a.incarnation===b.incarnation
+   &&a.entryOperationId===b.entryOperationId&&a.sessionScope===b.sessionScope&&a.role===b.role&&a.episode===b.episode&&a.bindingEpoch===b.bindingEpoch;
+ const rankOwner:RankOwnerPort=Object.freeze({
+   current:(proof:RankOwnerProof)=>sameRankOwner(rankProof(proof,persistentStage.state()),proof),
+   read:async (scope:RankDisplayScope)=>{
+     if(!terminalRankClientReleased()||!available())return null;
+     const before=rankProof(scope,persistentStage.state());if(!before)return null;
+     // Fresh private/public/private signed phase read only. No adoption,
+     // stageBusy ownership, socket/clock effects or blocking Results return.
+     const fresh=await phaseReader.read();
+     const after=rankProof(scope,persistentStage.state()),signed=rankProof(scope,fresh);
+     return sameRankOwner(after,before)&&sameRankOwner(signed,before)?before:null;
+   },
+ });
+ const panelControl:MountedPanelControlPort<S>={
+   rankOwner,
+   current:()=>available()&&(!stageRegistration||stageRegistration.verifiedSocket())?renderCurrent():null,
+   renderCurrent,
+   scoringEvidence:()=>{
+     const phase=persistentStage.state(),own=renderCurrent();
+     return available()&&stageRegistration?.verifiedSocket()&&phase&&own?.snapshot===phase.snapshot
+       &&own.actorId===seeded.actorId&&own.role===phase.proof.role
+       ?{snapshot:phase.snapshot,proof:phase.proof,actorId:seeded.actorId}:null;
+   },
+   persistentRequested:()=>Boolean(MOUNTED_ACTIVE_STAGE_OWNER_READY&&mountedActiveClientReleased()),
+   registerStage:consumer=>{
+     if(!MOUNTED_ACTIVE_STAGE_OWNER_READY||!mountedActiveClientReleased()||persistentRevoked||stageRegistration||!available())return null;
+     const own=renderCurrent();if(!own)return null;
+     let prior:S|null=null;
+     const registered=persistentStage.register({...consumer,detach:()=>{persistentRevoked=true;stopEligibilityPulse();consumer.detach();input.detach();input.publish({kind:"blocked"});},adopt:snapshot=>{
+       const before=prior;prior=snapshot;consumer.adopt(snapshot);if(before?.status!==snapshot.status)eligibilityPulse?.invalidateAttempt();
+       if(!bindingCurrent(seeded,seeded)||consumer.current()!==snapshot)return;
+       if(before?.status==="playing"&&snapshot.status!=="playing"){playingObserver?.invalidate();return;}
+       if(before?.status==="countdown"&&snapshot.status==="playing"&&playingObserver){
+         const observer=playingObserver,prelossToken=consumer.socket()?.owner;
+         void observer.observe(before as unknown as PlayingSnapshot,snapshot as unknown as PlayingSnapshot).then(proven=>{
+           const authority=observer.currentAuthority();
+           const now=persistentStage.state();
+           if(proven&&authority&&bindingCurrent(seeded,seeded)&&now&&consumer.current()===now.snapshot&&playingObserver===observer
+             &&now.proof.phase==="playing"&&now.proof.role===authority.role&&now.proof.version===authority.episode
+             &&prelossToken&&stageRegistration?.verifiedSocket()===prelossToken)consumer.onPlayingVerified?.();
+         });
+       }
+     }},own.snapshot);if(!registered)return null;
+     stageRegistration=registered;
+     const observer=attachPlayingObservation({
+       current:()=>{const s=consumer.current(),socket=consumer.socket();
+         const verified=persistentStage.state();
+         return bindingCurrent(seeded,seeded)&&verified?.snapshot===s?{snapshot:s as unknown as PlayingSnapshot,verifiedSocket:socket?.connected===true,socketOwner:socket?.owner??null}:null;
+       },
+       canonical:s=>bindingCurrent(seeded,seeded)&&ports.validateOwnSnapshot(s as unknown as S,seeded),
+       cancelRecovery:()=>consumer.cancelRecovery?.(),
+     });
+     if(!observer){stageRegistration=null;registered.release();return null;}
+     // Refresh coalesced by the stage, but sharing the mutation fence. No
+     // concurrent waiting/active write or externally supplied adoption.
+     const lease:Omit<StageLease<S>,"accept">&{observeLoss:()=>void}={current:registered.current,verifiedSocket:registered.verifiedSocket,observeLoss:()=>observer.observeLoss(),refresh:async()=>{
+       if(!available()||stageRegistration!==registered)return null;
+       stageBusy=true;
+       try{return await registered.refresh();}finally{stageBusy=false;}
+     },release:()=>{if(stageRegistration===registered){stageRegistration=null;observer.invalidate();if(playingObserver===observer)playingObserver=null;registered.release();stopEligibilityPulse();}}};
+     return lease;
+   },
+   control:async payload=>{
+     if(["start-preload","preload-loading","loaded","preload-failed","issue-countdown","enter-playing"].includes(String(payload.action))){
+       if(!MOUNTED_ACTIVE_STAGE_OWNER_READY||!available()||!stageRegistration?.verifiedSocket())return null;
+       const result=await activeMutation.mutate(payload,crypto.randomUUID(),value=>stageRegistration?.accept({snapshot:value.snapshot,proof:value.proof})??false);
+       if(!result){if(activeMutation.unknown()&&bindingCurrent(seeded,seeded))input.publish({kind:"unknown"});return null;}
+       return result.snapshot;
+     }
+     if(!available())return null;
+     if(stageRegistration){
+       const registered=stageRegistration;
+       stageBusy=true;
+       try{
+         const before=await phaseReader.read();
+         if(!before||before.proof.phase!=="waiting"||!bindingCurrent(seeded,seeded)||stageRegistration!==registered)return null;
+         const p=before.proof;
+         const q=makeMountedControlRequest(payload,{roomId:p.roomId,incarnation:p.incarnation,entryOperationId:p.entryOperationId,sessionScope:p.sessionScope,
+           role:p.role,revision:p.revision,generation:p.generation,version:p.version},crypto.randomUUID());
+         if(!q)return null;
+         waitingOriginal=structuredClone(q);
+         const receipt=await postMountedControl(waitingOriginal);
+         if(!receipt||receipt.disposition!=="active"||!bindingCurrent(seeded,seeded)||stageRegistration!==registered)return null;
+         const post=await phaseReader.read(),r=receipt.receipt;
+         if(!post||!bindingCurrent(seeded,seeded)||stageRegistration!==registered||post.proof.phase!=="waiting"||post.proof.revision!==r.revision
+           ||post.proof.generation!==r.generation||post.proof.version!==r.version||post.proof.incarnation!==r.incarnation||post.proof.role!==r.role||!registered.accept(post))return null;
+         waitingOriginal=null;return post.snapshot;
+       }catch{return null;}finally{stageBusy=false;if(waitingOriginal&&bindingCurrent(seeded,seeded))input.publish({kind:"unknown"});}
+     }
+     return core.control(payload);
+   },
+   leave:async()=>{
+     if(!available())return false;
+     if(stageRegistration){
+       const before=persistentStage.state();if(before?.proof.phase!=="waiting")return false;
+       // Explicit leave only: synchronously dispose the actual scene/socket,
+       // then recheck private waiting state through the original gate. Never
+       // remount/rejoin even if the receipt is unknown.
+       const registered=stageRegistration;stageRegistration=null;playingObserver?.invalidate();playingObserver=null;registered.release();persistentRevoked=true;
+       await core.refresh();
+       if(!bindingCurrent(seeded,seeded)||gate.getView().kind!=="active")return false;
+     }
+     return core.explicit("leave",crypto.randomUUID());
+   },
+   readActivePhase:async()=>{
+     if(!mountedActiveClientReleased()||!available())return null;
+     // Retain this same owner and no stale rebind. Never publish from this
+     // read alone; active transport-stage owner must consume exact proof.
+     stageBusy=true;
+     try{const verified=await phaseReader.read();
+       return verified&&bindingCurrent(seeded,seeded)?verified:null;
+     }finally{stageBusy=false;}
+   },
+   readNaturalResult:async(scope,signal)=>{
+     if(!mountedActiveClientReleased()||!available()||!bindingCurrent(seeded,seeded)||scope.roomId!==seeded.roomId||scope.actorParticipantId!==seeded.actorId||signal.aborted)return null;
+     stageBusy=true;
+     try{const raw=await postSigned({action:"mounted-results-state",roomId:seeded.roomId,incarnation:seeded.incarnation,
+       entryOperationId:seeded.entryOperationId,sessionScope:seeded.sessionScope,matchId:scope.matchId,generation:scope.startRevision,epochMs:scope.epochMs},true);
+     if(signal.aborted||!bindingCurrent(seeded,seeded)||raw===null)return null;
+     // Exact authenticated stale-match / removal / denied or malformed
+     // response cannot preserve old active eligibility. Network null can.
+     if(!ownObject(raw)||raw.sessionScope!==seeded.sessionScope){invalidate();return null;}
+     const {sessionScope:_,...response}=raw;void _;
+     const parsed=parseResultsReturnResponse(response,scope);
+     if(!bindingCurrent(seeded,seeded))return null;
+     if(!parsed||parsed.state.incarnation!==seeded.incarnation){invalidate();return null;}
+     return await acceptResultProjection(parsed,scope,signal);
+     }finally{stageBusy=false;}
+   },
+   mutateNaturalResult:async(scope,action,incarnation,expectedRevision,requestId,signal)=>{
+     if(!MOUNTED_ACTIVE_STAGE_OWNER_READY||!mountedActiveClientReleased()||!available()||signal.aborted||scope.roomId!==seeded.roomId||scope.actorParticipantId!==seeded.actorId
+      ||incarnation!==seeded.incarnation||!stageRegistration?.verifiedSocket())return null;
+     const current=persistentStage.state(),match=current?.proof.match;
+     if(!current||current.proof.phase!=="playing"||current.snapshot.revision!==expectedRevision||!match
+      ||match.matchId!==scope.matchId||match.startRevision!==scope.startRevision||match.epochMs!==scope.epochMs)return null;
+     let accepted:ReturnType<typeof parseResultsReturnResponse>=null;
+     const response=await activeMutation.mutate({action,expectedRevision,actorParticipantId:seeded.actorId,matchId:match.matchId,roomRevision:match.roomRevision,startRevision:match.startRevision},requestId,value=>{
+       if(signal.aborted||!bindingCurrent(seeded,seeded))return false;
+       const parsed=parseResultsReturnResponse(value.results,scope);
+       if(!parsed||parsed.state.incarnation!==incarnation||parsed.snapshot.revision!==value.snapshot.revision||parsed.snapshot.status!==value.snapshot.status)return false;
+       if(!stageRegistration?.accept({snapshot:value.snapshot,proof:value.proof},liveResultWitness(parsed,scope)))return false;
+       accepted={...parsed,snapshot:value.snapshot as unknown as typeof parsed.snapshot};return true;
+     });
+     if(!response&&activeMutation.unknown()&&bindingCurrent(seeded,seeded))input.publish({kind:"unknown"});
+     return response&&bindingCurrent(seeded,seeded)&&!signal.aborted?accepted:null;
+   },
+   exitPreload:async payload=>{
+     if(!MOUNTED_ACTIVE_STAGE_OWNER_READY||!mountedActiveClientReleased()||!available()||!stageRegistration?.verifiedSocket())return null;
+     const registration=stageRegistration,phase=persistentStage.state();
+     if(!phase||phase.proof.phase!=="preloading"||!phase.proof.match||payload.expectedRevision!==phase.proof.revision)return null;
+     if(payload.action==="cancel-preload"&&phase.proof.role==="host"){
+       const result=await activeMutation.mutate(payload,crypto.randomUUID(),value=>stageRegistration===registration
+         &&value.proof.phase==="waiting"&&value.proof.match===null&&registration.accept({snapshot:value.snapshot,proof:value.proof}));
+       if(!result){if(activeMutation.unknown()&&bindingCurrent(seeded,seeded))input.publish({kind:"unknown"});return null;}
+       return "waiting";
+     }
+     if(payload.action!=="leave-preload"||phase.proof.role!=="guest")return null;
+     const left=await activeMutation.leavePreload(payload,crypto.randomUUID(),(request,receipt,pin)=>{
+       if(stageRegistration!==registration||!bindingCurrent(pin,pin)||request.incarnation!==seeded.incarnation||request.sessionScope!==seeded.sessionScope
+        ||request.entryOperationId!==seeded.entryOperationId||receipt.phase!=="waiting"||receipt.match!==null||receipt.role!=="guest"
+        ||receipt.incarnation!==pin.incarnation||receipt.revision!==request.revision+1)return false;
+       // Successful direct signed receipt proves THIS guest was removed.
+       // Compare-clear exact prior local pin; never fetch a new public room
+       // or attempt another signed membership read as the removed actor.
+       const witness=ports.clearExactPin(pin);
+       if(!witness||!ports.isCurrentClearedBinding(witness))return false;
+       stageRegistration=null;playingObserver?.invalidate();playingObserver=null;
+       persistentStage.invalidate();persistentRevoked=true;
+       // Reentrant detach/role/session switch must not publish old exit.
+       if(!ports.isCurrentClearedBinding(witness))return false;
+       input.publish({kind:"left"});return true;
+     });
+     if(left)return "left";
+     if(activeMutation.unknown()&&bindingCurrent(seeded,seeded))input.publish({kind:"unknown"});
+     return null;
+   },
+   reconcilePreloadExit:async()=>{
+     if(!activeMutation.unknown()||!bindingCurrent(seeded,seeded))return;
+     const result=await activeMutation.reconcile();
+     if(result&&bindingCurrent(seeded,seeded))input.publish({kind:"unknown"},result);
+   },
+   refreshStage:async()=>{
+     if(!available()||!stageRegistration)return null;
+     stageBusy=true;
+     try{return (await stageRegistration.refresh())?.snapshot??null;}finally{stageBusy=false;}
+   },
+ };
+ stopEligibilityPulse=stopPulse;
+ eligibilityPulse.start();
+ const reconcileUnknown=()=>activeMutation.unknown()?activeMutation.reconcile():core.reconcileUnknown();
+ return {...core,
+ refresh:async()=>{if(available()&&!stageRegistration)await core.refresh();},
+ explicit:(action,requestId)=>available()&&!stageRegistration?core.explicit(action,requestId):Promise.resolve(false),
+ reconcileUnknown:async()=>{
+   if(waitingOriginal){
+     if(stageBusy||!bindingCurrent(seeded,seeded))return null;
+     const exact=waitingOriginal;stageBusy=true;
+     try{const result=await postMountedControl({...exact,mode:"reconcile"});
+       if(result&&waitingOriginal===exact&&bindingCurrent(seeded,seeded)){input.publish({kind:"unknown"},result);return result;}return null;
+     }finally{stageBusy=false;}
+   }
+   if(activeMutation.unknown()){const result=await reconcileUnknown();if(result){input.publish({kind:"unknown"},result as OriginalDiagnostic);}return result as OriginalDiagnostic|null;}
+   return core.reconcileUnknown();
+ },panelControl,attachPlayingObservation,invalidate};
+}
+
+/** Browser admission pin producer boundary; caller is the future reviewed
+ * RoomBrowser exact-original admission owner. Receipt-only /room response
+ * is not itself a same-session proof. Do not persist until exact signed state
+ * verifies the newly issued prior incarnation and same receipt tuple.
+ * No caller here can issue a fresh admission or replay a mutation. */
+type AdmissionOriginal={operation:"create"|"join";roomId:string|null;requestId:string;expectedRevision:number;actorId:string;sessionScope:string};
+type IssuedAdmission={roomId:string;incarnation:string;revision:number;generation:number;version:number;requestId:string};
+const ownObject=(x:unknown):x is Record<string,unknown>=>!!x&&typeof x==="object"&&!Array.isArray(x);
+function parseIssuedAdmission(raw:unknown,original:AdmissionOriginal):IssuedAdmission|null{
+ if(!ownObject(raw)||Object.keys(raw).length!==2||raw.ok!==true||!ownObject(raw.receipt))return null;
+ const r=raw.receipt;
+ if(Object.keys(r).length!==6||typeof r.roomId!=="string"||!/^mvp-[A-Za-z0-9_-]{1,60}$/.test(r.roomId)
+  ||!uuid(original.requestId)||r.requestId!==original.requestId||!uuid(r.incarnation)||!Number.isSafeInteger(r.revision)
+  ||r.revision!==original.expectedRevision+1||typeof r.generation!=="number"||!Number.isSafeInteger(r.generation)||r.generation<0
+  ||typeof r.version!=="number"||!Number.isSafeInteger(r.version)||r.version<0
+  ||(original.operation==="create"?(original.roomId!==null||original.expectedRevision!==0):
+    (original.operation!=="join"||r.roomId!==original.roomId||original.expectedRevision<1)))return null;
+ return r as IssuedAdmission;
+}
+export function correlateIssuedAdmissionPin(original:AdmissionOriginal,raw:unknown,proof:SignedWaitingState|null):StoredPin|null{
+ const receipt=parseIssuedAdmission(raw,original);
+ if(!receipt||!proof||!validSessionScope(original.sessionScope)||proof.sessionScope!==original.sessionScope||proof.state.lifecycle!=="open"
+  ||proof.state.incarnation!==receipt.incarnation||proof.state.revision!==receipt.revision
+  ||proof.state.generation!==receipt.generation||proof.state.version!==receipt.version
+  ||!original.actorId.startsWith("player-")||!uuid(original.actorId.slice(7))
+  ||proof.role!==(original.operation==="create"?"host":"guest"))return null;
+ return {roomId:receipt.roomId,actorId:original.actorId,entryOperationId:receipt.requestId,
+  incarnation:receipt.incarnation,sessionScope:proof.sessionScope};
+}
+export async function persistIssuedMountedPin(original:AdmissionOriginal,raw:unknown,stillCurrent:()=>boolean):Promise<boolean>{
+ if(!enabled()||!stillCurrent())return false;
+ const receipt=parseIssuedAdmission(raw,original);
+ if(!receipt)return false;
+ const proof=await signedState(receipt.roomId,receipt.incarnation);
+ const pin=correlateIssuedAdmissionPin(original,raw,proof);
+ if(!pin||!stillCurrent())return false;
+ // Actual sessionStorage access is only in this enabled branch; no overwrite
+ // of a different entry/identity/incarnation from a late receipt.
+ try{
+   const key=storageKey(pin.roomId,pin.actorId),existing=sessionStorage.getItem(key);
+   if(!stillCurrent())return false;
+   if(existing!==null)return sameStored(parseStoredPin(existing,pin.roomId,pin.actorId),pin);
+   sessionStorage.setItem(key,JSON.stringify(pin));
+   return sameStored(parseStoredPin(sessionStorage.getItem(key),pin.roomId,pin.actorId),pin);
+ }catch{return false;}
+}

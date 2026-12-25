@@ -91,6 +91,8 @@ export type MatchParticipantSnapshot = {
   role: RoomParticipant["role"];
   slotIndex: RoomSlotIndex;
   avatar: AvatarSnapshot;
+  /** Server-confirmed at match allocation. Historical manifests omit this field. */
+  accountLevel?: number;
   botProfile?: BotProfile;
 };
 
@@ -111,6 +113,7 @@ export type MatchManifest = {
     animationReleaseHash: string;
   };
   gameplay: {
+    readonly scoringVersion?: "danceup-scoring-v2";
     configVersion: string;
     configHash: string;
     modeId: string;

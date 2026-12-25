@@ -4,6 +4,9 @@ import { textFieldFocus } from "../textFieldFocus";
 import type { RoomState } from "../../multiplayer/types";
 import { getCharacterCatalogEntry } from "../character/character-catalog";
 import { isEntryRoomId, type EntryIdentity } from "./entry-session";
+import { mountedAdmissionRequested,probeOwnMountedEntryMode } from "../../multiplayer/mounted-waiting-dispatcher";
+import {readRoomEntrySelection} from "../../multiplayer/room-entry-mode";
+import { createBrowserAdmissionOwner } from "../../multiplayer/mounted-admission-client";
 import { parseM3LobbyAppearance } from "../character/m3-lobby-appearance";
 import { getRoomStagePresentation } from "../multiplayer/stage-picker-thumbnails";
 import CurrencyIcon from "../CurrencyIcon";
@@ -161,6 +164,41 @@ export default function RoomBrowser() {
   const rejectedJoinFocus = useRef<{ roomId: string; origin: "code" | "card" } | null>(null);
   const createDialog = useRef<HTMLDialogElement>(null);
   const createTrigger = useRef<HTMLButtonElement>(null);
+  const mountedAdmissionRef = useRef<ReturnType<typeof createBrowserAdmissionOwner>>(null);
+  const mountedLifeRef = useRef({epoch:0,active:true,identity});
+  if(mountedLifeRef.current.identity!==identity){
+    mountedLifeRef.current.epoch++;
+    mountedLifeRef.current.identity=identity;
+    mountedAdmissionRef.current?.invalidate();mountedAdmissionRef.current=null;
+  }
+  const revokeMountedAdmission=()=>{
+    mountedLifeRef.current.active=false;mountedLifeRef.current.epoch++;
+    mountedAdmissionRef.current?.invalidate();mountedAdmissionRef.current=null;
+  };
+  useEffect(()=>{
+    if(!mountedAdmissionRequested())return;
+    mountedLifeRef.current.active=true;mountedLifeRef.current.epoch++;
+    window.addEventListener("pagehide",revokeMountedAdmission);
+    return()=>{window.removeEventListener("pagehide",revokeMountedAdmission);revokeMountedAdmission();};
+  },[]);
+  const mountedOwner=()=>{
+    const life=mountedLifeRef.current,epoch=life.epoch,actor=identity;
+    if(!mountedAdmissionRequested()||!actor||!life.active)return null;
+    if(!mountedAdmissionRef.current)mountedAdmissionRef.current=createBrowserAdmissionOwner(actor.participantId,
+      ()=>life.active&&life.epoch===epoch&&life.identity===actor&&document.visibilityState==="visible");
+    return mountedAdmissionRef.current;
+  };
+  const finishMountedAdmission=(owner:NonNullable<ReturnType<typeof createBrowserAdmissionOwner>>,result:Awaited<ReturnType<NonNullable<ReturnType<typeof createBrowserAdmissionOwner>>["begin"]>>)=>{
+    if(mountedAdmissionRef.current!==owner||!owner.isCurrent())return;
+    if(result.kind==="verified"){window.location.assign("/rooms/"+encodeURIComponent(result.roomId));return;}
+    setError("Chưa xác minh kết quả vào phòng. Hãy kiểm tra biên nhận gốc, không thử tạo/tham gia mới.");
+    setLoading(false);
+  };
+  const reconcileMountedAdmission=async()=>{
+    const owner=mountedOwner();if(!owner)return;
+    setLoading(true);setError("");finishMountedAdmission(owner,await owner.reconcile());
+  };
+
 
   useEffect(() => {
     const dialog = createDialog.current;
@@ -302,6 +340,7 @@ export default function RoomBrowser() {
 
   const logout = async () => {
     if (loggingOut || accountState !== "account") return;
+    if(mountedAdmissionRequested())revokeMountedAdmission();
     setLoggingOut(true);
     setError("");
     try {
@@ -335,6 +374,13 @@ export default function RoomBrowser() {
     const title = roomName.trim() || `Phòng của ${identity.profile.name}`;
     setLoading(true); setError("");
     try {
+      if(mountedAdmissionRequested()){
+        const owner=mountedOwner();
+        if(!owner)throw Error("Chưa xác minh phiên tạo phòng.");
+        finishMountedAdmission(owner,await owner.begin({operation:"create",roomId:null,expectedRevision:0,
+          intent:{displayName:identity.profile.name,characterAssetId:identity.profile.characterAssetId,
+            m3Appearance:roomAvatarLook(),roomName:title,modeId:"solo-easy-battle"}}));return;
+      }
       const result = await readResponse(await fetch(API, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -373,9 +419,38 @@ export default function RoomBrowser() {
     }
     setLoading(true); setError("");
     try {
+      const classify=mountedAdmissionRequested();
+      const owner=classify?mountedOwner():null;
+      const stillCurrent=()=>!!owner&&mountedAdmissionRef.current===owner&&owner.isCurrent();
+      let first:Awaited<ReturnType<typeof readRoomEntrySelection>>=null;
+      if(classify){
+        if(!owner?.mayBegin())throw Error("Chưa xác minh biên nhận gốc. Không gửi yêu cầu mới.");
+        const prior=await probeOwnMountedEntryMode(roomId,identity.participantId,stillCurrent);
+        if(!stillCurrent()||!owner.mayBegin()||prior==="blocked")throw Error("Chưa xác minh quyền tham gia hiện tại.");
+        if(prior==="mounted"){window.location.assign("/rooms/"+encodeURIComponent(roomId));return;}
+        first=await readRoomEntrySelection(roomId);
+        if(!first||!stillCurrent()||!owner.mayBegin())throw Error("Chưa xác minh chế độ phòng.");
+        if(first.mode.controlMode==="mounted"){
+          const snapshot=first.snapshot;
+          if(snapshot.status!=="waiting"||snapshot.participants.some(p=>p.participantId===identity.participantId))
+            throw Error("Không thể cấp lại quyền tham gia. Hãy kiểm tra biên nhận gốc.");
+          const free=snapshot.slots.find(slot=>slot.state==="open"&&slot.slotIndex>0&&slot.slotIndex<5);
+          if(!free)throw Error("Phòng đã đầy hoặc không có slot mở.");
+          finishMountedAdmission(owner,await owner.begin({operation:"join",roomId,expectedRevision:snapshot.revision,
+            intent:{displayName:identity.profile.name,characterAssetId:identity.profile.characterAssetId,
+              m3Appearance:roomAvatarLook(),slotIndex:free.slotIndex}}));return;
+        }
+      }
       for (let attempt = 0; attempt < 4; attempt++) {
-        const response = await readResponse(await fetch(API + "?roomId=" + encodeURIComponent(roomId), { cache: "no-store" }));
-        const snapshot = response.snapshot!;
+        let snapshot:RoomState;
+        if(classify){
+          const pair=attempt===0?first:await readRoomEntrySelection(roomId);
+          if(!pair||pair.mode.controlMode!=="legacy"||!stillCurrent()||!owner?.mayBegin())throw Error("Chế độ phòng đã thay đổi hoặc chưa xác minh.");
+          snapshot=pair.snapshot;
+        }else{
+          const response=await readResponse(await fetch(API+"?roomId="+encodeURIComponent(roomId),{cache:"no-store"}));
+          snapshot=response.snapshot!;
+        }
         const existing = snapshot.participants.find(member => member.participantId === identity.participantId);
         if (existing) {
           if (existing.kind !== "human") throw new Error("Participant không hợp lệ.");
@@ -501,6 +576,7 @@ export default function RoomBrowser() {
               </div>
               {browseError && <p className={styles.error} role="alert">{browseError}</p>}
               {!createOpen && error && <p className={styles.error} role="alert">{error}</p>}
+              {mountedAdmissionRequested()&&!loading&&error&&<button type="button" onClick={()=>void reconcileMountedAdmission()}>Kiểm tra biên nhận gốc</button>}
               <div ref={scroller} className={styles.roomScroll} role="region" aria-label="Danh sách phòng cuộn" data-testid="entry-room-scroll" tabIndex={0}>
                 <div className={styles.roomList}>
                   {displayRooms.map(room => {
@@ -594,6 +670,7 @@ export default function RoomBrowser() {
               </div>
             </div>
             {createOpen && error && <p className={styles.error} role="alert">{error}</p>}
+            {mountedAdmissionRequested()&&!loading&&error&&<button type="button" onClick={()=>void reconcileMountedAdmission()}>Kiểm tra biên nhận gốc</button>}
             <button className={styles.createCard} data-testid="entry-create-room" type="submit"
               disabled={loading || createMode !== "solo-easy-battle"}>
               <Icon name="plus" size={22} /> {loading ? "Đang tạo phòng…" : "Tạo phòng"}

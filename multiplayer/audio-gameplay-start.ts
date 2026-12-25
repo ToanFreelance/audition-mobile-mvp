@@ -5,6 +5,7 @@ import {
 } from "./gameplay-runtime";
 import { planMatchAudioStart, type MatchStartSession } from "./match-start-protocol";
 import type { SharedStartPlan } from "./shared-clock";
+import {selectFrozenScoringVersion,type FrozenScoringCapability} from "./scoring-version";
 
 export type MultiplayerAudioGameplayStartResult =
   | {
@@ -31,6 +32,7 @@ export async function scheduleMultiplayerAudioGameplay(input: {
   transport: WebAudioTransport;
   estimatedServerOffsetMs: number;
   callbacks?: MultiplayerGameplayCallbacks;
+  scoringCapability?: FrozenScoringCapability|null;
   /** Optional reviewed-only attempt admission; legacy callers omit it. */
   isCurrent?: () => boolean;
 }): Promise<MultiplayerAudioGameplayStartResult> {
@@ -41,6 +43,7 @@ export async function scheduleMultiplayerAudioGameplay(input: {
     throw new Error(`Participant ${input.participantId} is not in the frozen match manifest.`);
   }
 
+  selectFrozenScoringVersion(input.session.manifest,input.scoringCapability,{actorId:input.participantId,phase:"countdown",epochMs:input.session.startAtServerMs});
   const assertCurrent = () => {
     if (input.isCurrent && !input.isCurrent()) throw new Error("Reviewed audio scheduling cancelled.");
   };
@@ -63,6 +66,7 @@ export async function scheduleMultiplayerAudioGameplay(input: {
     input.session.manifest,
     input.participantId,
     input.callbacks,
+    input.scoringCapability,
   );
   runtime.setTimeSource(() => input.transport.getCurrentTimeMs());
 

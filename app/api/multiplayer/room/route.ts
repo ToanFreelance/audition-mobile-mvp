@@ -1,7 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
+import {assertUnmarkedScoringStartDraft} from "../../../../multiplayer/scoring-pin";
+import {SCORING_V2_SERVER_IMPLEMENTATION_RELEASED,stampReviewedScoringAtStart,scoringLoadedFence,readExactAlohaScoringMetadata} from "./scoring-server-policy";
+import { activeBindingDraftEnabled, parseActiveBindingQuery, parseOwnActiveBindingServerProjection } from "../../../../multiplayer/active-binding-draft";
+import { verifiedWaitingSession } from "../../../../lib/verified-waiting-session";
+import {P2_ELIGIBILITY_HEARTBEAT_RELEASED,parseEligibilityHeartbeat,eligibilityHeartbeatRPC,parseHeartbeatDisposition} from "../../../../multiplayer/eligibility-heartbeat";
 import { isSameOrigin, propagateSession, supabaseRequest } from "../../../../lib/account-auth";
 import { claimedRoomActor, resolveRoomActor, type RoomActor } from "../../../../lib/room-actor-session";
-import { getServerStorageConfig, storageHeaders } from "../../../../lib/server-storage";
+import { getServerStorageConfig, serverStorageRequest, storageHeaders } from "../../../../lib/server-storage";
+import {parseRoomEntryMode} from "../../../../multiplayer/room-entry-mode";
+import { enrichFrozenAccountLevels, hasSubmittedAccountLevel } from "../../../../multiplayer/progression-frozen";
+import {parseOwnProgression} from "../../../../multiplayer/progression-contract";
+import { admitCanonicalWaiting, deterministicAdmissionRoom, admissionEnabled, verifiedAdmissionSession, type AdmissionCommand } from "../../../../lib/waiting-admission-server";
 import type { CharacterCreationProfileV1 } from "../../../../components/character/character-profile";
 import {
   addParticipant,
@@ -34,9 +43,11 @@ import { parseM3LobbyAppearance } from "../../../../components/character/m3-lobb
 import { assertM3Stage3dServerStartGate } from "../../../../components/character/m3-stage3d-qa-gate";
 import { WAITING_ROOM_MAX_PLAYERS, isReviewedAudioIdentity, type HumanHostParticipant, type ReviewedAudioIdentity } from "../../../../multiplayer/types";
 import {
-  isResultsReturnAction, parsePublicRoomSnapshot, parseResultsReturnRequest, parseResultsReturnResponse,
+  isResultsReturnAction, parsePublicRoomSnapshot, parseResultsReturnRequest, parseResultsReturnResponse, parseUnmarkedStartManifestDraft,
   type ResultsReturnRequest,
 } from "../../../../multiplayer/results-return-contract";
+
+import {MOUNTED_ACTIVE_CONTROL_RELEASED,parseActiveControlOriginal,dispatchKind,type ActiveWire} from "../../../../multiplayer/mounted-active-control-contract";
 
 export const dynamic = "force-dynamic";
 
@@ -221,8 +232,8 @@ function qg36Failure(code: Qg36ErrorCode, extra?: Record<string, unknown>) {
     : code === "invalid-request" ? 400 : 409;
   return jsonError("Room return unavailable.", status, { code, ...extra });
 }
-type Qg36Rpc = "qg36_room_state_v1" | "qg36_room_apply_v1" | "qg36_results_state_v1";
-const QG36_RPC = new Set<Qg36Rpc>(["qg36_room_state_v1", "qg36_room_apply_v1", "qg36_results_state_v1"]);
+type Qg36Rpc = "qg36_room_entry_mode_v1" | "qg36_room_state_v1" | "qg36_room_apply_v1" | "qg36_results_state_v1" | "qg36_active_binding_session_v1" | "qg36_scoring_v2_policy_v1";
+const QG36_RPC = new Set<Qg36Rpc>(["qg36_room_entry_mode_v1", "qg36_room_state_v1", "qg36_room_apply_v1", "qg36_results_state_v1", "qg36_active_binding_session_v1", "qg36_scoring_v2_policy_v1"]);
 type Qg36Envelope = Record<string, unknown> & { ok: boolean };
 
 async function callQg36Rpc(functionName: Qg36Rpc, body: Record<string, unknown>): Promise<Qg36Envelope> {
@@ -266,6 +277,12 @@ async function readQg36Gate(roomId: string, actorParticipantId: string): Promise
   };
 }
 
+async function readDm44ScoringPolicy(roomId:string,actorParticipantId:string,expectedRevision:number):Promise<unknown>{
+  const result=await callQg36Rpc("qg36_scoring_v2_policy_v1",{p_room:roomId,p_actor:actorParticipantId,p_expected_revision:expectedRevision});
+  if(!result.ok||Object.keys(result).length!==2||!Object.prototype.hasOwnProperty.call(result,"policy"))throw new Qg36DomainError("storage-unavailable");
+  return result.policy;
+}
+
 // PostgREST JSONB may reorder object keys. Canonical equality checks all
 // public fields without relying on property-order or undefined optional keys.
 function exactPublicSnapshot(expected: RoomState, actual: RoomState): boolean {
@@ -276,11 +293,22 @@ function exactPublicSnapshot(expected: RoomState, actual: RoomState): boolean {
   return stable(expected) === stable(actual);
 }
 
-async function applyQg36Room(roomId: string, actorParticipantId: string, action: string, expectedRevision: number, snapshot: RoomState) {
+async function applyQg36Room(roomId: string, actorParticipantId: string, action: string, expectedRevision: number, snapshot: RoomState, progressionFreeze = false, scoringAck?:Record<string,unknown>) {
   return callQg36Rpc("qg36_room_apply_v1", {
     p_room_id: roomId, p_actor_id: actorParticipantId, p_action: action,
-    p_expected_revision: expectedRevision, p_payload: { snapshot },
+    p_expected_revision: expectedRevision, p_payload: { snapshot, ...(progressionFreeze ? { progressionFreeze: true } : {}), ...(scoringAck===undefined?{}:{scoringAck}) },
   });
+}
+
+const DM22_FREEZE_IMPLEMENTATION_RELEASED = true; // Explicit hard stop until coordinated TEST activation.
+async function readDm22AccountLevel(userId: string): Promise<unknown> {
+  try {
+    const response = await serverStorageRequest("/rest/v1/rpc/dm22_account_level_v1", {
+      method: "POST", body: JSON.stringify({ p_user_id: userId }),
+    });
+    if (!response.ok) throw new Qg36DomainError("storage-unavailable");
+    return await response.json();
+  } catch { throw new Qg36DomainError("storage-unavailable"); }
 }
 
 async function performResultsReturn(body: ResultsReturnRequest, actor: RoomActor) {
@@ -507,6 +535,7 @@ function mutateRoom(row: StoredRoomRow, body: Exclude<LegacyRoomMutationBody, { 
       }
       return removeParticipant(room, body.participantId);
     case "start-preload":
+      assertUnmarkedScoringStartDraft(body.manifest);
       // Validate frozen runtime version and canonical wardrobe, independent
       // of room-page URL flags. Ordinary START/CAS remains authoritative.
       assertM3Stage3dServerStartGate(requestHostname, room, body.manifest);
@@ -640,7 +669,7 @@ async function listVisibleRoomStages(rawIds: string | null) {
 
 // Atomic bootstrap_lobby_room inserts only if absent, returning the saved row.
 // Random server-side ids avoid creating/replacing an existing user's room.
-async function createEntryRoom(body: Extract<RoomMutationBody, { action: "create" }>) {
+function buildEntryRoom(body: Extract<RoomMutationBody, { action: "create" }>, roomId: string): RoomState {
   const participantId = body.participantId.trim();
   const name = body.displayName.trim();
   const title = body.roomName.trim();
@@ -676,9 +705,7 @@ async function createEntryRoom(body: Extract<RoomMutationBody, { action: "create
       outfit: {}, accessoryIds: [], petId: null, titleId: null,
     },
   };
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const roomId = "mvp-" + crypto.randomUUID().slice(0, 12);
-    const room = createRoomState({
+  const room = createRoomState({
       roomId, roomName: title, host,
       maxPlayers: WAITING_ROOM_MAX_PLAYERS,
       modeId, selectedSongId: "aloha",
@@ -686,7 +713,15 @@ async function createEntryRoom(body: Extract<RoomMutationBody, { action: "create
       // subsequent selections remain the Host's revision-checked action.
       selectedStageId: DEFAULT_STAGE_ID,
     });
-    if (!isCanonicalRoomSnapshot(room)) throw new Error("Invalid entry room state.");
+  if (!isCanonicalRoomSnapshot(room)) throw new Error("Invalid entry room state.");
+  return room;
+}
+
+async function createEntryRoom(body: Extract<RoomMutationBody, { action: "create" }>) {
+  const participantId = body.participantId.trim();
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const roomId = "mvp-" + crypto.randomUUID().slice(0, 12);
+    const room = buildEntryRoom(body, roomId);
     if (qg36Enabled()) {
       const result = await applyQg36Room(roomId, participantId, "create", 0, room);
       if (!result.ok) {
@@ -715,6 +750,8 @@ function parseBody(value: unknown): RoomMutationBody | null {
   if (!value || typeof value !== "object") return null;
   const body = value as Record<string, unknown>;
   if (typeof body.action !== "string") return null;
+  if (body.action === "start-preload" && (Object.prototype.hasOwnProperty.call(body, "progressionFreeze")
+    || hasSubmittedAccountLevel(body.manifest))) return null;
   if (isResultsReturnAction(body.action)) return parseResultsReturnRequest(body);
   if (body.action === "create") return body as RoomMutationBody;
   if (typeof body.roomId !== "string") return null;
@@ -730,7 +767,50 @@ function parseBody(value: unknown): RoomMutationBody | null {
   return body as RoomMutationBody;
 }
 
+// LOCAL DRAFT ONLY: paired private RPC and DM43 visibility gate not deployed.
+async function readActiveBindingDraft(request: NextRequest) {
+  const response = (ok: boolean, status: number, binding?: NonNullable<ReturnType<typeof parseOwnActiveBindingServerProjection>>) =>
+    NextResponse.json(ok && binding ? {ok:true,binding} : {ok:false,error:"Active room binding unavailable."},
+      {status,headers:{"Cache-Control":"private, no-store, max-age=0","Vary":"Cookie"}});
+  if (!activeBindingDraftEnabled() || !qg36Enabled()) return response(false,503);
+  const origin=request.headers.get("origin"), site=request.headers.get("sec-fetch-site");
+  if ((origin && origin!==request.nextUrl.origin) || (site && site!=="same-origin")) return response(false,403);
+  const query=parseActiveBindingQuery(request.nextUrl.searchParams);
+  if (!query) return response(false,400);
+  let actor: RoomActor | null;
+  try { actor=await resolveRoomActor(request); } catch { return response(false,503); }
+  if (!actor?.account) return response(false,401);
+  const respond=(result:NextResponse)=>propagateSession(result,actor.account);
+  try {
+    const verified=verifiedWaitingSession(actor);
+    if(!verified)return respond(response(false,401));
+    const raw=await callQg36Rpc("qg36_active_binding_session_v1",{
+      p_room_id:query.roomId,p_actor_id:actor.participantId,p_user:verified.userId,p_session:verified.sessionId,p_match_id:query.matchId,
+      p_start_revision:query.startRevision,p_epoch_ms:query.epochMs,
+    });
+    // Failures expose no domain distinction or private data; opaque scope from
+    // the same existing signed session helper, never from the request body.
+    const binding=parseOwnActiveBindingServerProjection(raw,query,actor.participantId,verified.sessionScope);
+    return respond(binding?response(true,200,binding):response(false,409));
+  } catch { return respond(response(false,503)); }
+}
+
+/** Classifier is read-only and service-role-only; SQL acquires the exact
+ * room SHARE lock and hides pending/closed rooms before returning mode. */
+async function readRoomEntryMode(request:NextRequest){
+ const q=request.nextUrl.searchParams,roomId=q.get("roomId")??"";
+ if(q.get("entryMode")!=="1"||q.getAll("entryMode").length!==1||q.getAll("roomId").length!==1
+   ||[...q.keys()].some(k=>k!=="entryMode"&&k!=="roomId")||!roomIdIsSafe(roomId))return jsonError("Room entry unavailable.",400);
+ try{
+   const raw=await callQg36Rpc("qg36_room_entry_mode_v1",{p_room:roomId});
+   const mode=parseRoomEntryMode(raw,roomId);
+   if(!mode)return jsonError("Room entry unavailable.",raw.ok===false&&raw.code==="not-found"?404:503);
+   return NextResponse.json(mode,{headers:{"Cache-Control":"no-store, max-age=0"}});
+ }catch{return jsonError("Room entry unavailable.",503);}
+}
 export async function GET(request: NextRequest) {
+  if (request.nextUrl.searchParams.has("entryMode")) return readRoomEntryMode(request);
+  if (request.nextUrl.searchParams.has("activeBinding")) return readActiveBindingDraft(request);
   if (request.nextUrl.searchParams.get("browse") === "stages") {
     return listVisibleRoomStages(request.nextUrl.searchParams.get("ids"));
   }
@@ -759,12 +839,344 @@ export async function GET(request: NextRequest) {
   }
 }
 
+async function verifyEntryAccountProfile(body: Extract<LegacyRoomMutationBody,{action:"create"|"join"}>,actor:RoomActor):Promise<NextResponse|null> {
+  if(!actor.account)return jsonError("Account session required.",403);
+  try {
+    const response = await supabaseRequest("/rest/v1/player_characters?select=profile&user_id=eq."
+      + encodeURIComponent(actor.account.user.id) + "&limit=1", { method: "GET" }, actor.account.accessToken);
+    if (!response.ok) return jsonError("Account profile unavailable.", 503);
+    const rows = await response.json() as { profile: CharacterCreationProfileV1 }[];
+    const profile = rows[0]?.profile;
+    if (!profile) return jsonError("Account character required.", 403);
+    const look = parseM3LobbyAppearance(profile.characterAssetId, profile);
+    if (!look || body.characterAssetId !== profile.characterAssetId || body.displayName !== profile.name
+        || JSON.stringify(parseM3LobbyAppearance(profile.characterAssetId, body.m3Appearance)) !== JSON.stringify(look)) {
+      return jsonError("Room character does not match saved account profile.", 403);
+    }
+    if (body.action === "join") body.characterId = profile.characterAssetId;
+    return null;
+  } catch { return jsonError("Account profile unavailable.", 503); }
+}
+
+type AdmissionIntent = {displayName:string;characterAssetId:string;m3Appearance:unknown;roomName?:string;modeId?:"solo-easy-battle";slotIndex?:RoomSlotIndex};
+type AdmissionWire = {action:"waiting-admission";operation:"create"|"join";mode:"mutate"|"reconcile";roomId:string|null;expectedRevision:number;requestId:string;sessionScope:string;intent:AdmissionIntent};
+const admissionObject=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==="object"&&!Array.isArray(v);
+const admissionKeys=(v:Record<string,unknown>,ks:string[])=>Object.keys(v).length===ks.length&&ks.every(k=>Object.prototype.hasOwnProperty.call(v,k));
+function parseAdmissionWire(raw:unknown):AdmissionWire|null {
+ if(!admissionObject(raw)||!admissionKeys(raw,["action","operation","mode","roomId","expectedRevision","requestId","sessionScope","intent"])||typeof raw.sessionScope!=="string"||!/^[a-f0-9]{64}$/.test(raw.sessionScope)||raw.action!=="waiting-admission"||(raw.operation!=="create"&&raw.operation!=="join")||(raw.mode!=="mutate"&&raw.mode!=="reconcile")||typeof raw.requestId!=="string"||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(raw.requestId)||typeof raw.expectedRevision!=="number"||!Number.isSafeInteger(raw.expectedRevision)||raw.expectedRevision>2147483647||!admissionObject(raw.intent))return null;
+ const i=raw.intent;
+ const ks=raw.operation==="create"?["displayName","characterAssetId","m3Appearance","roomName","modeId"]:["displayName","characterAssetId","m3Appearance","slotIndex"];
+ if(!admissionKeys(i,ks)||typeof i.displayName!=="string"||i.displayName.trim()!==i.displayName||!i.displayName||i.displayName.length>14||typeof i.characterAssetId!=="string"||!isCharacterAssetId(i.characterAssetId)||!admissionObject(i.m3Appearance)||!admissionKeys(i.m3Appearance,["hairStyle","hairColor","skinTone","m3Outfit"])||!admissionObject(i.m3Appearance.m3Outfit)||!admissionKeys(i.m3Appearance.m3Outfit,["top","bottom"]))return null;
+ const appearance=parseM3LobbyAppearance(i.characterAssetId,i.m3Appearance);if(!appearance)return null;
+ const common={displayName:i.displayName,characterAssetId:i.characterAssetId,m3Appearance:appearance};
+ if(raw.operation==="create"){
+  if(raw.roomId!==null||raw.expectedRevision!==0||typeof i.roomName!=="string"||!i.roomName||i.roomName!==i.roomName.trim()||i.roomName.length>32||i.modeId!=="solo-easy-battle")return null;
+  return {action:"waiting-admission",operation:"create",mode:raw.mode,roomId:null,expectedRevision:0,requestId:raw.requestId,sessionScope:raw.sessionScope,intent:{...common,roomName:i.roomName,modeId:i.modeId}};
+ }
+ if(typeof raw.roomId!=="string"||!/^mvp-[a-zA-Z0-9_-]{1,60}$/.test(raw.roomId)||raw.expectedRevision<1||typeof i.slotIndex!=="number"||!Number.isInteger(i.slotIndex)||i.slotIndex<1||i.slotIndex>5)return null;
+ return {action:"waiting-admission",operation:"join",mode:raw.mode,roomId:raw.roomId,expectedRevision:raw.expectedRevision,requestId:raw.requestId,sessionScope:raw.sessionScope,intent:{...common,slotIndex:i.slotIndex as RoomSlotIndex}};
+}
+// Fresh mounted action only: an explicit read-only challenge binds the exact
+// original to the current authenticated actor/session before any own init.
+async function performWaitingAdmissionScope(request:NextRequest,raw:unknown){
+ if(!admissionEnabled())return jsonError("Waiting admission unavailable.",404,{code:"disabled"});
+ if(!admissionObject(raw)||!admissionKeys(raw,["action"])||raw.action!=="waiting-admission-scope")return jsonError("Invalid admission scope.",400,{code:"invalid-request"});
+ let actor:RoomActor|null;try{actor=await resolveRoomActor(request)}catch{return jsonError("Room identity unavailable.",503,{code:"storage-unavailable"})}
+ if(!actor?.account)return jsonError("Verified account session required.",403,{code:"forbidden"});
+ const scope=verifiedWaitingSession(actor);
+ if(!scope)return propagateSession(jsonError("Mounted scope unavailable.",403,{code:"forbidden"}),actor.account);
+ return propagateSession(NextResponse.json({ok:true,actorParticipantId:actor.participantId,sessionScope:scope.sessionScope},{headers:{"Cache-Control":"no-store, max-age=0"}}),actor.account);
+}
+const DM22_MOUNTED_OWN_INIT_RELEASED=true; // Separate from dormant standalone account POST; both TEST flags must align.
+function mountedOwnInitMode():"off"|"on"|"mismatch"{
+ const freeze=DM22_FREEZE_IMPLEMENTATION_RELEASED&&process.env.DM22_PROGRESSION_FREEZE_ENABLED==="1";
+ const ownInit=DM22_MOUNTED_OWN_INIT_RELEASED&&process.env.DM22_PROGRESSION_OWN_INIT_ENABLED==="1";
+ return freeze===ownInit?(freeze?"on":"off"):"mismatch";
+}
+/** No user input or raw session in browser. Reverify the same eligible account
+ * and session before own init and after authoritative own readback. SQL
+ * checks live session plus policy under SHARE locks; admission independently
+ * rechecks the same signed identity under its own room lock. */
+async function ensureMountedOwnProgression(request:NextRequest,expected:NonNullable<ReturnType<typeof verifiedWaitingSession>>,actorId:string):Promise<RoomActor|null>{
+ const sameScope=(candidate:RoomActor|null)=>{
+  const s=candidate&&verifiedWaitingSession(candidate);
+  return candidate?.account&&candidate.participantId===actorId&&s?.userId===expected.userId&&s.sessionId===expected.sessionId&&s.sessionScope===expected.sessionScope?candidate:null;
+ };
+ try{
+  const before=sameScope(await resolveRoomActor(request));if(!before)return null;
+  const response=await serverStorageRequest("/rest/v1/rpc/dm22_mounted_own_progression_init_v1",{method:"POST",body:JSON.stringify({p_user_id:expected.userId,p_session_id:expected.sessionId})});
+  if(!response.ok||!parseOwnProgression(await response.json()))return null;
+  return sameScope(await resolveRoomActor(request));
+ }catch{return null;}
+}
+async function performWaitingAdmission(request:NextRequest, raw:unknown) {
+ // Literal disabled gate BEFORE identity/storage/room read. Existing legacy route unaffected.
+ if(!admissionEnabled())return jsonError("Waiting admission unavailable.",404,{code:"disabled"});
+ const wire=parseAdmissionWire(raw);if(!wire)return jsonError("Invalid admission.",400,{code:"invalid-request"});
+ let actor:RoomActor|null;try{actor=await resolveRoomActor(request)}catch{return jsonError("Room identity unavailable.",503,{code:"storage-unavailable"})}
+ if(!actor?.account||!verifiedAdmissionSession(actor))return jsonError("Verified account session required.",403,{code:"forbidden"});
+ const entryScope=verifiedWaitingSession(actor);
+ if(!entryScope||entryScope.sessionScope!==wire.sessionScope)return propagateSession(jsonError("Mounted scope unavailable.",403,{code:"forbidden"}),actor.account);
+ let admissionActor=actor;
+ const respond=(r:NextResponse)=>propagateSession(r,admissionActor.account);
+ const roomId=wire.operation==="create"?deterministicAdmissionRoom(actor.participantId,wire.requestId):wire.roomId;
+ if(!roomId)return respond(jsonError("Invalid admission room.",400,{code:"invalid-request"}));
+ const cmd:AdmissionCommand={action:wire.operation,mode:wire.mode,requestId:wire.requestId,roomId,expectedRevision:wire.expectedRevision,intent:{...wire.intent}};
+ let canonical:RoomState|null=null;
+ try{
+  // Explicit read-only reconcile does NOT read profile, GET room, build mutation or use legacy.
+  if(wire.mode==="mutate"){
+   const i=wire.intent;
+   if(wire.operation==="create"){
+    const b:Extract<LegacyRoomMutationBody,{action:"create"}>={action:"create",participantId:actor.participantId,displayName:i.displayName,characterAssetId:i.characterAssetId,m3Appearance:i.m3Appearance,roomName:i.roomName!,modeId:i.modeId};
+    const profileError=await verifyEntryAccountProfile(b,actor);if(profileError)return respond(profileError);
+    canonical=buildEntryRoom(b,roomId);
+   }else{
+    const b:Extract<LegacyRoomMutationBody,{action:"join"}>={action:"join",roomId,expectedRevision:wire.expectedRevision,participantId:actor.participantId,displayName:i.displayName,characterId:i.characterAssetId,characterAssetId:i.characterAssetId,m3Appearance:i.m3Appearance,slotIndex:i.slotIndex!};
+    const profileError=await verifyEntryAccountProfile(b,actor);if(profileError)return respond(profileError);
+    const gate=await readQg36Gate(roomId,actor.participantId);
+    if(!gate.enrolled)return respond(jsonError("Room not enrolled.",409,{code:"not-enrolled"}));
+    const row=await readRoom(roomId);
+    if(!row||!parsePublicRoomSnapshot(row.snapshot)||row.room_id!==roomId||row.snapshot.revision!==row.revision)return respond(jsonError("Room unavailable.",409,{code:"match-locked"}));
+    canonical=mutateRoom(row,b,request.nextUrl.hostname,gate);
+    if(canonical===row.snapshot||canonical.revision!==wire.expectedRevision+1||!parsePublicRoomSnapshot(canonical))return respond(jsonError("Admission unavailable.",409,{code:"invalid-transition"}));
+   }
+  }
+  // Only the exact explicit fresh mutate path may initialize. Original
+  // reconciliation is read-only even when P0 is ON; never initialize peers.
+  if(wire.mode==="mutate"){
+   const mode=mountedOwnInitMode();
+   if(mode==="mismatch")return respond(jsonError("Admission progression unavailable.",503,{code:"storage-unavailable"}));
+   if(mode==="on"){
+    // A legacy/hidden/unknown room must not reach own progression init.
+    // Exact mounted classification is read-only; final admission still
+    // rechecks the marker and revision under its canonical room lock.
+    if(wire.operation==="join"){
+     const rawMode=await callQg36Rpc("qg36_room_entry_mode_v1",{p_room:roomId});
+     const entryMode=parseRoomEntryMode(rawMode,roomId);
+     if(!entryMode||entryMode.controlMode!=="mounted"||entryMode.revision!==wire.expectedRevision)
+      return respond(jsonError("Admission unavailable.",409,{code:"match-locked"}));
+    }else{
+     // Public classifier/getter deliberately hide closed/pending rooms;
+     // not-found there is NOT proof that a deterministic CREATE ID is free.
+     // Exact private service read only, no public grant or raw row returned.
+     const exists=await serverStorageRequest("/rest/v1/lobby_rooms?select=room_id&room_id=eq."+encodeURIComponent(roomId)+"&limit=1",{method:"GET"});
+     if(!exists.ok)return respond(jsonError("Admission unavailable.",503,{code:"storage-unavailable"}));
+     const rows:unknown=await exists.json();
+     if(!Array.isArray(rows))return respond(jsonError("Admission unavailable.",503,{code:"storage-unavailable"}));
+     if(rows.length!==0)return respond(jsonError("Admission unavailable.",409,{code:"match-locked"}));
+    }
+    const verified=await ensureMountedOwnProgression(request,entryScope,actor.participantId);
+    if(!verified)return respond(jsonError("Admission progression unavailable.",503,{code:"storage-unavailable"}));
+    admissionActor=verified;
+   }
+  }
+  const finalScope=verifiedWaitingSession(admissionActor);
+  if(!finalScope||finalScope.userId!==entryScope.userId||finalScope.sessionId!==entryScope.sessionId||finalScope.sessionScope!==wire.sessionScope)return respond(jsonError("Mounted scope unavailable.",403,{code:"forbidden"}));
+  const result=await admitCanonicalWaiting(admissionActor,cmd,canonical);
+  if(result.kind==="verified")return respond(NextResponse.json({ok:true,receipt:result.receipt},{headers:{"Cache-Control":"no-store, max-age=0"}}));
+  if(result.kind==="unknown")return respond(jsonError("Admission outcome unknown.",503,{code:"storage-unavailable"}));
+  return respond(jsonError("Admission refused.",result.code==="forbidden"||result.code==="membership-required"?403:result.code==="invalid-request"?400:409,{code:result.code}));
+ }catch(e){
+  // An API or SQL write may have committed; no fresh ID or legacy fallback.
+  return respond(jsonError("Admission outcome unknown.",503,{code:"storage-unavailable"}));
+ }
+}
+
+// Mounted WAITING control candidate; literal hard stop until scoped migration and complete active/preload contract.
+const MOUNTED_CONTROL_RELEASED=true;
+const mountedControlEnabled=()=>MOUNTED_CONTROL_RELEASED&&admissionEnabled();
+type MountedOperation="ready"|"song"|"stage"|"mode"|"open-slot"|"close-slot"|"kick";
+type MountedControlWire={action:"mounted-control";mode:"mutate"|"reconcile";roomId:string;incarnation:string;entryOperationId:string;sessionScope:string;revision:number;generation:number;version:number;role:"host"|"guest";requestId:string;operation:MountedOperation;intent:Record<string,unknown>};
+const mountedUuid=(v:unknown):v is string=>typeof v==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v);
+const mountedInt=(v:unknown,min:number,max=Number.MAX_SAFE_INTEGER):v is number=>typeof v==="number"&&Number.isSafeInteger(v)&&v>=min&&v<=max;
+const mountedId=(v:unknown):v is string=>typeof v==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(v);
+function parseMountedControl(raw:unknown):MountedControlWire|null{
+ if(!admissionObject(raw)||!admissionKeys(raw,["action","mode","roomId","incarnation","entryOperationId","sessionScope","revision","generation","version","role","requestId","operation","intent"])||raw.action!=="mounted-control"||(raw.mode!=="mutate"&&raw.mode!=="reconcile")||typeof raw.roomId!=="string"||!/^mvp-[A-Za-z0-9_-]{1,60}$/.test(raw.roomId)||!mountedUuid(raw.incarnation)||!mountedUuid(raw.entryOperationId)||!mountedUuid(raw.requestId)||typeof raw.sessionScope!=="string"||!/^[a-f0-9]{64}$/.test(raw.sessionScope)||!mountedInt(raw.revision,1,2147483647)||!mountedInt(raw.generation,0,2147483647)||!mountedInt(raw.version,0)||(raw.role!=="host"&&raw.role!=="guest")||!admissionObject(raw.intent))return null;
+ const i=raw.intent;
+ const valid=raw.operation==="ready"?admissionKeys(i,["ready"])&&typeof i.ready==="boolean":raw.operation==="song"?admissionKeys(i,["songId"])&&mountedId(i.songId):raw.operation==="stage"?admissionKeys(i,["stageId"])&&mountedId(i.stageId):raw.operation==="mode"?admissionKeys(i,["modeId"])&&i.modeId==="solo-easy-battle":raw.operation==="open-slot"||raw.operation==="close-slot"?admissionKeys(i,["slotIndex"])&&mountedInt(i.slotIndex,1,5):raw.operation==="kick"?admissionKeys(i,["participantId"])&&mountedId(i.participantId):false;
+ return valid?raw as MountedControlWire:null;
+}
+function buildMountedControlBody(w:MountedControlWire,actor:RoomActor):Extract<LegacyRoomMutationBody,{action:MountedOperation}>{
+ const common={roomId:w.roomId,expectedRevision:w.revision},i=w.intent;
+ switch(w.operation){
+ case "ready":return {...common,action:"ready",participantId:actor.participantId,ready:i.ready as boolean};
+ case "song":return {...common,action:"song",actorParticipantId:actor.participantId,songId:i.songId as string};
+ case "stage":return {...common,action:"stage",actorParticipantId:actor.participantId,stageId:i.stageId as string};
+ case "mode":return {...common,action:"mode",actorParticipantId:actor.participantId,modeId:i.modeId as string};
+ case "open-slot":case "close-slot":return {...common,action:w.operation,actorParticipantId:actor.participantId,slotIndex:i.slotIndex as RoomSlotIndex};
+ case "kick":return {...common,action:"kick",actorParticipantId:actor.participantId,participantId:i.participantId as string};
+ }
+}
+function parseMountedControlReply(raw:unknown,w:MountedControlWire){
+ if(!admissionObject(raw)||!admissionKeys(raw,["ok","disposition","receipt"])||raw.ok!==true||(raw.disposition!=="active"&&raw.disposition!=="historical")||!admissionObject(raw.receipt))return null;
+ const r=raw.receipt;
+ if(!admissionKeys(r,["operation","requestId","revision","generation","version","role","incarnation"])||r.operation!==w.operation||r.requestId!==w.requestId||(r.revision!==w.revision&&r.revision!==w.revision+1)||r.generation!==w.generation||r.version!==w.version||r.role!==w.role||r.incarnation!==w.incarnation)return null;
+ if(w.mode==="mutate"&&raw.disposition!=="active")return null;
+ return {ok:true,disposition:raw.disposition,receipt:r};
+}
+async function performMountedControl(request:NextRequest,raw:unknown){
+ if(!mountedControlEnabled())return jsonError("Mounted controls unavailable.",404,{code:"disabled"});
+ // Explicitly unsupported controls (including START) never enter the legacy POST path.
+ if(admissionObject(raw)&&typeof raw.operation==="string"&&!["ready","song","stage","mode","open-slot","close-slot","kick"].includes(raw.operation))return jsonError("Mounted control unsupported.",409,{code:"unsupported-operation"});
+ const w=parseMountedControl(raw);if(!w)return jsonError("Invalid mounted control.",400,{code:"invalid-request"});
+ let actor:RoomActor|null;try{actor=await resolveRoomActor(request)}catch{return jsonError("Room identity unavailable.",503,{code:"storage-unavailable"})}
+ if(!actor?.account)return jsonError("Verified account required.",403,{code:"forbidden"});
+ const respond=(r:NextResponse)=>propagateSession(r,actor.account);
+ const scope=verifiedWaitingSession(actor);if(!scope||scope.sessionScope!==w.sessionScope)return respond(jsonError("Mounted scope unavailable.",403,{code:"forbidden"}));
+ const config=getServerStorageConfig();if(!config)return respond(jsonError("Mounted outcome unknown.",503,{code:"storage-unavailable"}));
+ try{
+ let snapshot:RoomState|null=null;
+ if(w.mode==="mutate"){
+  const row=await readRoom(w.roomId);
+  if(!row||row.room_id!==w.roomId||row.revision!==w.revision||!parsePublicRoomSnapshot(row.snapshot)||row.snapshot.status!=="waiting"||row.snapshot.matchStart!==null||!row.snapshot.participants.some(p=>p.participantId===actor.participantId&&p.kind==="human"&&p.role===w.role))return respond(jsonError("Mounted fence unavailable.",409,{code:"match-locked"}));
+  snapshot=mutateRoom(row,buildMountedControlBody(w,actor),request.nextUrl.hostname);
+  if(!parsePublicRoomSnapshot(snapshot)||(snapshot.revision!==w.revision&&snapshot.revision!==w.revision+1))return respond(jsonError("Mounted control unavailable.",409,{code:"invalid-transition"}));
+ }
+ // Reconcile sends no snapshot and does not read room or invoke the canonical mutator.
+ const response=await fetch(config.url+"/rest/v1/rpc/qg36_mounted_control_v1",{method:"POST",cache:"no-store",headers:storageHeaders(config.key),body:JSON.stringify({p_room:w.roomId,p_actor:actor.participantId,p_user:scope.userId,p_session:scope.sessionId,p_inc:w.incarnation,p_entry:w.entryOperationId,p_role:w.role,p_request:w.requestId,p_operation:w.operation,p_mode:w.mode,p_revision:w.revision,p_generation:w.generation,p_version:w.version,p_intent:w.intent,p_snapshot:snapshot})});
+ if(!response.ok)return respond(jsonError("Mounted outcome unknown.",503,{code:"storage-unavailable"}));
+ const result:unknown=await response.json();
+ if(admissionObject(result)&&result.ok===false&&admissionKeys(result,["ok","code"])){
+  const code=typeof result.code==="string"&&["invalid-request","not-found","not-enrolled","membership-required","forbidden","match-locked","invalid-transition","conflict","unsupported-operation"].includes(result.code)?result.code:"storage-unavailable";
+  return respond(jsonError("Mounted outcome unavailable.",code==="not-found"?404:code==="membership-required"||code==="forbidden"?403:code==="invalid-request"?400:code==="storage-unavailable"?503:409,{code}));
+ }
+ const parsed=parseMountedControlReply(result,w);
+ return parsed?respond(NextResponse.json({...parsed,sessionScope:scope.sessionScope},{headers:{"Cache-Control":"no-store, max-age=0"}})):respond(jsonError("Mounted outcome unknown.",503,{code:"storage-unavailable"}));
+ }catch{return respond(jsonError("Mounted outcome unknown.",503,{code:"storage-unavailable"}))}
+}
+
+// Actual mounted active transition adapter; one canonical room algorithm; no activation yet.
+const MOUNTED_ACTIVE_ROUTE_RELEASED=true;
+function isMountedActiveOperation(v:unknown):boolean{
+ return typeof v==="string"&&["start-preload","preload-loading","loaded","preload-failed","cancel-preload","leave-preload","issue-countdown","enter-playing","results-report","results-return","results-reconcile"].includes(v);
+}
+function buildMountedActiveBody(w:ActiveWire,actor:RoomActor):Exclude<LegacyRoomMutationBody,{action:"bootstrap"|"create"|"close"|"host-leave"|"recover-host"|"transfer-host"|"heartbeat"}>|null{
+ const common={roomId:w.roomId,expectedRevision:w.revision,actorParticipantId:actor.participantId};
+ if(w.operation==="start-preload")return {...common,action:"start-preload",startRevision:w.intent.startRevision as number,manifest:w.intent.manifest as MatchManifest};
+ const m=w.match;if(!m)return null;
+ const id={matchId:m.matchId,roomRevision:m.roomRevision,startRevision:m.startRevision};
+ switch(w.operation){
+ case "cancel-preload":case "leave-preload":case "preload-loading":case "preload-failed":case "issue-countdown":case "enter-playing":return {...common,...id,action:w.operation};
+ case "loaded":return {...common,action:"loaded",ack:{protocolVersion:1,roomId:w.roomId,...id,participantId:actor.participantId,content:w.intent.content as MatchLoadedAck["content"]}};
+ default:return null;
+ }
+}
+const activeUuid=(v:unknown):v is string=>typeof v==="string"&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(v);
+const activeInt=(v:unknown,min:number,max=2147483647):v is number=>typeof v==="number"&&Number.isSafeInteger(v)&&v>=min&&v<=max;
+function parseMountedActiveReply(raw:unknown,w:ActiveWire,actor:RoomActor){
+ if(!admissionObject(raw)||raw.ok!==true||(raw.disposition!=="active"&&raw.disposition!=="historical")||!admissionObject(raw.receipt))return null;
+ const isNatural=w.operation==="results-report"||w.operation==="results-return"||w.operation==="results-reconcile";
+ const needsResults=isNatural&&w.mode==="mutate";
+ if(!admissionKeys(raw,needsResults?["ok","disposition","receipt","results"]:["ok","disposition","receipt"])||(w.mode==="mutate"&&raw.disposition!=="active"))return null;
+ const r=raw.receipt,m=r.match;
+ if(!admissionKeys(r,["operation","requestId","revision","generation","version","role","incarnation","phase","match"])||r.operation!==w.operation||r.requestId!==w.requestId||!activeInt(r.revision,1)||(r.revision!==w.revision&&r.revision!==w.revision+1)||r.generation!==(w.operation==="start-preload"?w.generation+1:w.generation)||!activeInt(r.generation,0)||r.version!==w.version||r.role!==w.role||r.incarnation!==w.incarnation)return null;
+ if(r.phase==="waiting"){
+  if(m!==null||r.revision!==w.revision+1||w.operation==="results-report"||!(isNatural||w.operation==="cancel-preload"||w.operation==="leave-preload"))return null;
+ }else{
+  if(w.operation==="cancel-preload"||w.operation==="leave-preload")return null;
+  if(r.phase!=="preloading"&&r.phase!=="countdown"&&r.phase!=="playing"||!admissionObject(m)||!admissionKeys(m,["matchId","roomRevision","startRevision","epochMs"])||!activeUuid(m.matchId)||!activeInt(m.roomRevision,1)||m.startRevision!==r.generation||(r.phase==="preloading"?m.epochMs!==null:!activeInt(m.epochMs,1,Number.MAX_SAFE_INTEGER)))return null;
+  if(w.operation==="start-preload"){
+   if(r.phase!=="preloading"||m.roomRevision!==w.revision||r.revision!==w.revision+1)return null;
+  }else{
+   if(!w.match||m.matchId!==w.match.matchId||m.roomRevision!==w.match.roomRevision||m.startRevision!==w.match.startRevision)return null;
+   if(w.operation==="issue-countdown"){if(r.phase!=="countdown"||w.match.epochMs!==null||r.revision!==w.revision+1)return null;}
+   else if(m.epochMs!==w.match.epochMs)return null;
+   if(w.operation==="enter-playing"&&r.phase!=="playing"||isNatural&&r.phase!=="playing"||["loaded","preload-loading","preload-failed"].includes(w.operation)&&r.phase!=="preloading")return null;
+  }
+ }
+ if(!needsResults)return {ok:true,disposition:raw.disposition,receipt:r};
+ if(!w.match||w.match.epochMs===null)return null;
+ const parsed=parseResultsReturnResponse(raw.results,{roomId:w.roomId,actorParticipantId:actor.participantId,matchId:w.match.matchId,startRevision:w.match.startRevision,epochMs:w.match.epochMs});
+ if(!parsed||parsed.state.incarnation!==w.incarnation||parsed.state.snapshotRevision!==r.revision||parsed.snapshot.status!==r.phase)return null;
+ // Fallback reconciliation is a poll: canonical own state may remain pending/reported.
+ if(w.operation==="results-report"&&parsed.state.phase!=="reported"&&parsed.state.phase!=="returned"||w.operation==="results-return"&&parsed.state.phase!=="returned")return null;
+ return {ok:true,disposition:raw.disposition,receipt:r,results:{ok:true,...parsed}};
+}
+async function performMountedActiveControl(request:NextRequest,raw:unknown){
+ if(!MOUNTED_ACTIVE_ROUTE_RELEASED||!mountedControlEnabled()||!MOUNTED_ACTIVE_CONTROL_RELEASED)return jsonError("Mounted activity unavailable.",404,{code:"disabled"});
+ const w=parseActiveControlOriginal(raw,parseUnmarkedStartManifestDraft);
+ if(!w||!activeInt(w.revision,1)||!activeInt(w.generation,0)||!activeInt(w.version,0))return jsonError("Invalid mounted active control.",400,{code:"invalid-request"});
+ let actor:RoomActor|null;try{actor=await resolveRoomActor(request)}catch{return jsonError("Room identity unavailable.",503,{code:"storage-unavailable"})}
+ if(!actor?.account)return jsonError("Verified account required.",403,{code:"forbidden"});
+ const respond=(r:NextResponse)=>propagateSession(r,actor.account);
+ const scope=verifiedWaitingSession(actor);
+ if(!scope||scope.sessionScope!==w.sessionScope)return respond(jsonError("Mounted scope unavailable.",403,{code:"forbidden"}));
+ const config=getServerStorageConfig();if(!config)return respond(jsonError("Mounted outcome unknown.",503,{code:"storage-unavailable"}));
+ try{
+ let payload:Record<string,unknown>|null=null;
+ const kind=dispatchKind(w);
+ if(kind==="existing-room-transition"){
+  const row=await readRoom(w.roomId);
+  if(!row||row.room_id!==w.roomId||row.revision!==w.revision||!parsePublicRoomSnapshot(row.snapshot)||!row.snapshot.participants.some(p=>p.participantId===actor.participantId&&p.kind==="human"&&p.role===w.role))return respond(jsonError("Mounted fence unavailable.",409,{code:"match-locked"}));
+  const body=buildMountedActiveBody(w,actor);if(!body)return respond(jsonError("Mounted control unavailable.",409,{code:"invalid-transition"}));
+  let gate:Qg36RoomGate|undefined;
+  if(w.operation==="start-preload"){gate=await readQg36Gate(w.roomId,actor.participantId);if(!gate.enrolled)return respond(jsonError("Room not enrolled.",409,{code:"not-enrolled"}));}
+  let next=mutateRoom(row,body,request.nextUrl.hostname,gate);
+  // Same reviewed server-only policy and metadata adapter as canonical START; both release gates remain false.
+  if(SCORING_V2_SERVER_IMPLEMENTATION_RELEASED&&body.action==="start-preload"&&gate?.enrolled===true){
+   const policy=await readDm44ScoringPolicy(row.room_id,actor.participantId,row.revision);
+   const metadata=policy===null?null:await readExactAlohaScoringMetadata();
+   next=stampReviewedScoringAtStart(next,policy,metadata);
+  }
+  // Same LOADED capability fence; V1 marker absent, canonical V2 exact actual client marker only.
+  const scoringAck=body.action==="loaded"&&row.snapshot.matchStart
+    ? scoringLoadedFence(row.snapshot.matchStart,actor.participantId,body.ack.content.scoringVersion)??undefined:undefined;
+  const progressionFreeze=DM22_FREEZE_IMPLEMENTATION_RELEASED&&body.action==="start-preload"&&gate?.enrolled===true&&process.env.DM22_PROGRESSION_FREEZE_ENABLED==="1";
+  if(progressionFreeze){try{next=await enrichFrozenAccountLevels(next,readDm22AccountLevel);}catch{return respond(jsonError("Mounted outcome unknown.",503,{code:"storage-unavailable"}));}}
+  if(!parsePublicRoomSnapshot(next)||(next.revision!==w.revision&&next.revision!==w.revision+1))return respond(jsonError("Mounted transition unavailable.",409,{code:"invalid-transition"}));
+  payload={snapshot:next,...(progressionFreeze?{progressionFreeze:true}:{}),...(scoringAck===undefined?{}:{scoringAck})};
+ }
+ // Existing natural QG36 result operation is built internally by SQL; no
+ // client score/END payload. Unknown reconcile is always read-only same original.
+ const response=await fetch(config.url+"/rest/v1/rpc/qg36_mounted_active_v1",{method:"POST",cache:"no-store",headers:storageHeaders(config.key),body:JSON.stringify({p_room:w.roomId,p_actor:actor.participantId,p_user:scope.userId,p_session:scope.sessionId,p_inc:w.incarnation,p_entry:w.entryOperationId,p_role:w.role,p_request:w.requestId,p_operation:w.operation,p_mode:w.mode,p_revision:w.revision,p_generation:w.generation,p_version:w.version,p_match:w.match,p_intent:w.intent,p_payload:payload})});
+ if(!response.ok)return respond(jsonError("Mounted outcome unknown.",503,{code:"storage-unavailable"}));
+ const result:unknown=await response.json();
+ if(admissionObject(result)&&result.ok===false&&admissionKeys(result,["ok","code"])){
+  const code=typeof result.code==="string"&&["invalid-request","not-found","not-enrolled","membership-required","forbidden","match-locked","invalid-transition","conflict","unsupported-operation","stale-match","too-early","report-required","request-conflict","revision-conflict","missing-reviewed-media"].includes(result.code)?result.code:"storage-unavailable";
+  return respond(jsonError("Mounted outcome unavailable.",code==="not-found"?404:code==="membership-required"||code==="forbidden"?403:code==="invalid-request"?400:code==="storage-unavailable"?503:409,{code}));
+ }
+ const parsed=parseMountedActiveReply(result,w,actor);
+ return parsed?respond(NextResponse.json({...parsed,sessionScope:scope.sessionScope},{headers:{"Cache-Control":"no-store, max-age=0"}})):respond(jsonError("Mounted outcome unknown.",503,{code:"storage-unavailable"}));
+ }catch{return respond(jsonError("Mounted outcome unknown.",503,{code:"storage-unavailable"}))}
+}
+
+// LOCAL P2 signed active heartbeat; sole exact mount lease, never Presence/ACK.
+async function performMountedEligibilityHeartbeat(request:NextRequest,raw:unknown){
+ if(!P2_ELIGIBILITY_HEARTBEAT_RELEASED||!MOUNTED_ACTIVE_ROUTE_RELEASED||!mountedControlEnabled()||!MOUNTED_ACTIVE_CONTROL_RELEASED)return jsonError("Eligibility heartbeat unavailable.",404,{code:"disabled"});
+ const w=parseEligibilityHeartbeat(raw);if(!w)return jsonError("Invalid eligibility heartbeat.",400,{code:"invalid-request"});
+ let actor:RoomActor|null;try{actor=await resolveRoomActor(request)}catch{return jsonError("Room identity unavailable.",503,{code:"storage-unavailable"})}
+ if(!actor?.account)return jsonError("Verified account required.",403,{code:"forbidden"});
+ const respond=(r:NextResponse)=>propagateSession(r,actor.account);
+ const scope=verifiedWaitingSession(actor);const payload=scope&&eligibilityHeartbeatRPC(w,{participantId:actor.participantId,userId:scope.userId,sessionId:scope.sessionId,sessionScope:scope.sessionScope});
+ if(!payload)return respond(jsonError("Mounted scope unavailable.",403,{code:"forbidden"}));
+ const config=getServerStorageConfig();if(!config)return respond(jsonError("Eligibility outcome unknown.",503,{code:"storage-unavailable"}));
+ try{
+  const response=await fetch(config.url+"/rest/v1/rpc/qg36_p2_eligibility_v1",{method:"POST",cache:"no-store",headers:storageHeaders(config.key),body:JSON.stringify(payload)});
+  if(!response.ok)return respond(jsonError("Eligibility outcome unknown.",503,{code:"storage-unavailable"}));
+  const result:unknown=await response.json();
+  const disposition=parseHeartbeatDisposition(result);
+  if(disposition)return respond(NextResponse.json({ok:true,disposition},{headers:{"Cache-Control":"no-store, max-age=0"}}));
+  if(admissionObject(result)&&result.ok===false&&admissionKeys(result,["ok","code"])){
+   const code=typeof result.code==="string"&&["disabled","untracked","not-found","forbidden","membership-required","match-locked","unknown-eligibility","expired","invalid-request"].includes(result.code)?result.code:"storage-unavailable";
+   return respond(jsonError("Eligibility unavailable.",code==="disabled"||code==="untracked"||code==="not-found"?404:code==="forbidden"||code==="membership-required"?403:code==="invalid-request"?400:code==="storage-unavailable"?503:409,{code}));
+  }
+  return respond(jsonError("Eligibility outcome unknown.",503,{code:"storage-unavailable"}));
+ }catch{return respond(jsonError("Eligibility outcome unknown.",503,{code:"storage-unavailable"}))}
+}
+
 export async function POST(request: NextRequest) {
   if (!isSameOrigin(request)) return jsonError("Invalid request origin.", 403);
 
   let body: RoomMutationBody | null = null;
   try {
-    body = parseBody(await request.json());
+    const raw: unknown = await request.json();
+    if (admissionObject(raw) && raw.action === "mounted-eligibility-heartbeat") return performMountedEligibilityHeartbeat(request,raw);
+    if (admissionObject(raw) && raw.action === "waiting-admission-scope") return performWaitingAdmissionScope(request,raw);
+    if (admissionObject(raw) && raw.action === "waiting-admission") return performWaitingAdmission(request, raw);
+    if (admissionObject(raw) && raw.action === "mounted-control" && isMountedActiveOperation(raw.operation)) return performMountedActiveControl(request,raw);
+    if (admissionObject(raw) && raw.action === "mounted-control") return performMountedControl(request, raw);
+    body = parseBody(raw);
   } catch {
     return jsonError("Invalid JSON body.", 400);
   }
@@ -783,20 +1195,8 @@ export async function POST(request: NextRequest) {
   // Entry account avatars come from the authenticated user's stored profile,
   // not a client-supplied rig/name/outfit. Guests remain catalog validated.
   if (actor.account && (body.action === "create" || body.action === "join")) {
-    try {
-      const response = await supabaseRequest("/rest/v1/player_characters?select=profile&user_id=eq."
-        + encodeURIComponent(actor.account.user.id) + "&limit=1", { method: "GET" }, actor.account.accessToken);
-      if (!response.ok) return respond(jsonError("Account profile unavailable.", 503));
-      const rows = await response.json() as { profile: CharacterCreationProfileV1 }[];
-      const profile = rows[0]?.profile;
-      if (!profile) return respond(jsonError("Account character required.", 403));
-      const look = parseM3LobbyAppearance(profile.characterAssetId, profile);
-      if (!look || body.characterAssetId !== profile.characterAssetId || body.displayName !== profile.name
-        || JSON.stringify(parseM3LobbyAppearance(profile.characterAssetId, body.m3Appearance)) !== JSON.stringify(look)) {
-        return respond(jsonError("Room character does not match saved account profile.", 403));
-      }
-      if (body.action === "join") body.characterId = profile.characterAssetId;
-    } catch { return respond(jsonError("Account profile unavailable.", 503)); }
+    const error = await verifyEntryAccountProfile(body, actor);
+    if (error) return respond(error);
   }
   return respond(await performAuthorizedMutation(request, body, actor));
 }
@@ -897,6 +1297,7 @@ async function performAuthorizedMutation(request: NextRequest, body: RoomMutatio
       || current.room_id !== body.roomId || current.snapshot.revision !== current.revision)) {
       throw new Qg36DomainError("storage-unavailable");
     }
+    // Ordinary legacy route stays V1 even if mounted release policy is enabled.
     const next = mutateRoom(current, body, request.nextUrl.hostname, gate);
     // Enrolled duplicate/no-op join or Ready still goes through the
     // authoritative membership/incarnation check. No split private/public write.

@@ -1,0 +1,96 @@
+// Dormant RoomBrowser original admission producer. No client actor/session
+// in the server request. Unknown operation persists locally; only explicit
+// read-only reconcile may use that exact original. No blind retry/new UUID.
+import {mountedAdmissionRequested,persistIssuedMountedPin} from "./mounted-waiting-dispatcher";
+type Intent={displayName:string;characterAssetId:string;m3Appearance:unknown;roomName?:string;modeId?:"solo-easy-battle";slotIndex?:number};
+type Draft={operation:"create"|"join";roomId:string|null;expectedRevision:number;intent:Intent};
+type Original=Draft&{actorId:string;requestId:string;sessionScope:string};
+type Result={kind:"verified";roomId:string}|{kind:"unknown"|"canceled"|"held"};
+const uuid=(v:unknown):v is string=>typeof v==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v);
+const object=(x:unknown):x is Record<string,unknown>=>!!x&&typeof x==="object"&&!Array.isArray(x);
+const keys=(x:Record<string,unknown>,ks:string[])=>Object.keys(x).length===ks.length&&ks.every(k=>Object.prototype.hasOwnProperty.call(x,k));
+function parseOriginal(x:unknown,actorId:string):Original|null{
+ if(!object(x)||!keys(x,["actorId","requestId","operation","roomId","expectedRevision","intent","sessionScope"])
+ ||typeof x.sessionScope!=="string"||!/^[a-f0-9]{64}$/.test(x.sessionScope)||x.actorId!==actorId||!actorId.startsWith("player-")||!uuid(actorId.slice(7))||!uuid(x.requestId)
+ ||(x.operation!=="create"&&x.operation!=="join")||typeof x.expectedRevision!=="number"||!Number.isSafeInteger(x.expectedRevision)||!object(x.intent))return null;
+ const i=x.intent,expected=x.operation==="create"?["displayName","characterAssetId","m3Appearance","roomName","modeId"]:["displayName","characterAssetId","m3Appearance","slotIndex"];
+ if(!keys(i,expected)||typeof i.displayName!=="string"||i.displayName.trim()!==i.displayName||!i.displayName||i.displayName.length>14||typeof i.characterAssetId!=="string"||!object(i.m3Appearance)
+ ||!keys(i.m3Appearance,["hairStyle","hairColor","skinTone","m3Outfit"])||!object(i.m3Appearance.m3Outfit)||!keys(i.m3Appearance.m3Outfit,["top","bottom"]))return null;
+ if(x.operation==="create"?(x.roomId!==null||x.expectedRevision!==0||typeof i.roomName!=="string"||!i.roomName||i.roomName.trim()!==i.roomName||i.roomName.length>32||i.modeId!=="solo-easy-battle"):
+  (typeof x.roomId!=="string"||!/^mvp-[A-Za-z0-9_-]{1,60}$/.test(x.roomId)||x.expectedRevision<1||typeof i.slotIndex!=="number"||!Number.isInteger(i.slotIndex)||i.slotIndex<1||i.slotIndex>4))return null;
+ return x as Original;
+}
+type Ports={read:()=>{kind:"empty"}|{kind:"held";raw:unknown}|{kind:"unavailable"};reserve:(original:Original)=>boolean;clearExact:(original:Original)=>boolean;
+ readScope:()=>Promise<unknown>;send:(wire:unknown)=>Promise<unknown>;persist:(original:Original,raw:unknown,current:()=>boolean)=>Promise<boolean>;requestId:()=>string;current:()=>boolean};
+function parseFreshScope(raw:unknown,actorId:string):string|null{
+ if(!object(raw)||!keys(raw,["ok","actorParticipantId","sessionScope"])||raw.ok!==true||raw.actorParticipantId!==actorId
+   ||typeof raw.sessionScope!=="string"||!/^[a-f0-9]{64}$/.test(raw.sessionScope))return null;
+ return raw.sessionScope;
+}
+export function createOriginalAdmissionOwner(actorId:string,ports:Ports){
+ let busy=false,epoch=0,retired=false;
+ const isCurrent=()=>!retired&&ports.current();
+ const invalidate=()=>{retired=true;epoch++;busy=false;};
+ async function perform(original:Original,mode:"mutate"|"reconcile"):Promise<Result>{
+   if(busy||!isCurrent())return {kind:"canceled"};
+   const stamp=++epoch;busy=true;const current=()=>epoch===stamp&&isCurrent();
+   try{
+     // Exact strict wire, actor stays local. No retries, no random new id.
+     const {actorId,...body}=original;
+     const raw=await ports.send({action:"waiting-admission",...body,mode});
+     if(!current())return {kind:"canceled"};
+     if(!await ports.persist(original,raw,current)||!current())return {kind:"unknown"};
+     if(!object(raw)||!object(raw.receipt)||typeof raw.receipt.roomId!=="string"||!ports.clearExact(original))return {kind:"unknown"};
+     return current()?{kind:"verified",roomId:raw.receipt.roomId}:{kind:"canceled"};
+   }catch{return current()?{kind:"unknown"}:{kind:"canceled"};}
+   finally{if(epoch===stamp)busy=false;}
+ }
+ async function begin(draft:Draft):Promise<Result>{
+   if(busy||!isCurrent())return {kind:"canceled"};
+   const held=ports.read();if(held.kind!=="empty")return {kind:"held"};
+   // Read-only verified own scope immediately before the first exact fresh
+   // original; no scope lookup/initialization on read-only reconciliation.
+   const stamp=++epoch;busy=true;let original:Original|null=null;
+   try{
+     const sessionScope=parseFreshScope(await ports.readScope(),actorId);
+     if(epoch!==stamp||!isCurrent()||!sessionScope)return {kind:"canceled"};
+     if(ports.read().kind!=="empty")return {kind:"held"};
+     original=parseOriginal({...draft,actorId,requestId:ports.requestId(),sessionScope},actorId);
+     if(!original||!isCurrent())return {kind:"canceled"};
+     // Reserve same scope/request before first possibly committing send.
+     if(!ports.reserve(original))return {kind:"held"};
+   }catch{return isCurrent()?{kind:"unknown"}:{kind:"canceled"};}
+   finally{if(epoch===stamp)busy=false;}
+   if(!original||epoch!==stamp||!isCurrent())return {kind:"canceled"};
+   return perform(original,"mutate");
+ }
+ async function reconcile():Promise<Result>{
+   if(busy||!isCurrent())return {kind:"canceled"};
+   const held=ports.read();if(held.kind!=="held")return {kind:"held"};
+   const original=parseOriginal(held.raw,actorId);return original?perform(original,"reconcile"):{kind:"held"};
+ }
+ // Never bypass a held signed original by choosing a separate legacy route.
+ const mayBegin=()=>!busy&&isCurrent()&&ports.read().kind==="empty";
+ return {begin,reconcile,invalidate,isCurrent,mayBegin};
+}
+export function createBrowserAdmissionOwner(actorId:string,current:()=>boolean){
+ if(!mountedAdmissionRequested()||!current())return null;
+ const key="danceup-admission-original-v1:"+actorId;
+ const read=():ReturnType<Ports["read"]>=>{try{const v=sessionStorage.getItem(key);return v===null?{kind:"empty"}:{kind:"held",raw:JSON.parse(v)}}catch{return {kind:"unavailable"}}};
+ return createOriginalAdmissionOwner(actorId,{
+  current,read,requestId:()=>crypto.randomUUID(),
+  readScope:async()=>{
+   if(!mountedAdmissionRequested()||!current())return null;
+   const res=await fetch("/api/multiplayer/room",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"waiting-admission-scope"})});
+   return res.ok?await res.json():null;
+  },
+  reserve:original=>{try{if(!current()||sessionStorage.getItem(key)!==null)return false;sessionStorage.setItem(key,JSON.stringify(original));return sessionStorage.getItem(key)===JSON.stringify(original)}catch{return false;}},
+  clearExact:original=>{try{if(!current()||sessionStorage.getItem(key)!==JSON.stringify(original))return false;sessionStorage.removeItem(key);return sessionStorage.getItem(key)===null}catch{return false;}},
+  send:async wire=>{
+   if(!mountedAdmissionRequested()||!current())return null;
+   const res=await fetch("/api/multiplayer/room",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify(wire)});
+   return res.ok?await res.json():null;
+  },
+  persist:(original,raw,valid)=>persistIssuedMountedPin(original,raw,valid),
+ });
+}

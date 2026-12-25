@@ -1,3 +1,5 @@
+import type { RoomState } from "./types";
+
 /** Read-only Waiting Room connection recovery. Never retries RoomState CAS,
  * READY/START, preload acknowledgements or WebAudio scheduling. */
 export const WAITING_ROOM_SYNC_BASE_RETRY_MS = 750;
@@ -15,7 +17,7 @@ export function waitingRoomSyncRetryDelay(attempt: number): number {
  * A kicked Guest must NEVER be auto-joined or silently resurrected. */
 export function isWaitingRoomSyncTerminalError(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
-  return /room not found|phòng không tồn tại|không còn trong phòng|participant was removed|participant is unavailable|guest could not join the current room state/i.test(error.message);
+  return /waiting recovery scope changed|room not found|phòng không tồn tại|không còn trong phòng|participant was removed|participant is unavailable|guest could not join the current room state/i.test(error.message);
 }
 
 export function shouldAutoRecoverWaitingRoom(
@@ -35,4 +37,28 @@ export function waitingRoomSyncIndicatorState(
   if (canonical === "verified" && transportConnected) return "synced";
   if (canonical === "error" || (canonical === "verified" && !transportConnected)) return "reconnecting";
   return "syncing";
+}
+
+/** An established Waiting recovery may only read/subscribe for an existing
+ * current human actor. This is not an incarnation or Playing membership proof. */
+export type WaitingRecoveryScope = {
+  roomId: string;
+  participantId: string;
+  role: "host" | "guest";
+  revision: number;
+};
+
+export function captureWaitingRecoveryScope(room: RoomState,
+  actor: Pick<WaitingRecoveryScope, "roomId" | "participantId" | "role">): WaitingRecoveryScope | null {
+  const scope = { roomId: actor.roomId, participantId: actor.participantId,
+    role: actor.role, revision: room.revision };
+  return waitingRecoverySnapshotMatches(room, scope) ? scope : null;
+}
+
+export function waitingRecoverySnapshotMatches(room: RoomState, scope: WaitingRecoveryScope): boolean {
+  return room.roomId === scope.roomId && room.status === "waiting" && !room.matchStart
+    && Number.isSafeInteger(scope.revision) && scope.revision >= 0
+    && Number.isSafeInteger(room.revision) && room.revision >= scope.revision
+    && room.participants.some(member => member.kind === "human"
+      && member.participantId === scope.participantId && member.role === scope.role);
 }

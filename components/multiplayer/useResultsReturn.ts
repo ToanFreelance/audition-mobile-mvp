@@ -62,7 +62,9 @@ async function requestState(journey: Journey, action: "results-state" | "results
  * browser timestamps, no economic authority.
  */
 export function useResultsReturn(roomRef: RefObject<RoomState>, room: RoomState,
-  actorId: string | undefined, adopt: (snapshot: RoomState) => void) {
+  actorId: string | undefined, adopt: (snapshot: RoomState) => void,
+  mounted?: { readNaturalResult:(scope:ResultsReturnScope,signal:AbortSignal)=>Promise<ReturnType<typeof parseResultsReturnResponse>>;
+  mutateNaturalResult:(scope:ResultsReturnScope,action:"results-report"|"results-return"|"results-reconcile",incarnation:string,expectedRevision:number,requestId:string,signal:AbortSignal)=>Promise<ReturnType<typeof parseResultsReturnResponse>> }) {
   const journeyRef = useRef<Journey | null>(null);
   const adoptRef = useRef(adopt);
   adoptRef.current = adopt;
@@ -101,6 +103,13 @@ export function useResultsReturn(roomRef: RefObject<RoomState>, room: RoomState,
     const journey = journeyRef.current;
     if (!journey) return;
     const { witness } = journey;
+    // Mounted owner is sole result reader and writer; existing actual
+    // natural-end journey IDs retained, no raw legacy route fallback.
+    const request = (action: Parameters<typeof requestState>[1], signal:AbortSignal, state?:ResultsReturnState) =>
+      mounted ? action==="results-state" ? mounted.readNaturalResult(witness,signal)
+        : journey.incarnation&&state ? mounted.mutateNaturalResult(witness,action,journey.incarnation,state.snapshotRevision,
+          action==="results-report"?journey.reportId:action==="results-return"?journey.returnId:journey.reconcile?.id??"",signal) : Promise.resolve(null)
+      : requestState(journey,action,signal,state);
     let disposed = false;
     let busy = false;
     let finished = false;
@@ -148,19 +157,19 @@ export function useResultsReturn(roomRef: RefObject<RoomState>, room: RoomState,
       try {
         // Every uncertain receipt, poll, foreground event or CAS race reads
         // authenticated scope before deciding whether any mutation is needed.
-        let state = apply(await requestState(journey, "results-state", signal));
+        let state = apply(await request("results-state", signal));
         if (!state || !valid()) return;
         healthy = true;
         if (finished || !activeBinding(roomRef.current, witness) || roomRef.current.status !== "playing"
           || state.snapshotRevision !== roomRef.current.revision || !eligible()) return;
         if (state.phase === "pending") {
-          state = apply(await requestState(journey, "results-report", signal, state));
+          state = apply(await request("results-report", signal, state));
           if (!state || !valid()) return;
         }
         if (finished || !activeBinding(roomRef.current, witness)
           || state.snapshotRevision !== roomRef.current.revision || !eligible()) return;
         if (state.phase === "reported" && journey.intent) {
-          apply(await requestState(journey, "results-return", signal, state));
+          apply(await request("results-return", signal, state));
           return;
         }
         if (state.phase === "reported" || state.phase === "returned") {
@@ -169,7 +178,7 @@ export function useResultsReturn(roomRef: RefObject<RoomState>, room: RoomState,
           if (journey.reconcile?.revision !== state.snapshotRevision) {
             journey.reconcile = { revision: state.snapshotRevision, id: crypto.randomUUID() };
           }
-          const reconciled = apply(await requestState(journey, "results-reconcile", signal, state));
+          const reconciled = apply(await request("results-reconcile", signal, state));
           if (reconciled) journey.reconcile = null; // a confirmed no-due response is not a permanent latch
         }
       } catch {
@@ -194,7 +203,7 @@ export function useResultsReturn(roomRef: RefObject<RoomState>, room: RoomState,
       document.removeEventListener("visibilitychange", wake);
       for (const event of ["online", "focus", "pageshow"]) window.removeEventListener(event, wake);
     };
-  }, [generation, roomRef, actorId]);
+  }, [generation, roomRef, actorId, mounted]);
 
   // Realtime snapshots are hints only; read authenticated projection again.
   useEffect(() => { wakeRef.current?.(); }, [room.revision, room.status]);

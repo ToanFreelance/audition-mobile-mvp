@@ -1,13 +1,15 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {selectFrozenScoringVersion,mintMountedScoringCapability,sealedScoringPin,type FrozenScoringCapability} from "../../multiplayer/scoring-version";
 import { textFieldFocus } from "../textFieldFocus";
 import { getRoomStagePresentation, getStagePickerThumbnail, LEGACY_STAGES } from "./stage-picker-thumbnails";
 import { createWebAudioContext, WebAudioTransport } from "../../game/web-audio-transport";
 import { gamePrefsStorage, readMusicVolume } from "../settings/game-prefs";
 import { RoomMetadataTransportError, isRetryableRoomMetadataError } from "../../multiplayer/room-metadata-retry";
 import {
-  shouldAutoRecoverWaitingRoom, waitingRoomSyncIndicatorState, waitingRoomSyncRetryDelay,
+  captureWaitingRecoveryScope, isWaitingRoomSyncTerminalError, shouldAutoRecoverWaitingRoom, waitingRecoverySnapshotMatches,
+  waitingRoomSyncIndicatorState, waitingRoomSyncRetryDelay,
 } from "../../multiplayer/waiting-room-auto-sync";
 import { retryReadyCas } from "../../multiplayer/ready-cas-retry";
 import { retryPreloadCas, type PreloadCasAction } from "../../multiplayer/preload-cas-retry";
@@ -22,6 +24,9 @@ import {
   setGuestReady,
 } from "../../multiplayer/room-state";
 import { applyServerRoomSnapshot, isCanonicalRoomSnapshot } from "../../multiplayer/room-sync";
+import { deriveCanonicalFrozenScoringPin, type CanonicalFrozenScoringPin } from "../../multiplayer/scoring-pin";
+import { activeBindingDraftEnabled, readOwnActiveBinding } from "../../multiplayer/active-binding-draft";
+import { PlayingLifecycleDraft, readPlayingEpisodeAuthorityDraft } from "../../multiplayer/playing-lifecycle-draft";
 import { latchLobbyPresence, projectRoomForPresence } from "../../multiplayer/lobby-presence";
 import { SupabaseRealtimeRoomTransport } from "../../multiplayer/supabase-realtime-transport";
 import { scheduleMultiplayerAudioGameplay } from "../../multiplayer/audio-gameplay-start";
@@ -65,6 +70,7 @@ import { getCharacterCatalogEntry } from "../character/character-catalog";
 import { roomContainsNonPlayableCharacter } from "../character/m3-lobby-appearance";
 import { isM3CatalogAvatar } from "../character/m3-stage3d-qa-gate";
 import LiveMultiplayerGameplay from "./LiveMultiplayerGameplay";
+import type { MountedPanelControlPort } from "../../multiplayer/mounted-waiting-dispatcher";
 import { useResultsReturn } from "./useResultsReturn";
 import { useLobbyAssetWarmup } from "./useLobbyAssetWarmup";
 import { useLobbyAudioWarmup } from "./useLobbyAudioWarmup";
@@ -150,6 +156,7 @@ type PreparedGameplayAudio = {
 };
 
 type ScheduledGameplay = {
+  retainedScoringPin: (CanonicalFrozenScoringPin & {scoringVersion:"danceup-scoring-v2"}) | null;
   sessionKey: string;
   transport: WebAudioTransport;
   runtime: MultiplayerGameplayRuntime;
@@ -427,10 +434,26 @@ type WaitingRoomPanelProps = {
   } | null;
   visualPreset?: WaitingRoomVisualPreset;
   suppressLegacyAudioWarmup?: boolean;
+  /** Dormant request: a mounted lifecycle owner may not enter legacy Panel.
+   * Separate adapter must prove exact binding and replace legacy operations. */
+  mountedLifecycleRequested?: boolean;
+  mountedControl?: MountedPanelControlPort<RoomState>;
 };
 
 
-export default function WaitingRoomPanel({
+export default function WaitingRoomPanel(props:WaitingRoomPanelProps){
+  if(props.mountedLifecycleRequested){
+    const persistent=props.mountedControl?.persistentRequested()===true;
+    const verified=persistent?props.mountedControl?.renderCurrent():props.mountedControl?.current();
+    if(!verified||!isCanonicalRoomSnapshot(verified.snapshot)||(!persistent&&(verified.snapshot.status!=="waiting"||verified.snapshot.matchStart)))
+      return <main data-testid="mounted-waiting-panel-blocked" role="status">Chưa có xác minh đầy đủ cho phiên phòng. Không hiển thị trạng thái cũ.</main>;
+    return <LegacyWaitingRoomPanel {...props} initialRoom={verified.snapshot} suppressLegacyAudioWarmup={persistent||props.suppressLegacyAudioWarmup}
+      initialSync={{roomId:verified.snapshot.roomId,participantId:verified.actorId,role:verified.role,entryFlow:true}}/>;
+  }
+  return <LegacyWaitingRoomPanel {...props} mountedControl={undefined}/>;
+}
+
+function LegacyWaitingRoomPanel({
   initialSync = null,
   initialRoom,
   calibrationMode = false,
@@ -439,6 +462,7 @@ export default function WaitingRoomPanel({
   goldenTrace = null,
   visualPreset = "default",
   suppressLegacyAudioWarmup = false,
+  mountedControl,
 }: WaitingRoomPanelProps) {
   const goldenEntry = Boolean(initialSync?.entryFlow);
   const [roomArtworkReady, setRoomArtworkReady] = useState(false);
@@ -567,6 +591,8 @@ export default function WaitingRoomPanel({
     useState<AudioContextState | null>(null);
   const roomRef = useRef(room);
   const transportRef = useRef<SupabaseRealtimeRoomTransport | null>(null);
+  const playingLifecycleRef = useRef<PlayingLifecycleDraft | null>(null);
+  const playingTransitionRef = useRef<((before: RoomState, after: RoomState) => void) | null>(null);
   const preloadAttemptRef = useRef<string | null>(null);
   const preloadExitInFlightRef = useRef<object | null>(null);
   const preloadExitMountedRef = useRef(false);
@@ -603,6 +629,7 @@ export default function WaitingRoomPanel({
     return () => { diagnosticsRef.current = null; diagnostics.dispose(); };
   }, []);
   const gameplayAudioRef = useRef<PreparedGameplayAudio | null>(null);
+  const preloadedScoringRef=useRef<{sessionKey:string;capability:FrozenScoringCapability}|null>(null);
   const gameplayAudioPrepareAttemptRef = useRef<string | null>(null);
   const gameplayScheduleAttemptRef = useRef<string | null>(null);
   // Track the immutable epoch independently of React effect dependencies.
@@ -626,11 +653,13 @@ export default function WaitingRoomPanel({
     canonicalSyncRef.current = next;
     setCanonicalSync(next);
   };
-  const canonicalVerified = !syncOptions || (canonicalSync?.key === syncKey
-    && canonicalSync.state === "verified" && syncStatus === "connected");
+  const canonicalVerified = mountedControl
+    ? Boolean(mountedControl.current()?.snapshot===roomRef.current)
+    : !syncOptions || (canonicalSync?.key === syncKey
+      && canonicalSync.state === "verified" && syncStatus === "connected");
   // Local speculative preparation only. A START must never wait on this hook;
   // frozen PRELOADING remains the sole LOADED authority.
-  const waitingWarmupEnabled = Boolean(syncOptions && canonicalVerified
+  const waitingWarmupEnabled = Boolean(!mountedControl&&syncOptions && canonicalVerified
     && browserOnline && room.status === "waiting" && !leftRoom && !leaveIntentPending && !startIntentPending);
   const [qaWarmupRosterKey, setQaWarmupRosterKey] = useState<string | null>(null);
   const currentQaRosterKey = QA_PINNED_RELEASE_WARMUP
@@ -646,9 +675,9 @@ export default function WaitingRoomPanel({
     syncStatus === "connected", browserOnline,
   );
   const roomSyncVisualText = {
-    synced: "✓ SYNC",
-    syncing: "↻ SYNC",
-    reconnecting: "↻ RETRY",
+    synced: mountedControl?"✓ XÁC MINH":"✓ SYNC",
+    syncing: mountedControl&&canonicalVerified?"✓ XÁC MINH":"↻ SYNC",
+    reconnecting: mountedControl&&canonicalVerified?"✓ XÁC MINH":"↻ RETRY",
     offline: "○ OFFLINE",
   }[roomSyncVisual];
 
@@ -726,14 +755,58 @@ export default function WaitingRoomPanel({
   }, [initialSync]);
 
   useEffect(() => {
-    if (!syncOptions) return;
+    if (!syncOptions||(mountedControl&&!mountedControl.persistentRequested())) return;
 
     let disposed = false;
     let transport: SupabaseRealtimeRoomTransport | null = null;
+    let mountedStage: ReturnType<NonNullable<typeof mountedControl>["registerStage"]>=null;
     let resumePromise: Promise<void> | null = null;
     let canonicalRefreshPromise: Promise<RoomState> | null = null;
     let retryTimer: number | null = null;
     let retryAttempt = 0;
+    let recoveryTerminal = false;
+    let waitingRecoveryUnverified = false;
+    let waitingRecoveryGeneration = 0;
+    const inPlayingOrResults = () => roomRef.current.status === "playing" || roomRef.current.status === "results";
+    // DORMANT: the actual sole DM43 mounted role/episode authority adapter is
+    // absent. The placeholder always returns null; never infer it from public
+    // RoomState, auth id alone, Presence, or Results POST.
+    const playingLifecycle = activeBindingDraftEnabled() && initialSync?.entryFlow
+      ? new PlayingLifecycleDraft({
+        current: () => {
+          const current=roomRef.current,binding=current.matchStart,authority=readPlayingEpisodeAuthorityDraft();
+          if (!authority||!transport||disposed||entryRemovedRef.current||!allowRoomRecoveryRef.current
+            ||current.status!=="playing"||!binding||!isCanonicalRoomSnapshot(current)
+            ||current.roomId!==syncOptions.roomId||typeof binding.startAtServerMs!=="number"
+            ||!Number.isSafeInteger(binding.startAtServerMs)||binding.startAtServerMs<=0
+            ||!current.participants.some(p=>p.participantId===syncOptions.participantId&&p.kind==="human"&&p.role===syncOptions.role)
+            ||!binding.manifest.participants.some(p=>p.participantId===syncOptions.participantId&&p.kind==="human"))return null;
+          return {scope:{roomId:current.roomId,actorParticipantId:syncOptions.participantId,matchId:binding.matchId,
+            startRevision:binding.startRevision,epochMs:binding.startAtServerMs,sessionScope:authority.sessionScope,
+            entryOperationId:authority.entryOperationId,role:authority.role,episode:authority.episode},roomRevision:current.revision,role:syncOptions.role,
+            authority,verifiedSocket:transport.status==="connected",visibleOnline:navigator.onLine!==false&&document.visibilityState==="visible",active:true};
+        },
+        read:readOwnActiveBinding,
+        connect:owner=>transport?transport.connectPlayingReplacementDraft(owner):Promise.reject(new Error("Transport unavailable.")),
+        admit:owner=>transport?.admitPlayingReplacementDraft(owner)??false,
+        commit:(owner,eligible)=>transport?.commitPlayingReplacementDraft(owner,eligible)??false,
+        cancel:owner=>transport?.cancelPlayingReplacementDraft(owner),
+      }):null;
+    const observePlayingTransition = (before: RoomState, after: RoomState) => {
+      if (!playingLifecycle||mountedControl) return; // mounted observer supplies signed preloss authority first
+      if (after.status!=="playing") {if(before.status==="playing")playingLifecycle.observeInvalidation();return;}
+      if (before.status==="playing" && (!before.matchStart||!after.matchStart
+        || before.matchStart.matchId!==after.matchStart.matchId||before.matchStart.startRevision!==after.matchStart.startRevision
+        ||before.matchStart.startAtServerMs!==after.matchStart.startAtServerMs
+        ||!after.participants.some(p=>p.kind==="human"&&p.participantId===syncOptions.participantId&&p.role===syncOptions.role))) {
+        playingLifecycle.observeInvalidation();return;
+      }
+      if (before.status!=="countdown"||!before.matchStart||!after.matchStart
+        ||before.roomId!==after.roomId||before.matchStart.matchId!==after.matchStart.matchId
+        ||before.matchStart.startRevision!==after.matchStart.startRevision
+        ||before.matchStart.startAtServerMs!==after.matchStart.startAtServerMs)return;
+      playingLifecycle.observeNormalPlayingEntry();
+    };
     const key = `${syncOptions.roomId}:${syncOptions.participantId}:${syncOptions.role}`;
     const health = (state: "checking" | "verified" | "error", message?: string) => {
       if (!disposed) setCanonicalHealth({ key, state, message });
@@ -741,14 +814,14 @@ export default function WaitingRoomPanel({
     // Only canonical GET + Realtime reconnect may run automatically; no
     // mutation retry, START replay, actor replacement or gameplay clock change.
     const scheduleWaitingRecovery = (error: unknown) => {
-      if (disposed || !allowRoomRecoveryRef.current || retryTimer || !shouldAutoRecoverWaitingRoom(
+      if (disposed || recoveryTerminal || !allowRoomRecoveryRef.current || retryTimer || !shouldAutoRecoverWaitingRoom(
         roomRef.current.status, navigator.onLine !== false,
         document.visibilityState === "visible", error,
       )) return;
       const delay = waitingRoomSyncRetryDelay(retryAttempt++);
       retryTimer = window.setTimeout(() => {
         retryTimer = null;
-        if (!disposed && allowRoomRecoveryRef.current && shouldAutoRecoverWaitingRoom(
+        if (!disposed && !recoveryTerminal && allowRoomRecoveryRef.current && shouldAutoRecoverWaitingRoom(
           roomRef.current.status, navigator.onLine !== false,
           document.visibilityState === "visible",
         )) void recoverRoomSyncRef.current?.();
@@ -756,6 +829,10 @@ export default function WaitingRoomPanel({
     };
     const syncError = (error: unknown) => {
       if (disposed || entryRemovedRef.current) return;
+      if (isWaitingRoomSyncTerminalError(error)) {
+        recoveryTerminal = true;
+        if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+      }
       const message = error instanceof Error ? error.message : "Room synchronization failed.";
       health("error", roomRef.current.status === "waiting"
         ? "Đang kết nối lại phòng…" : "Chưa đồng bộ được phòng. Hãy thử đồng bộ lại.");
@@ -768,6 +845,13 @@ export default function WaitingRoomPanel({
     setReadyFailure(null);
     let guestJoinedThisSession = false;
     const cleanups: Array<() => void> = [];
+    if (playingLifecycle) {
+      playingLifecycleRef.current=playingLifecycle;
+      playingTransitionRef.current=observePlayingTransition;
+      const onOffline=()=>{mountedStage?.observeLoss();playingLifecycle.observeLoss("environment");};
+      window.addEventListener("offline",onOffline);
+      cleanups.push(()=>window.removeEventListener("offline",onOffline));
+    }
     let confirmedPresenceIds: readonly string[] = [syncOptions.participantId];
 
     const commitConfirmedPresence = () => {
@@ -776,16 +860,38 @@ export default function WaitingRoomPanel({
     };
 
     const applyCanonicalSnapshot = (snapshot: RoomState) => {
-      if (disposed || entryRemovedRef.current) return;
+      if (disposed || entryRemovedRef.current||(mountedStage&&!mountedStage.current())) return;
+      if(mountedStage&&mountedControl?.renderCurrent()?.snapshot!==snapshot)return;
       if (snapshot.roomId !== syncOptions.roomId || !isCanonicalRoomSnapshot(snapshot)) {
         setSyncDetail("Rejected invalid server room snapshot.");
         return;
       }
       if (snapshot.revision < roomRef.current.revision) return;
 
+      const priorRoom=roomRef.current;
       invalidateEntryGuestRead(snapshot);
       roomRef.current = snapshot;
+      if(mountedStage&&priorRoom.status==="preloading"&&priorRoom.matchStart&&snapshot.status==="waiting"&&snapshot.matchStart===null){
+        // Verified same-owner cancellation; release only retired preload
+        // resources by exact old immutable session key. Keep existing
+        // context and connected room socket for this waiting owner.
+        const old=priorRoom.matchStart;
+        const oldKey=`${old.matchId}:${old.roomRevision}:${old.startRevision}:${syncOptions.participantId}`;
+        const attempt=activeAudioScheduleAttemptRef.current;
+        if(attempt?.key.startsWith(oldKey+":"))attempt.cancelled=true;
+        if(gameplayRuntimeRef.current?.snapshot().matchId===old.matchId){gameplayRuntimeRef.current.stop();gameplayRuntimeRef.current=null;}
+        const prepared=gameplayAudioRef.current;
+        if(prepared?.sessionKey===oldKey){gameplayAudioRef.current=null;void prepared.transport.destroy();}
+        setGameplaySchedule(value=>value?.sessionKey===oldKey?null:value);
+        setGameplayAudioReadyKey(value=>value===oldKey?null:value);
+        setClockSyncState(value=>value?.sessionKey===oldKey?null:value);
+        if(preloadReadinessRef.current?.sessionKey===oldKey)preloadReadinessRef.current=null;
+        if(preloadAttemptRef.current===oldKey)preloadAttemptRef.current=null;
+        if(countdownAttemptRef.current===oldKey)countdownAttemptRef.current=null;
+        setFrozenMatchManifest(null);
+      }
       setRoom(snapshot);
+      playingTransitionRef.current?.(priorRoom,snapshot);
       if (initialSync?.entryFlow) {
         const local = snapshot.participants.find(item =>
           item.participantId === syncOptions.participantId
@@ -823,6 +929,19 @@ export default function WaitingRoomPanel({
       }
     };
 
+    if(mountedControl){
+      mountedStage=mountedControl.registerStage({
+        current:()=>roomRef.current,
+        adopt:snapshot=>applyCanonicalSnapshot(snapshot),
+        // Exact opaque underlying ACK-proven identity from the coordinated
+        // transport getter. The transport instance is NOT the socket owner.
+        socket:()=>{const token=transport?.getAckProvenSocketOwner();return token?{owner:token,connected:true}:null;},
+        onPlayingVerified:()=>playingLifecycle?.observeNormalPlayingEntry(),
+        cancelRecovery:()=>playingLifecycle?.observeInvalidation(),
+        detach:()=>{disposed=true;playingLifecycle?.observeInvalidation();const old=transport;transport=null;if(transportRef.current===old)transportRef.current=null;old?.disconnect();},
+      });
+      if(!mountedStage)return;
+    }
     const ensureGuestJoined = async (initialSnapshot: RoomState) => {
       if (syncOptions.role !== "guest") return initialSnapshot;
       if (initialSnapshot.participants.some(item => item.participantId === syncOptions.participantId)) {
@@ -865,23 +984,142 @@ export default function WaitingRoomPanel({
 
     const ensureTransportConnected = async () => {
       if (!transport || disposed) return;
-      if (transport.status === "connected") return;
-      // The single resumePromise owns connection attempts and socket reuse.
-      transport.disconnect();
+      // Preserve established non-Waiting preparation behavior. Waiting resume
+      // uses the transport's coalesced ACK probe, not its optimistic status.
+      if (transport.status === "connected" && roomRef.current.status !== "waiting") return;
       await transport.connect();
+    };
+
+    const recoverEstablishedWaitingRoom = async () => {
+      const activeTransport = transport;
+      if (!activeTransport) throw new Error("Waiting recovery scope changed.");
+      const wasConnected = String(activeTransport.status) === "connected";
+      let existingSocketProbed = false;
+      let replacementOpened = false;
+      const scope = captureWaitingRecoveryScope(roomRef.current, syncOptions);
+      const eligible = () => navigator.onLine !== false && document.visibilityState === "visible";
+      const current = () => Boolean(scope && !disposed && !recoveryTerminal && allowRoomRecoveryRef.current
+        && !entryRemovedRef.current && waitingRecoverySnapshotMatches(roomRef.current, scope));
+      const guard = () => {
+        if (scope && roomRef.current.roomId === scope.roomId && roomRef.current.status !== "waiting") {
+          // A normal realtime phase transition supersedes this Waiting-only
+          // attempt. Do not tear down an already healthy match socket.
+          throw new Error("Waiting recovery superseded by room phase.");
+        }
+        if (!current()) throw new Error("Waiting recovery scope changed.");
+        if (!eligible()) throw new Error("Waiting recovery paused offline or hidden.");
+      };
+      waitingRecoveryUnverified = true;
+      waitingRecoveryGeneration += 1;
+      try {
+        guard();
+        if (!scope) throw new Error("Waiting recovery scope changed.");
+        if (initialSync?.entryFlow) {
+          const controller = new AbortController();
+          const timer = window.setTimeout(() => controller.abort(), 8000);
+          try {
+            const response = await fetch("/api/auth", {
+              credentials: "same-origin", cache: "no-store", signal: controller.signal,
+            });
+            if (!response.ok) {
+              if (response.status === 401 || response.status === 403) throw new Error("Waiting recovery scope changed.");
+              throw new Error("Waiting recovery identity unavailable.");
+            }
+            const identity = await response.json() as { authenticated?: unknown; user?: { id?: unknown } | null };
+            guard();
+            if (identity?.authenticated !== true || typeof identity.user?.id !== "string"
+              || scope.participantId !== "player-" + identity.user.id) throw new Error("Waiting recovery scope changed.");
+          } finally { window.clearTimeout(timer); }
+        }
+        const readWaiting = async (minimumRevision = scope.revision) => {
+          guard();
+          const latest = await fetchRoomSnapshot(scope.roomId);
+          guard();
+          if (latest.roomId === scope.roomId
+            && latest.revision < Math.max(minimumRevision, roomRef.current.revision)) {
+            throw new Error("Waiting recovery snapshot is stale.");
+          }
+          if (latest.roomId === scope.roomId && latest.revision > roomRef.current.revision && latest.revision >= minimumRevision
+            && (latest.status === "preloading" || latest.status === "countdown" || latest.status === "playing")
+            && latest.participants.some(item => item.participantId === scope.participantId && item.kind === "human" && item.role === scope.role)) {
+            // A normal START may have happened during the callback fence. Only
+            // an authenticated existing connection may converge through this
+            // normal canonical apply; never create a Playing subscription.
+            if (!initialSync?.entryFlow || !wasConnected || replacementOpened || activeTransport.status !== "connected") {
+              throw new Error("Waiting recovery superseded by room phase.");
+            }
+            if (!existingSocketProbed) {
+              // connect() on the existing connected owner only probes its ACK.
+              await activeTransport.connect();
+              existingSocketProbed = true;
+              guard();
+            }
+            if (activeTransport.status !== "connected" || latest.revision <= roomRef.current.revision) {
+              throw new Error("Waiting recovery superseded by room phase.");
+            }
+            applyCanonicalSnapshot(latest);
+            return null;
+          }
+          if (!waitingRecoverySnapshotMatches(latest, scope)) {
+            // Preserve the existing independently authenticated Guest removal
+            // path, but never attempt a join from a recovery read.
+            if (latest.status === "waiting" && !latest.matchStart) {
+              await observeEntryGuestRead(syncOptions, latest, () => current() && eligible());
+            }
+            throw new Error("Waiting recovery scope changed.");
+          }
+          return latest;
+        };
+        const before = await readWaiting();
+        if (!before) return;
+        guard();
+        // A connection originally marked connected that lost ownership before
+        // this call is a replacement, not an existing verified socket.
+        const probingExistingSocket = wasConnected && activeTransport.status === "connected";
+        replacementOpened = !probingExistingSocket;
+        await activeTransport.connect();
+        existingSocketProbed = probingExistingSocket;
+        guard();
+        const latest = await readWaiting(before.revision);
+        if (!latest) return;
+        guard();
+        applyCanonicalSnapshot(latest);
+      } catch (error) {
+        // A fresh subscription without a verified post-subscribe read must
+        // not survive. A terminal mismatch also closes an existing socket.
+        const terminal = isWaitingRoomSyncTerminalError(error);
+        if (terminal) {
+          recoveryTerminal = true;
+          if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+        }
+        if ((!wasConnected || replacementOpened || terminal)
+          && (activeTransport.status === "connected" || activeTransport.status === "connecting")) activeTransport.disconnect();
+        throw error;
+      } finally {
+        waitingRecoveryUnverified = false;
+      }
     };
 
     const refreshCanonicalRoom = () => {
       if (canonicalRefreshPromise) return canonicalRefreshPromise;
+      if(mountedStage)return mountedStage.refresh().then(result=>{
+        if(!result||disposed)throw Error("Mounted phase not verified.");
+        return result.snapshot;
+      });
+      if (waitingRecoveryUnverified || recoveryTerminal) return Promise.resolve(roomRef.current);
+      const generation = waitingRecoveryGeneration;
+      const current = () => !disposed && !entryRemovedRef.current && !recoveryTerminal
+        && !waitingRecoveryUnverified && generation === waitingRecoveryGeneration;
 
       canonicalRefreshPromise = (async () => {
         const latest = await fetchRoomSnapshot(syncOptions.roomId);
-        if (disposed || entryRemovedRef.current) return latest;
-        if (await observeEntryGuestRead(syncOptions, latest, () => !disposed) || disposed || entryRemovedRef.current) return latest;
+        if (!current()) return latest;
+        if (await observeEntryGuestRead(syncOptions, latest, current) || !current()) return latest;
         applyCanonicalSnapshot(latest);
-        return ensureGuestJoined(latest);
+        return latest;
       })().catch(error => {
-        syncError(error);
+        if (current()) syncError(error);
+        else return roomRef.current;
         throw error;
       }).finally(() => {
         canonicalRefreshPromise = null;
@@ -892,8 +1130,27 @@ export default function WaitingRoomPanel({
 
     const connect = async () => {
         if (transport) {
-          await ensureTransportConnected();
-          if (!disposed) await refreshCanonicalRoom();
+          if(mountedStage){
+            // Never enter legacy waiting recovery/guest bootstrap for this owner.
+            if(inPlayingOrResults())throw Error("Playing replacement requires verified I29 owner.");
+            const pre=await mountedStage.refresh();if(!pre||disposed)throw Error("Mounted phase not verified.");
+            await ensureTransportConnected();if(disposed)return;
+            const post=await mountedStage.refresh();if(!post||disposed)throw Error("Mounted phase not verified.");
+            return;
+          }
+          if (roomRef.current.status === "waiting") {
+            await recoverEstablishedWaitingRoom();
+          } else {
+            // Existing PRELOADING/COUNTDOWN resume only. Playing/Results
+            // recovery lacks an authenticated read-only incarnation binding.
+            if (inPlayingOrResults()) {
+              throw new Error("Waiting recovery scope changed.");
+            }
+            await ensureTransportConnected();
+            if (!disposed && !inPlayingOrResults()) {
+              await refreshCanonicalRoom();
+            }
+          }
           return;
         }
         setSyncStatus("connecting");
@@ -914,11 +1171,12 @@ export default function WaitingRoomPanel({
         })();
         const [config, entrySnapshot] = await Promise.all([
           configTask,
-          initialSync?.entryFlow ? fetchRoomSnapshot(syncOptions.roomId, waitingRoomLoadTimeoutMs) : Promise.resolve(null),
+          mountedStage ? mountedStage.refresh().then(x=>{if(!x)throw Error("Mounted phase not verified.");return x.snapshot;}) : initialSync?.entryFlow ? fetchRoomSnapshot(syncOptions.roomId, waitingRoomLoadTimeoutMs) : Promise.resolve(null),
         ]);
         if (disposed) return;
 
         // QA keeps bootstrap; entry requires an existing canonical room.
+        if(mountedStage&&!entrySnapshot)throw Error("Mounted phase not verified.");
         const initialSnapshot = entrySnapshot
           ?? (await postRoomMutation({
               action: "bootstrap",
@@ -926,10 +1184,10 @@ export default function WaitingRoomPanel({
             })).snapshot;
         if (disposed) return;
 
-        if (entrySnapshot && await observeEntryGuestRead(syncOptions, entrySnapshot, () => !disposed)) return;
+        if (!mountedStage && entrySnapshot && await observeEntryGuestRead(syncOptions, entrySnapshot, () => !disposed)) return;
         if (disposed || entryRemovedRef.current) return;
         applyCanonicalSnapshot(initialSnapshot);
-        const joinedSnapshot = await ensureGuestJoined(initialSnapshot);
+        const joinedSnapshot = mountedStage?initialSnapshot:await ensureGuestJoined(initialSnapshot);
         if (disposed) return;
 
         const localParticipant = initialSync?.entryFlow
@@ -939,6 +1197,7 @@ export default function WaitingRoomPanel({
             : joinedSnapshot.participants.find(item => item.participantId === syncOptions.participantId);
         if (!localParticipant) throw new Error("Local sync participant is unavailable.");
 
+        if(mountedStage&&!mountedStage.current())throw Error("Mounted stage revoked.");
         transport = new SupabaseRealtimeRoomTransport({
           supabaseUrl: config.supabaseUrl,
           publishableKey: config.publishableKey,
@@ -954,14 +1213,18 @@ export default function WaitingRoomPanel({
         transportRef.current = transport;
 
         cleanups.push(transport.onStatus((status, detail) => {
-          if (disposed || entryRemovedRef.current) return;
+          if (disposed || entryRemovedRef.current || recoveryTerminal || waitingRecoveryUnverified) return;
           setSyncStatus(status);
-          if (status === "error" || status === "disconnected") syncError(new Error(detail ?? "Realtime disconnected."));
+          if (status === "error" || status === "disconnected") {
+            mountedStage?.observeLoss();
+            playingLifecycle?.observeLoss("transport");
+            syncError(new Error(detail ?? "Realtime disconnected."));
+          }
           if (detail) setSyncDetail(detail);
         }));
 
         cleanups.push(transport.onPresence(presence => {
-          if (disposed || entryRemovedRef.current) return;
+          if (disposed || entryRemovedRef.current || recoveryTerminal || waitingRecoveryUnverified) return;
 
           // Presence is a discovery signal, not room membership authority.
           // Once a remote participant has been observed online in this page
@@ -984,7 +1247,7 @@ export default function WaitingRoomPanel({
         }));
 
         cleanups.push(transport.onEvent(event => {
-          if (disposed || entryRemovedRef.current) return;
+          if (disposed || entryRemovedRef.current || recoveryTerminal || waitingRecoveryUnverified) return;
 
           if (event.payload.kind === "room-revision") {
             if (event.payload.roomRevision > roomRef.current.revision) {
@@ -994,6 +1257,7 @@ export default function WaitingRoomPanel({
           }
 
           if (event.payload.kind !== "server-room-snapshot") return;
+          if(mountedStage){void refreshCanonicalRoom().catch(syncError);return;}
           const result = applyServerRoomSnapshot(roomRef.current, event.senderParticipantId, event.payload);
           if (!result.accepted) {
             if (result.reason !== "stale-revision") {
@@ -1013,7 +1277,9 @@ export default function WaitingRoomPanel({
     };
 
     const resumeFromServer = () => {
-      if (disposed || !allowRoomRecoveryRef.current) return Promise.resolve();
+      if (disposed || recoveryTerminal || !allowRoomRecoveryRef.current || inPlayingOrResults()) return Promise.resolve();
+      if (transport && roomRef.current.status === "waiting"
+        && (navigator.onLine === false || document.visibilityState !== "visible")) return Promise.resolve();
       if (resumePromise) return resumePromise;
       if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
       health("checking", "Đang xác minh trạng thái phòng…");
@@ -1022,6 +1288,7 @@ export default function WaitingRoomPanel({
           await connect();
           if (disposed || entryRemovedRef.current) return;
           if (transport?.status !== "connected") throw new Error("Realtime is not connected.");
+          if (inPlayingOrResults()) return;
           health("verified");
           setSyncStatus("connected");
           setSyncDetail("Server-authoritative room synced.");
@@ -1038,7 +1305,10 @@ export default function WaitingRoomPanel({
     };
     // Recovery exists before initialization; failures cannot strand the page.
     const handleForeground = () => {
-      if (document.visibilityState === "visible") void resumeFromServer();
+      if (document.visibilityState === "visible") {
+        if (roomRef.current.status==="playing") playingLifecycle?.resume();
+        void resumeFromServer();
+      } else {mountedStage?.observeLoss();playingLifecycle?.observeLoss("environment");}
     };
     document.addEventListener("visibilitychange", handleForeground);
     for (const event of ["pageshow", "focus", "online"]) {
@@ -1053,6 +1323,10 @@ export default function WaitingRoomPanel({
 
     return () => {
       disposed = true;
+      playingLifecycle?.observeInvalidation();
+      mountedStage?.release();
+      if (playingLifecycleRef.current===playingLifecycle) playingLifecycleRef.current=null;
+      if (playingTransitionRef.current===observePlayingTransition) playingTransitionRef.current=null;
       if (retryTimer) clearTimeout(retryTimer);
       if (recoverRoomSyncRef.current === resumeFromServer) recoverRoomSyncRef.current = null;
       if (activeRoomRecoveryRef.current?.promise === resumePromise) activeRoomRecoveryRef.current = null;
@@ -1061,7 +1335,7 @@ export default function WaitingRoomPanel({
       if (transportRef.current === transport) transportRef.current = null;
       transport?.disconnect();
     };
-  }, [syncOptions]);
+  }, [syncOptions,mountedControl]);
 
   const resultsReturn = useResultsReturn(roomRef, room, syncOptions?.participantId, snapshot => {
     const previous = roomRef.current.revision;
@@ -1070,7 +1344,7 @@ export default function WaitingRoomPanel({
       void transportRef.current.send({ kind: "room-revision", roomRevision: snapshot.revision, reason: "other" })
         .catch(() => undefined);
     }
-  });
+  }, mountedControl);
   const ownReturned = resultsReturn.current?.state?.phase === "returned";
   const returnedWhilePeersResolve = Boolean(ownReturned && room.matchStart);
   const pendingHistoricalReadback = Boolean(resultsReturn.current && room.status === "waiting" && !ownReturned);
@@ -1317,13 +1591,14 @@ export default function WaitingRoomPanel({
     ? syncOptions.participantId === room.hostParticipantId
     : viewer.participantId === room.hostParticipantId;
   const startGate = useMemo(() => {
+    if(mountedControl&&!mountedControl.persistentRequested())return {allowed:false,reason:"Chưa xác minh quyền bắt đầu trận."};
     if (resultsReadOnly) return { allowed: false, reason: "Đang chờ mọi người trở về phòng chờ." };
     if (!canonicalVerified) return { allowed: false, reason: "Chưa xác minh trạng thái phòng. Hãy đồng bộ lại." };
     if (roomContainsNonPlayableCharacter(room.participants.map(item => item.avatar))) {
       return { allowed: false, reason: "Nhân vật hoặc trang phục chưa hợp lệ để bắt đầu." };
     }
     return canStartRoom(room);
-  }, [room, canonicalVerified, resultsReadOnly]);
+  }, [room, canonicalVerified, resultsReadOnly,mountedControl]);
   const participantById = useMemo(
     () => new Map(displayRoom.participants.map(item => [item.participantId, item])),
     [displayRoom.participants],
@@ -1406,13 +1681,16 @@ export default function WaitingRoomPanel({
 
   const adoptServerSnapshot = (snapshot: RoomState) => {
     if (entryRemovedRef.current) return;
+    if(mountedControl?.persistentRequested()&&mountedControl.renderCurrent()?.snapshot!==snapshot)throw Error("Mounted phase proof required.");
     if (snapshot.roomId !== room.roomId || !isCanonicalRoomSnapshot(snapshot)) {
       throw new Error("Server returned an invalid room snapshot.");
     }
     if (snapshot.revision < roomRef.current.revision) return;
+    const priorRoom=roomRef.current;
     invalidateEntryGuestRead(snapshot);
     roomRef.current = snapshot;
     setRoom(snapshot);
+    playingTransitionRef.current?.(priorRoom,snapshot);
     if (initialSync?.entryFlow && syncOptions) {
       const local = snapshot.participants.find(item =>
         item.participantId === syncOptions.participantId
@@ -1437,6 +1715,14 @@ export default function WaitingRoomPanel({
 
   const runServerMutation = async (payload: Record<string, unknown>, successDetail?: string, timeoutMs = 8000) => {
     if (!syncOptions) throw new Error("Realtime room sync is not enabled.");
+    if(mountedControl){
+      if(!mountedControl.current())throw new Error("Phiên phòng chưa được xác minh.");
+      const snapshot=await mountedControl.control(payload);
+      // Parent mounted owner rechecks and publishes canonical state. This
+      // old panel can have unmounted during control; no local stale adoption.
+      if(!snapshot)throw new Error("Chưa xác minh kết quả. Kiểm tra biên nhận gốc.");
+      return {snapshot,conflict:false};
+    }
     const beforeRevision = roomRef.current.revision;
     const result = await postRoomMutation({
       roomId: syncOptions.roomId,
@@ -1470,6 +1756,29 @@ export default function WaitingRoomPanel({
   };
 
   const exitPreparingStage = async (readOnly: boolean) => {
+    if(mountedControl){
+      // Only the persistent signed owner may issue the exact existing
+      // abnormal preload intent; an uncertain write is lookup-only.
+      if(!mountedControl.persistentRequested())return;
+      if(readOnly){await mountedControl.reconcilePreloadExit();return;}
+      if(!syncOptions||navigator.onLine===false||preloadExitInFlightRef.current)return;
+      const own=mountedControl.current();
+      if(!own||own.snapshot!==roomRef.current||own.actorId!==syncOptions.participantId)return;
+      const intent=activePreloadExit(own.snapshot,own.actorId);if(!intent)return;
+      const operation={};preloadExitInFlightRef.current=operation;setPreloadExitPending(true);
+      try{
+        const result=await mountedControl.exitPreload({action:intent.action,expectedRevision:intent.expectedRevision,
+          actorParticipantId:intent.actorParticipantId,matchId:intent.matchId,roomRevision:intent.roomRevision,startRevision:intent.startRevision});
+        if(preloadExitInFlightRef.current!==operation||!preloadExitMountedRef.current)return;
+        if(result==="waiting"){setPreloadExitNotice(null);setSyncDetail("Đã trở lại phòng chờ.");}
+        else if(result===null)setPreloadExitNotice({key:intent.key,message:"Chưa xác nhận kết quả. Chỉ kiểm tra biên nhận cũ.",unresolvedRevision:intent.expectedRevision});
+        // Guest confirmed left is published by terminal owner after exact
+        // compare-clear; do not navigate/adopt from this now-old Panel.
+      }finally{
+        if(preloadExitInFlightRef.current===operation&&preloadExitMountedRef.current){preloadExitInFlightRef.current=null;setPreloadExitPending(false);}
+      }
+      return;
+    }
     if (!initialSync?.entryFlow || !syncOptions || !navigator.onLine
       || canonicalSyncRef.current?.key !== syncKey || canonicalSyncRef.current?.state !== "verified"
       || transportRef.current?.status !== "connected" || preloadExitInFlightRef.current) return;
@@ -1679,7 +1988,19 @@ export default function WaitingRoomPanel({
     const submitPreloadMutation = (
       action: PreloadCasAction,
       ack?: ReturnType<typeof createLoadedAckForSession>,
-    ) => retryPreloadCas({
+    ) => {
+      if(mountedControl)return (async()=>{
+        if(cancelled)throw Error("Mounted preload canceled.");
+        const current=await mountedControl.refreshStage();
+        if(!current||cancelled||current.status!=="preloading"||current.matchStart?.matchId!==identity.matchId
+          ||current.matchStart.roomRevision!==identity.roomRevision||current.matchStart.startRevision!==identity.startRevision)throw Error("Mounted preload phase not verified.");
+        if(action==="loaded"&&(!ack||!reviewedPreloadMatches(current)||current.revision!==roomRef.current.revision))
+          throw Error("Reviewed audio binding changed before mounted LOADED.");
+        const result=await runServerMutation({action,expectedRevision:current.revision,actorParticipantId:localParticipant.participantId,
+          matchId:identity.matchId,roomRevision:identity.roomRevision,startRevision:identity.startRevision,...(ack?{ack}:{})});
+        return result.snapshot;
+      })();
+      return retryPreloadCas({
       action,
       identity,
       participantId: localParticipant.participantId,
@@ -1698,6 +2019,12 @@ export default function WaitingRoomPanel({
             || current.status !== "preloading" || roomRef.current.status !== "preloading")) {
           throw new Error("Reviewed audio binding changed before LOADED retry.");
         }
+        if(action==="loaded"&&ack?.content.scoringVersion==="danceup-scoring-v2"&&(!current.matchStart||!roomRef.current.matchStart
+          ||current.matchStart.manifest.gameplay.scoringVersion!==ack.content.scoringVersion
+          ||roomRef.current.matchStart.manifest.gameplay.scoringVersion!==ack.content.scoringVersion
+          ||current.matchStart.manifest.gameplay.configHash!==ack.content.gameplayConfigHash
+          ||current.matchStart.manifest.content.chartHash!==ack.content.chartHash
+          ||!reviewedPreloadMatches(current)||!reviewedPreloadMatches(roomRef.current)))throw new Error("Reviewed scoring capability changed.");
         return runServerMutation({
           action,
           expectedRevision: current.revision,
@@ -1711,14 +2038,14 @@ export default function WaitingRoomPanel({
       // LOADING is an advisory metadata update. Do not spend the entire ACK
       // recovery budget fighting over a state that LOADED can supersede.
       ...(action === "preload-loading" ? { maxAttempts: 2, maxDurationMs: 9_000 } : {}),
-    });
+    });};
 
     void (async () => {
       // Content readiness must not be gated on a LOADING metadata POST.
       // LOADED remains the authoritative, content-validated CAS handshake.
       // A timed-out LOADING POST may have committed; the LOADED retry resolves
       // its canonical revision without replaying a stale mutation.
-      void submitPreloadMutation("preload-loading").catch(() => {
+      if(!mountedControl)void submitPreloadMutation("preload-loading").catch(() => {
         // LOADING is best-effort. Report a failure only if the content preload
         // or its LOADED/FAILED acknowledgement actually fails below.
       });
@@ -1769,7 +2096,16 @@ export default function WaitingRoomPanel({
         throw new Error("Chưa xác minh được tài nguyên âm thanh của trận đấu.");
       }
       const currentSession = restoreRoomMatchStartSession(current.matchStart, current.participants);
-      const ack = createLoadedAckForSession(currentSession, localParticipant.participantId, readiness);
+      const offered=currentSession.manifest.gameplay.scoringVersion!==undefined;
+      const localScoringCapability=offered&&mountedControl&&reviewedPreloadTransport&&reviewedPreloadMatches(current)
+        ?mintMountedScoringCapability({read:mountedControl.scoringEvidence,current,actorId:localParticipant.participantId,transport:reviewedPreloadTransport.transport,
+          previous:preloadedScoringRef.current?.sessionKey===identityKey?preloadedScoringRef.current.capability:null}):null;
+      const scoringCapability=selectFrozenScoringVersion(currentSession.manifest,localScoringCapability,{actorId:localParticipant.participantId,phase:"preloading"});
+      if(localScoringCapability)preloadedScoringRef.current={sessionKey:identityKey,capability:localScoringCapability};
+      if(scoringCapability==="danceup-scoring-v2"&&(!approvedAudio||!reviewedPreloadMatches(current)))throw new Error("Reviewed scoring/audio capability unavailable.");
+      const ack = createLoadedAckForSession(currentSession, localParticipant.participantId, {
+        ...readiness,...(scoringCapability==="danceup-scoring-v2"?{scoringVersion:scoringCapability,scoringCapability:localScoringCapability}:{}),
+      });
       recordC3StartCheckpoint("preloading-loaded-ack-request");
       const loadedSnapshot = await submitPreloadMutation("loaded", ack);
       if (cancelled || !loadedSnapshot?.matchStart) return;
@@ -1910,7 +2246,7 @@ export default function WaitingRoomPanel({
         recordC3StartCheckpoint("qa-shared-clock-canonical-refresh-begin");
         let refreshed: RoomState | null = null;
         try {
-          refreshed = await fetchRoomSnapshot(syncOptions.roomId);
+          refreshed = mountedControl?await mountedControl.refreshStage():await fetchRoomSnapshot(syncOptions.roomId);
         } catch {
           // This extra read is advisory. The original revision CAS remains
           // authoritative if the current frozen match is still valid.
@@ -1941,7 +2277,8 @@ export default function WaitingRoomPanel({
         return;
       }
 
-      for (let attempt = 0; attempt < 3; attempt += 1) {
+      for (let attempt = 0; attempt < (mountedControl?1:3); attempt += 1) {
+        if(mountedControl&&!await mountedControl.refreshStage())throw Error("Mounted clock phase not verified.");
         const current = roomRef.current;
         const binding = current.matchStart;
         if (!binding
@@ -2179,6 +2516,16 @@ export default function WaitingRoomPanel({
     // never cancel scheduling mid-flight while keeping the attempt latch.
     const attemptKey = `${matchStartSessionKey}:${matchStartSession.startAtServerMs}`;
     if (gameplayScheduleAttemptRef.current === attemptKey) return;
+    const canonicalStartBinding=roomRef.current.matchStart;
+    const offered=canonicalStartBinding?.manifest.gameplay.scoringVersion!==undefined;
+    const scheduledScoringCapability=offered&&mountedControl&&reviewedScheduleCurrent()&&preloadedScoringRef.current?.sessionKey===matchStartSessionKey
+      ?mintMountedScoringCapability({read:mountedControl.scoringEvidence,current:roomRef.current,actorId:syncOptions.participantId,transport:prepared.transport,
+        previous:preloadedScoringRef.current.capability}):null;
+    try{selectFrozenScoringVersion(matchStartSession.manifest,scheduledScoringCapability,{actorId:syncOptions.participantId,phase:"countdown",epochMs:matchStartSession.startAtServerMs});}
+    catch{setGameplayHandoffError("Reviewed scoring capability unavailable.");return;}
+    const candidateScoringPin=sealedScoringPin(scheduledScoringCapability);
+    const retainedScoringPin=candidateScoringPin?.scoringVersion==="danceup-scoring-v2"
+      ? {...candidateScoringPin,scoringVersion:"danceup-scoring-v2" as const}:null;
     gameplayScheduleAttemptRef.current = attemptKey;
 
     const attempt = { key: attemptKey, cancelled: false };
@@ -2193,6 +2540,7 @@ export default function WaitingRoomPanel({
       session: matchStartSession,
       participantId: syncOptions.participantId,
       transport: prepared.transport,
+      scoringCapability: scheduledScoringCapability,
       estimatedServerOffsetMs: clockSyncEstimate.offsetMs,
       ...(suppressLegacyAudioWarmup ? { isCurrent: () => !abandoned() } : {}),
       // Presentation-only callback. Never mutates WebAudio/shared timing.
@@ -2244,6 +2592,7 @@ export default function WaitingRoomPanel({
       gameplayRuntimeRef.current = result.runtime;
       recordC3StartCheckpoint("shared-epoch-audio-scheduled");
       setGameplaySchedule({
+        retainedScoringPin,
         sessionKey: matchStartSessionKey,
         transport: prepared.transport,
         runtime: result.runtime,
@@ -2370,6 +2719,11 @@ export default function WaitingRoomPanel({
   const requestReady = (desiredReady: boolean) => {
     if (!syncOptions || readyAttemptRef.current || leftRoom) return;
     const participantId = syncOptions.participantId;
+    if(mountedControl){
+      const current=mountedControl.current();if(!current||current.role!=="guest")return;
+      void runServerMutation({action:"ready",expectedRevision:current.snapshot.revision,participantId,ready:desiredReady})
+        .catch(()=>{});return;
+    }
     const local = roomRef.current.participants.find(p => p.participantId === participantId);
     if (!local || local.kind !== "human" || local.role !== "guest" || roomRef.current.status !== "waiting") return;
     const attempt = {};
@@ -2418,7 +2772,7 @@ export default function WaitingRoomPanel({
   // recovery, but only the server may transfer Host after 75s without a
   // Host heartbeat; a single iOS background pause must not move authority.
   useEffect(() => {
-    if (!initialSync?.entryFlow || !syncOptions
+    if (mountedControl||!initialSync?.entryFlow || !syncOptions
       || room.status !== "waiting" || leftRoom || leaveIntentPending) return;
     let disposed = false;
     let busy = false;
@@ -2508,6 +2862,7 @@ export default function WaitingRoomPanel({
   ]);
 
   const leaveRoom = () => {
+    if(mountedControl){void mountedControl.leave();return;}
     if (entryRemovedRef.current || leaveIntentPending || leftRoom) return;
 
     if (syncOptions) {
@@ -2631,8 +2986,8 @@ export default function WaitingRoomPanel({
   };
 
   const freezeMatchForStart = () => {
-    if (!hostView || startIntentPending || frozenMatchManifest || !startGate.allowed) return;
-    if (syncOptions && (canonicalSyncRef.current?.key !== syncKey
+    if ((mountedControl&&!mountedControl.persistentRequested())||!hostView || startIntentPending || frozenMatchManifest || !startGate.allowed) return;
+    if (syncOptions && (mountedControl?!mountedControl.current():canonicalSyncRef.current?.key !== syncKey
       || canonicalSyncRef.current?.state !== "verified" || transportRef.current?.status !== "connected")) return;
     activateGameplayAudioFromGesture();
     if (!room.selectedSongId) {
@@ -2653,7 +3008,7 @@ export default function WaitingRoomPanel({
       // Both reads are fresh. Resolve metadata for the exact clicked revision
       // concurrently with the canonical GET, then reject any revision change.
       const [latest, content] = await Promise.all([
-        syncOptions ? fetchStartCanonicalSnapshot(syncOptions.roomId).then(snapshot => {
+        syncOptions ? (mountedControl?mountedControl.refreshStage().then(snapshot=>{if(!snapshot)throw Error("Mounted START phase not verified.");return snapshot;}):fetchStartCanonicalSnapshot(syncOptions.roomId)).then(snapshot => {
           recordC3StartCheckpoint("start-canonical-read-complete");
           return snapshot;
         }) : Promise.resolve(clickedRoom),
@@ -2793,6 +3148,7 @@ export default function WaitingRoomPanel({
   };
 
   const refreshSongAuthority = async (roomId: string) => {
+    if(mountedControl){const current=mountedControl.current();return !!current&&current.snapshot.roomId===roomId;}
     setSongNeedsRefresh(true);
     try {
       const current = await fetchRoomSnapshot(roomId);
@@ -2833,9 +3189,12 @@ export default function WaitingRoomPanel({
 
   const selectGoldenSong = async (songId: string, trigger: HTMLButtonElement) => {
     const current = roomRef.current;
+    const mountedOwn = mountedControl?.current();
+    const songAuthority = mountedControl
+      ? mountedOwn?.snapshot === current && mountedOwn.role === "host" && mountedOwn.actorId === syncOptions?.participantId
+      : canonicalSyncRef.current?.key === syncKey && canonicalSyncRef.current?.state === "verified" && transportRef.current?.status === "connected";
     if (!goldenEntry || !canSelectGoldenSong || !syncOptions || songPendingRef.current
-      || navigator.onLine === false || canonicalSyncRef.current?.key !== syncKey
-      || canonicalSyncRef.current?.state !== "verified" || transportRef.current?.status !== "connected"
+      || navigator.onLine === false || !songAuthority
       || current.status !== "waiting" || current.matchStart || current.roomId !== syncOptions.roomId
       || current.hostParticipantId !== syncOptions.participantId || !SONGS.some(song => song.id === songId && song.playable)) return;
 
@@ -2856,7 +3215,7 @@ export default function WaitingRoomPanel({
         actorParticipantId: current.hostParticipantId,
         songId,
       }, "Giữ nguyên trạng thái sẵn sàng.");
-      if (result.conflict || roomRef.current.selectedSongId !== songId) {
+      if (result.conflict || (mountedControl ? result.snapshot.selectedSongId : roomRef.current.selectedSongId) !== songId) {
         setSongFeedback("Phòng vừa thay đổi. Kiểm tra lại bài đang chọn.");
         return;
       }
@@ -2971,6 +3330,7 @@ export default function WaitingRoomPanel({
   };
 
   const transferHostToSelectedParticipant = () => {
+    if(mountedControl)return; // no legacy host-transfer on mounted owner
     // Only the current canonical Host may transfer in an unfrozen
     // waiting room. QA fixtures cannot produce a real host transfer.
     if (!syncOptions || !initialSync?.entryFlow || !hostView
@@ -3042,11 +3402,11 @@ export default function WaitingRoomPanel({
         && live.actorId === actorParticipantId && live.targetId === kickedId
         && !songPendingRef.current && !stagePendingRef.current && !readyAttemptRef.current
         && !preloadExitInFlightRef.current
-        && (!syncOptions || (navigator.onLine !== false && transportRef.current?.status === "connected"));
+        && (mountedControl?Boolean(mountedControl.current()):(!syncOptions || (navigator.onLine !== false && transportRef.current?.status === "connected")));
     };
     const stillWritable = () => sameWritableContext()
-      && (!syncOptions || (!activeRoomRecoveryRef.current
-        && canonicalSyncRef.current?.key === syncKey && canonicalSyncRef.current?.state === "verified"));
+      && (mountedControl?Boolean(mountedControl.current()):(!syncOptions || (!activeRoomRecoveryRef.current
+        && canonicalSyncRef.current?.key === syncKey && canonicalSyncRef.current?.state === "verified")));
     // Focus changes around the native confirmation can start the existing
     // canonical recovery. Await it, never launch/retry a recovery from Kick.
     let recoveryWaitRemainingMs = 8000;
@@ -3101,8 +3461,9 @@ export default function WaitingRoomPanel({
         return;
       }
 
-      const latest = await fetchRoomSnapshot(syncOptions.roomId);
-      if (kickContextRef.current.syncKey === syncKey && latest.roomId === syncOptions.roomId
+      const latest = mountedControl?.current()?.snapshot ?? (mountedControl?null:await fetchRoomSnapshot(syncOptions.roomId));
+      if(!latest)throw new Error("Phiên phòng chưa được xác minh.");
+      if (!mountedControl&&kickContextRef.current.syncKey === syncKey && latest.roomId === syncOptions.roomId
         && latest.revision > roomRef.current.revision) adoptServerSnapshot(latest);
       if ((!stillWritable() && !(await awaitExistingVerification())) || !stillWritable()
         || kickIntentKey(latest, actorParticipantId, kickedId) !== intent
@@ -3159,12 +3520,27 @@ export default function WaitingRoomPanel({
       state.reviewedAudio.durationMs===resultWitness.reviewedAudio.durationMs
       ? state.returnedCurrentParticipantIds.filter(id=>id!==resultWitness.actorParticipantId &&
         matchStartSession.manifest.participants.some(p=>p.kind==="human"&&p.participantId===id)) : undefined;
+    // Only reuse existing local portraits matching the exact frozen character look and room.
+    const resultsPortraits = portraits?.roomId === matchStartSession.manifest.roomId
+      ? Object.fromEntries(matchStartSession.manifest.participants.flatMap((member): [string, string][] => {
+        const look = waitingRoomPortraitKey(member);
+        const src = look ? portraits.byLook.get(look) : undefined;
+        return src ? [[member.participantId, src]] : [];
+      })) : undefined;
+    const canonicalScoringPin=room.matchStart?deriveCanonicalFrozenScoringPin(room.matchStart,room.roomId):null;
     return (
       <LiveMultiplayerGameplay
+        rankOwner={mountedControl?.rankOwner}
+        retainedScheduledScoringPin={gameplaySchedule.retainedScoringPin}
+        verifiedScoringPin={canonicalScoringPin?.scoringVersion==="danceup-scoring-v2"?{...canonicalScoringPin,scoringVersion:"danceup-scoring-v2"}:null}
+        resultsPortraits={resultsPortraits}
         verifiedReturnedPeerIds={verifiedReturnedPeerIds}
         resultsTrack={{ songId: content.songId, title: frozenSong?.title }}
         resultsReturn={resultWitness ? {
-          onNaturalEnd: () => resultsReturn.observeNaturalEnd(resultWitness),
+          onNaturalEnd: () => {
+            playingLifecycleRef.current?.observeInvalidation();
+            return resultsReturn.observeNaturalEnd(resultWitness);
+          },
           onReturnIntent: () => resultsReturn.requestReturn(resultWitness),
         } : undefined}
         manifest={matchStartSession.manifest}
@@ -3529,7 +3905,7 @@ export default function WaitingRoomPanel({
                   <button onClick={() => playerAction("Xem đồ")} type="button">◆ <span>Xem đồ</span></button>
                   <button onClick={() => playerAction("Thông tin")} type="button">▤ <span>Thông tin</span></button>
                   <button onClick={() => playerAction("Chat riêng")} type="button">● <span>Chat riêng</span></button>
-                  {hostView && initialSync?.entryFlow && room.status === "waiting"
+                  {!mountedControl&&hostView && initialSync?.entryFlow && room.status === "waiting"
                     && !frozenMatchManifest && selectedParticipant.kind === "human"
                     && selectedParticipant.role === "guest" && (
                     <button

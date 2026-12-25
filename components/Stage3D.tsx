@@ -10,6 +10,7 @@ import type { CharacterPresentation, CharacterPresentationEvent } from "./charac
 import { frozenStageActorIdentityKey, resolveM3Stage3dAvatar } from "./character/m3-stage3d-qa-gate";
 import { ensembleSafeVerticalFov, ensemblePosition, initialEnsembleOrder, updateEnsembleOrder, type GameplayEnsemble, type EnsembleScores } from "./character/gameplay-ensemble";
 import type { EnsembleActorIdentity } from "./character/gameplay-ensemble";
+import { gameplayPortraitLookKey,renderGameplayActorPortrait,type GameplayPortraitRequest } from "./multiplayer/waiting-room-portrait";
 import { REMOTE_JUDGEMENT_WINDOW_MS } from "../multiplayer/remote-judgement";
 import type { AvatarSnapshot } from "../multiplayer/types";
 import { CHARACTER_STAGE_POSITION, getCharacterCameraFrame } from "./character/framing";
@@ -185,6 +186,7 @@ type Stage3DProps = {
   m3FrozenReleaseVersion?: number;
   ensemble?: GameplayEnsemble;
   ensembleScores?: EnsembleScores;
+  resultsPortraitCapture?: GameplayPortraitRequest;
   matchCameraMode?: MatchCameraMode;
   verifiedReturnedPeerIds?: readonly string[];
   remotePresentationDispatchRef?: { current: ((id: string, event: CharacterPresentationEvent) => void) | null };
@@ -215,6 +217,7 @@ export default function Stage3D({
   m3FrozenReleaseVersion,
   ensemble,
   ensembleScores,
+  resultsPortraitCapture,
   matchCameraMode,
   verifiedReturnedPeerIds,
   remotePresentationDispatchRef,
@@ -240,6 +243,8 @@ export default function Stage3D({
   const ensembleKey = ensemble ? JSON.stringify([ensemble.key, ensemble.localParticipantId]) : null;
   const ensembleRef = useRef(ensemble);
   ensembleRef.current = ensemble;
+  const portraitCaptureRef=useRef(resultsPortraitCapture);
+  portraitCaptureRef.current=resultsPortraitCapture;
   const ensembleScoresRef = useRef(ensembleScores);
   ensembleScoresRef.current = ensembleScores;
   const ensembleActorsRef = useRef(new Map<string, CharacterPresentation>());
@@ -712,7 +717,8 @@ export default function Stage3D({
         entry.head=findActorHead(actor.root);
         if (entry.head) {
           try {
-            entry.label = createEnsembleName(identity.displayName, identity.participantId === frozenEnsemble?.localParticipantId);
+            const name = identity.accountLevel === undefined ? identity.displayName : `Lv.${identity.accountLevel} ${identity.displayName}`;
+            entry.label = createEnsembleName(name, identity.participantId === frozenEnsemble?.localParticipantId);
             stage.add(entry.label);
           } catch {
             if(entry.label){stage.remove(entry.label);entry.label.material.map?.dispose();entry.label.material.dispose();entry.label=null;}
@@ -897,6 +903,30 @@ export default function Stage3D({
     let cameraIntroOriginSongMs = 0;
     let raf = 0;
     let renderFailed=false;
+    let portraitInFlight=false,nextPortraitAt=0;
+    const portraitAttempts=new Set<string>();
+    const captureMissingResultsPortrait=()=>{
+      const request=portraitCaptureRef.current;
+      if(!request?.active||!frozenEnsemble||frozenEnsemble.error||ensembleFailed||disposed||renderFailed||document.hidden||isPlayingRef.current
+        ||request.matchId!==cinematicMatchId||request.ensembleKey!==frozenEnsemble.key||ensembleRef.current?.key!==frozenEnsemble.key
+        ||portraitInFlight||performance.now()<nextPortraitAt)return;
+      for(const identity of frozenEnsemble.actors){
+        const id=identity.participantId,entry=ensembleEntries.get(id),look=gameplayPortraitLookKey(frozenEnsemble.key,identity);
+        if(!entry?.ready||entry.returned||!entry.actor.root.visible||!entry.head||portraitAttempts.has(id)||request.missing[id]!==look)continue;
+        portraitAttempts.add(id);portraitInFlight=true;
+        const actor=entry.actor,scope=request.scopeKey;
+        void renderGameplayActorPortrait(renderer,scene,actor.root,entry.head).then(src=>{
+          const latest=portraitCaptureRef.current;
+          if(!src||disposed||renderFailed||document.hidden||isPlayingRef.current||!latest?.active||latest.scopeKey!==scope
+            ||latest.matchId!==cinematicMatchId||latest.ensembleKey!==frozenEnsemble.key||ensembleRef.current?.key!==frozenEnsemble.key
+            ||latest.missing[id]!==look||ensembleEntries.get(id)!==entry||entry.actor!==actor||entry.returned)return;
+          latest.onCapture(scope,id,look,src);
+        }).catch(()=>{/* Actual capture unavailable: truthful initials. */}).finally(()=>{
+          portraitInFlight=false;nextPortraitAt=performance.now()+150;
+        });
+        break;
+      }
+    };
     const reportRenderFailure=()=>{
       if(disposed||renderFailed)return;
       renderFailed=true; cancelAnimationFrame(raf); raf=0;
@@ -1032,6 +1062,9 @@ export default function Stage3D({
         host.dataset.stageFirstReadyFrameMs = String(Math.round(performance.now() - presentationInitAt));
         onPresentationReadyRef.current?.();
       }
+      // Best-effort Results-only work AFTER actual main frame, never on song
+      // clock/START path or beat-critical gameplay.
+      captureMissingResultsPortrait();
       if (diagnostics) diagnostics.frame(diagnosticFrameStart, performance.now() - diagnosticFrameStart);
       scheduleFrame();
     };

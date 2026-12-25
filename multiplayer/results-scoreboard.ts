@@ -1,0 +1,77 @@
+import type { MatchManifest } from "./types";
+import type { LiveScoreSnapshot } from "./live-score";
+
+/** Non-economic client-reported terminal presentation only. Never rank or settle from this. */
+export type ProvisionalTerminal = Readonly<{ score: number; lastResolvedTurn: number }>;
+export type TerminalResults = Readonly<{ scopeKey: string; byParticipant: Readonly<Record<string, ProvisionalTerminal>> }>;
+export const emptyTerminalResults = (scopeKey: string): TerminalResults =>
+  Object.freeze({ scopeKey, byParticipant: Object.freeze({}) });
+const own = (value: object, key: string) => Object.prototype.hasOwnProperty.call(value, key);
+const validScore = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
+/** Caller has already accepted this exact scoped cumulative event via acceptLiveScoreSnapshot.
+ * Freeze the FIRST accepted END, independently of live-score repairs and formation. */
+export function latchFirstAcceptedTerminal(
+  previous: TerminalResults, scopeKey: string, accepted: LiveScoreSnapshot,
+): TerminalResults {
+  const current = previous.scopeKey === scopeKey ? previous : emptyTerminalResults(scopeKey);
+  const id = accepted.participantId;
+  if (accepted.audioEnded !== true || !validScore(accepted.stats.score) || own(current.byParticipant, id)) return current;
+  return Object.freeze({
+    scopeKey,
+    byParticipant: Object.freeze({
+      ...current.byParticipant,
+      [id]: Object.freeze({ score: accepted.stats.score, lastResolvedTurn: accepted.lastResolvedTurn }),
+    }),
+  });
+}
+
+export type ResultsRankingStatus = "pending" | "unranked" | "final";
+type ResultsScoreRowIdentity = Readonly<{
+  participantId: string; displayName: string; local: boolean; returned: boolean;
+}>;
+export type UnrankedResultsScoreRow = ResultsScoreRowIdentity & Readonly<{
+  score: number | null; status: "local" | "provisional" | "pending"; rank: null;
+}>;
+export type FinalResultsScoreRow = ResultsScoreRowIdentity & Readonly<{
+  score: number; status: "final"; rank: number;
+}>;
+export type ResultsScoreRow = UnrankedResultsScoreRow | FinalResultsScoreRow;
+
+/** Actual frozen human roster only, shown in manifest order (NOT rank order).
+ * No authority for rank or economy exists in the current data contract. */
+export function projectUnrankedResults(input: {
+  manifest: Pick<MatchManifest, "participants">;
+  localParticipantId: string;
+  localNaturalScore: number;
+  scopeKey: string;
+  terminal: TerminalResults;
+  verifiedReturnedPeerIds: readonly string[];
+}): readonly UnrankedResultsScoreRow[] {
+  const participants = input.manifest.participants.filter(participant => participant.kind === "human");
+  if (!participants.some(p => p.participantId === input.localParticipantId) ||
+    participants.some(p => !p.participantId?.trim() || !p.displayName?.trim()) ||
+    new Set(participants.map(p => p.participantId)).size !== participants.length) return [];
+  const terminal = input.terminal.scopeKey === input.scopeKey ? input.terminal.byParticipant : {};
+  const returned = new Set(input.verifiedReturnedPeerIds);
+  return Object.freeze(participants.map(participant => {
+    const id = participant.participantId;
+    const local = id === input.localParticipantId;
+    const peer = own(terminal, id) ? terminal[id] : null;
+    const score = local
+      ? validScore(input.localNaturalScore) ? input.localNaturalScore : null
+      : peer && validScore(peer.score) ? peer.score : null;
+    return Object.freeze({
+      participantId: id, displayName: participant.displayName, local, score,
+      status: score === null ? "pending" as const : local ? "local" as const : "provisional" as const,
+      returned: !local && returned.has(id), rank: null,
+    });
+  }));
+}
+
+/** Only existing locally captured PNG portraits enter this UI. Unknown look stays initials. */
+export function isCapturedPortrait(value: unknown): value is string {
+  return typeof value === "string" && value.length <= 200000
+    && /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(value);
+}

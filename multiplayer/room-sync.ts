@@ -62,7 +62,7 @@ function validMatchStartBinding(room: RoomState) {
   if (binding.manifest?.manifestVersion !== 1
     || binding.manifest.matchId !== binding.matchId
     || binding.manifest.roomId !== room.roomId
-    || binding.manifest.roomRevision !== binding.roomRevision) {
+    || binding.manifest.roomRevision !== binding.roomRevision||!validScoringMarker(binding)) {
     return false;
   }
 
@@ -82,6 +82,14 @@ function validMatchStartBinding(room: RoomState) {
     if (participant.kind === "bot" && participant.loadState !== "loaded") return false;
     return room.status === "preloading" || participant.loadState === "loaded";
   });
+}
+
+function validScoringMarker(binding:NonNullable<RoomState["matchStart"]>):boolean{
+  const g=binding.manifest.gameplay;
+  if(!g||typeof g!=="object")return false;
+  if(!("scoringVersion" in g))return true;
+  return Object.prototype.hasOwnProperty.call(g,"scoringVersion")&&g.scoringVersion==="danceup-scoring-v2"
+    &&isReviewedAudioIdentity(binding.reviewedAudio);
 }
 
 function hasReviewedAudioField(binding: unknown): boolean {
@@ -114,7 +122,7 @@ function validStrictMatchStartBinding(room: RoomState) {
   if (binding.manifest?.manifestVersion !== 1
     || binding.manifest.matchId !== binding.matchId
     || binding.manifest.roomId !== room.roomId
-    || binding.manifest.roomRevision !== binding.roomRevision) {
+    || binding.manifest.roomRevision !== binding.roomRevision||!validScoringMarker(binding)) {
     return false;
   }
 
