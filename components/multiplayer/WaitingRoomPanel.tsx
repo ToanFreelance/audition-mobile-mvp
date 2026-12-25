@@ -1102,9 +1102,9 @@ function LegacyWaitingRoomPanel({
       }
     };
 
-    const refreshCanonicalRoom = () => {
+    const refreshCanonicalRoom = (hint=false) => {
       if (canonicalRefreshPromise) return canonicalRefreshPromise;
-      if(mountedStage)return mountedStage.refresh().then(result=>{
+      if(mountedStage)return (hint?mountedStage.refreshHint():mountedStage.refresh()).then(result=>{
         if(!result||disposed)throw Error("Mounted phase not verified.");
         return result.snapshot;
       });
@@ -1253,13 +1253,13 @@ function LegacyWaitingRoomPanel({
 
           if (event.payload.kind === "room-revision") {
             if (event.payload.roomRevision > roomRef.current.revision) {
-              void refreshCanonicalRoom().catch(syncError);
+              void refreshCanonicalRoom(true).catch(syncError);
             }
             return;
           }
 
           if (event.payload.kind !== "server-room-snapshot") return;
-          if(mountedStage){void refreshCanonicalRoom().catch(syncError);return;}
+          if(mountedStage){void refreshCanonicalRoom(true).catch(syncError);return;}
           const result = applyServerRoomSnapshot(roomRef.current, event.senderParticipantId, event.payload);
           if (!result.accepted) {
             if (result.reason !== "stale-revision") {
@@ -2170,6 +2170,25 @@ function LegacyWaitingRoomPanel({
     currentReviewedIdentity?.durationMs,
     currentReviewedIdentity?.audioVersion,
   ]);
+
+  // Own confirmed LOADED must not depend on a lossy peer notification to
+  // observe the original signed Countdown. Narrow read-only acquisition,
+  // scoped to this preload and visible document; no epoch or lease mutation.
+  const ownCountdownAcquisition=Boolean(mountedControl&&syncOptions&&room.status==="preloading"&&matchStartSessionKey
+    &&room.participants.some(p=>p.participantId===syncOptions.participantId&&p.kind==="human"&&p.loadState==="loaded"));
+  useEffect(()=>{
+    if(!mountedControl||!ownCountdownAcquisition||!matchStartSessionKey)return;
+    let stopped=false,controller:AbortController|null=null,interval:number|null=null;
+    const tick=()=>{
+      if(stopped||controller||document.visibilityState!=="visible"||navigator.onLine===false)return;
+      const c=new AbortController();controller=c;const timeout=window.setTimeout(()=>c.abort(),12_000);
+      void mountedControl.acquireCountdown(c.signal).catch(()=>null).finally(()=>{window.clearTimeout(timeout);if(controller===c)controller=null;});
+    };
+    const pause=()=>{if(interval!==null){window.clearInterval(interval);interval=null;}controller?.abort();};
+    const visible=()=>{if(document.visibilityState!=="visible"){pause();return;}if(!stopped&&interval===null){tick();interval=window.setInterval(tick,2_000);}};
+    document.addEventListener("visibilitychange",visible);visible();
+    return()=>{stopped=true;document.removeEventListener("visibilitychange",visible);pause();};
+  },[mountedControl,ownCountdownAcquisition,matchStartSessionKey]);
 
   // D01: an NTP sample belongs to the frozen match + participant,
   // NOT to Realtime connection status, RoomState phase or clockSyncState.

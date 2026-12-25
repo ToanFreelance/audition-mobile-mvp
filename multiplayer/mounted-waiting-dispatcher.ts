@@ -35,7 +35,7 @@ export type MountedPanelControlPort<S extends Snapshot>={
  renderCurrent:()=>{snapshot:S;actorId:string;role:"host"|"guest"}|null;
  observationOnlyPlaying:()=>boolean;
  persistentRequested:()=>boolean;
- registerStage:(consumer:MountedStageConsumer<S>)=>(Omit<StageLease<S>,"accept">&{observeLoss:()=>void})|null;
+ registerStage:(consumer:MountedStageConsumer<S>)=>(Omit<StageLease<S>,"accept">&{observeLoss:()=>void;refreshHint:StageLease<S>["refresh"]})|null;
  control:(payload:Record<string,unknown>)=>Promise<S|null>;
  playingRecoveryPending:()=>boolean;
  recoverPlaying:()=>Promise<S|null>;
@@ -50,6 +50,7 @@ export type MountedPanelControlPort<S extends Snapshot>={
  readNaturalResult:(scope:NaturalResultReadScope,signal:AbortSignal)=>Promise<NaturalResultReadResponse|null>;
  mutateNaturalResult:(scope:ResultsReturnScope,action:"results-report"|"results-return"|"results-reconcile",incarnation:string,expectedRevision:number,requestId:string,signal:AbortSignal)=>Promise<ReturnType<typeof parseResultsReturnResponse>>;
  refreshStage:()=>Promise<S|null>;
+ acquireCountdown:(signal:AbortSignal)=>Promise<S|null>;
  exitPreload:(payload:Record<string,unknown>)=>Promise<"waiting"|"left"|null>;
  reconcilePreloadExit:()=>Promise<void>;
 };
@@ -315,6 +316,7 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
  let stageRegistration:StageLease<S>|null=null;
  let stageBusy=false,readyAwaiting=false,playingAwaiting=false,persistentRevoked=false,waitingOriginal:MountedControlRequest|null=null;
  let stageRead:ReturnType<StageLease<S>["refresh"]>|null=null;
+ let dirtyStageHint:StageLease<S>|null=null;
  let nextPlayingRecoveryAt=0;
  const activeMutation=createMountedActiveMutation<S>({
    pin:()=>bindingCurrent(seeded,seeded)?owner.observedPin():null,
@@ -390,11 +392,77 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
  // Render proof is independent from temporary background read occupancy.
  const authorityAvailable=()=>!core.controlsBlocked()&&!activeMutation.blocked()&&!waitingOriginal&&bindingCurrent(seeded,seeded);
  const available=()=>authorityAvailable()&&!stageBusy&&!readyAwaiting&&!playingAwaiting;
- const refreshRegistered=(registered:StageLease<S>)=>{
-   if(!available()||stageRegistration!==registered)return Promise.resolve(null);
+ const sameRegistered=(registered:StageLease<S>)=>bindingCurrent(seeded,seeded)&&stageRegistration===registered&&registered.current();
+ const trackStageRead=(registered:StageLease<S>,read:()=>ReturnType<StageLease<S>["refresh"]>)=>{
    stageBusy=true;
-   const pending=registered.refresh().finally(()=>{if(stageRead===pending){stageRead=null;stageBusy=false;}});
+   const pending=read().finally(()=>{
+     if(stageRead!==pending)return;
+     stageRead=null;stageBusy=false;
+     const dirty=dirtyStageHint;dirtyStageHint=null;
+     // Only a same-owner read hint during occupied read is retained. Never
+     // queue a mutation, cross an owner fence or refresh while hidden.
+     if(dirty===registered&&sameRegistered(registered)&&available()&&document.visibilityState==="visible")
+       deferDirtyStageRead(registered);
+   });
    stageRead=pending;return pending;
+ };
+ const refreshRegistered=(registered:StageLease<S>,hint=false)=>{
+   if(!sameRegistered(registered))return Promise.resolve(null);
+   if(stageRead){if(hint)dirtyStageHint=registered;return stageRead;}
+   if(!available())return Promise.resolve(null);
+   return hint?boundedHintRefresh(registered):trackStageRead(registered,()=>registered.refresh());
+ };
+ let dirtyStageDrainTimer:ReturnType<typeof setTimeout>|null=null;
+ const deferDirtyStageRead=(registered:StageLease<S>)=>{
+   if(dirtyStageDrainTimer!==null)return;
+   // A macrotask gives the fulfilled read's waiting continuations first
+   // chance to claim their normal mutation fence. Never queue behind one.
+   dirtyStageDrainTimer=setTimeout(()=>{
+     dirtyStageDrainTimer=null;
+     if(sameRegistered(registered)&&available()&&document.visibilityState==="visible")
+       void boundedHintRefresh(registered).catch(()=>{});
+   },0);
+ };
+ const boundedHintRefresh=(registered:StageLease<S>)=>{
+   if(!sameRegistered(registered)||!available()||document.visibilityState!=="visible")return Promise.resolve(null);
+   const origin=persistentStage.state();if(!origin)return Promise.resolve(null);
+   const controller=new AbortController(),signal=controller.signal;
+   const cancelled=new Promise<null>(resolve=>signal.addEventListener("abort",()=>resolve(null),{once:true}));
+   const deadline=setTimeout(()=>controller.abort(),12_000);
+   const visibilityChanged=()=>{if(document.visibilityState!=="visible")controller.abort();};
+   if(typeof document.addEventListener==="function")document.addEventListener("visibilitychange",visibilityChanged);
+   const current=()=>!signal.aborted&&document.visibilityState==="visible"&&sameRegistered(registered)
+     &&persistentStage.state()===origin&&authorityAvailable()&&!readyAwaiting&&!playingAwaiting;
+   const run=async()=>{
+     const fresh=await phaseReader.readScoped(signal);
+     return fresh&&current()&&registered.accept(fresh)?fresh:null;
+   };
+   return trackStageRead(registered,()=>Promise.race([run(),cancelled])).finally(()=>{
+     controller.abort();clearTimeout(deadline);
+     if(typeof document.removeEventListener==="function")document.removeEventListener("visibilitychange",visibilityChanged);
+   });
+ };
+ const acquireCountdown=async(signal:AbortSignal):Promise<S|null>=>{
+   const registered=stageRegistration,origin=persistentStage.state(),socket=registered?.verifiedSocket();
+   if(!registered||!origin||!socket||!available()||signal.aborted||document.visibilityState!=="visible"
+     ||origin.proof.phase!=="preloading"||origin.proof.match?.epochMs!==null
+     ||!origin.snapshot.participants.some(p=>p.participantId===seeded.actorId&&p.kind==="human"&&p.role===origin.proof.role&&(p as {loadState?:unknown}).loadState==="loaded"))return null;
+   const current=()=>!signal.aborted&&document.visibilityState==="visible"&&sameRegistered(registered)
+     &&registered.verifiedSocket()===socket&&persistentStage.state()===origin&&authorityAvailable()&&!readyAwaiting&&!playingAwaiting;
+   let cancel:()=>void=()=>{};
+   const cancelled=new Promise<null>(resolve=>{cancel=()=>resolve(null);signal.addEventListener("abort",cancel,{once:true});});
+   const run=async()=>{
+     const fresh=await phaseReader.readScoped(signal);if(!fresh||!current())return null;
+     const a=origin.proof,b=fresh.proof;
+     // Exact same frozen owner/content. No cross-session/epoch adoption and
+     // no lease renewal here; existing signed server pulse owns eligibility.
+     if(b.revision<a.revision||!sameMountedPhase({...a,revision:b.revision,phase:b.phase,match:b.match,allLoaded:b.allLoaded},b)
+       ||!a.match||!b.match||a.match.matchId!==b.match.matchId||a.match.roomRevision!==b.match.roomRevision||a.match.startRevision!==b.match.startRevision
+       ||(b.phase!=="preloading"&&b.phase!=="countdown"&&b.phase!=="playing"))return null;
+     return registered.accept(fresh)?fresh:null;
+   };
+   try{const fresh=await trackStageRead(registered,()=>Promise.race([run(),cancelled]));return fresh?.snapshot??null;}
+   finally{signal.removeEventListener("abort",cancel);}
  };
 
  // One visible cadence per mounted document owner; never use transport state
@@ -627,7 +695,7 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
      if(!observer){stageRegistration=null;registered.release();return null;}
      // Refresh coalesced by the stage, but sharing the mutation fence. No
      // concurrent waiting/active write or externally supplied adoption.
-     const lease:Omit<StageLease<S>,"accept">&{observeLoss:()=>void}={current:registered.current,verifiedSocket:registered.verifiedSocket,observeLoss:()=>observer.observeLoss(),refresh:()=>refreshRegistered(registered),release:()=>{if(stageRegistration===registered){stageRegistration=null;observer.invalidate();if(playingObserver===observer)playingObserver=null;registered.release();stopEligibilityPulse();}}};
+     const lease:Omit<StageLease<S>,"accept">&{observeLoss:()=>void;refreshHint:StageLease<S>["refresh"]}={current:registered.current,verifiedSocket:registered.verifiedSocket,observeLoss:()=>observer.observeLoss(),refresh:()=>refreshRegistered(registered),refreshHint:()=>refreshRegistered(registered,true),release:()=>{if(stageRegistration===registered){stageRegistration=null;dirtyStageHint=null;observer.invalidate();if(playingObserver===observer)playingObserver=null;registered.release();stopEligibilityPulse();}}};
      return lease;
    },
    playingRecoveryPending:()=>activeMutation.retainedPlayingPayload()!==null,
@@ -812,6 +880,7 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
      if(result&&bindingCurrent(seeded,seeded))input.publish({kind:"unknown"},result);
    },
    refreshStage:async()=>stageRegistration?(await refreshRegistered(stageRegistration))?.snapshot??null:null,
+   acquireCountdown,
  };
  stopEligibilityPulse=stopPulse;
  eligibilityPulse.start();
