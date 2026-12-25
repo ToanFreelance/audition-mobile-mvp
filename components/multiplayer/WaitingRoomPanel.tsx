@@ -1988,14 +1988,16 @@ function LegacyWaitingRoomPanel({
     const submitPreloadMutation = (
       action: PreloadCasAction,
       ack?: ReturnType<typeof createLoadedAckForSession>,
+      verifiedLoadedSnapshot?: RoomState,
     ) => {
       if(mountedControl)return (async()=>{
         if(cancelled)throw Error("Mounted preload canceled.");
-        const current=await mountedControl.refreshStage();
+        const current=verifiedLoadedSnapshot??await mountedControl.refreshStage();
         if(!current||cancelled||current.status!=="preloading"||current.matchStart?.matchId!==identity.matchId
           ||current.matchStart.roomRevision!==identity.roomRevision||current.matchStart.startRevision!==identity.startRevision)throw Error("Mounted preload phase not verified.");
-        if(action==="loaded"&&(!ack||!reviewedPreloadMatches(current)||current.revision!==roomRef.current.revision))
+        if(action==="loaded"&&(!ack||!reviewedPreloadMatches(current)||current!==roomRef.current))
           throw Error("Reviewed audio binding changed before mounted LOADED.");
+        if(action==="loaded"&&current.participants.some(p=>p.participantId===localParticipant.participantId&&p.loadState==="loaded"))return current;
         const result=await runServerMutation({action,expectedRevision:current.revision,actorParticipantId:localParticipant.participantId,
           matchId:identity.matchId,roomRevision:identity.roomRevision,startRevision:identity.startRevision,...(ack?{ack}:{})});
         return result.snapshot;
@@ -2085,8 +2087,14 @@ function LegacyWaitingRoomPanel({
       }
 
       if (cancelled) return;
+      const offered=roomRef.current.matchStart?.manifest.gameplay.scoringVersion!==undefined;
+      const freshScoring=offered&&mountedControl?await mountedControl.refreshScoringEvidence():null;
+      if(cancelled)return;
       const current = roomRef.current;
       if (!current.matchStart || current.status !== "preloading") return;
+      if(offered&&(!freshScoring||freshScoring.snapshot!==current
+        ||current.matchStart.matchId!==identity.matchId||current.matchStart.roomRevision!==identity.roomRevision
+        ||current.matchStart.startRevision!==identity.startRevision))throw new Error("PRELOAD · Chưa xác minh được quyền và cấu hình điểm của trận.");
       if (suppressLegacyAudioWarmup && !reviewedPreloadMatches(current)) {
         throw new Error("Reviewed audio binding changed.");
       }
@@ -2096,10 +2104,13 @@ function LegacyWaitingRoomPanel({
         throw new Error("Chưa xác minh được tài nguyên âm thanh của trận đấu.");
       }
       const currentSession = restoreRoomMatchStartSession(current.matchStart, current.participants);
-      const offered=currentSession.manifest.gameplay.scoringVersion!==undefined;
-      const localScoringCapability=offered&&mountedControl&&reviewedPreloadTransport&&reviewedPreloadMatches(current)
-        ?mintMountedScoringCapability({read:mountedControl.scoringEvidence,current,actorId:localParticipant.participantId,transport:reviewedPreloadTransport.transport,
+      const localScoringCapability=offered&&mountedControl&&freshScoring&&reviewedPreloadTransport&&reviewedPreloadMatches(current)
+        ?mintMountedScoringCapability({read:()=>{
+          const live=mountedControl.scoringEvidence();
+          return live?.snapshot===freshScoring.snapshot&&live.proof===freshScoring.proof?live:null;
+        },current,actorId:localParticipant.participantId,transport:reviewedPreloadTransport.transport,
           previous:preloadedScoringRef.current?.sessionKey===identityKey?preloadedScoringRef.current.capability:null}):null;
+      if(offered&&!localScoringCapability)throw new Error("PRELOAD · Cấu hình điểm hoặc âm thanh đã kiểm duyệt không còn khớp.");
       const scoringCapability=selectFrozenScoringVersion(currentSession.manifest,localScoringCapability,{actorId:localParticipant.participantId,phase:"preloading"});
       if(localScoringCapability)preloadedScoringRef.current={sessionKey:identityKey,capability:localScoringCapability};
       if(scoringCapability==="danceup-scoring-v2"&&(!approvedAudio||!reviewedPreloadMatches(current)))throw new Error("Reviewed scoring/audio capability unavailable.");
@@ -2107,7 +2118,7 @@ function LegacyWaitingRoomPanel({
         ...readiness,...(scoringCapability==="danceup-scoring-v2"?{scoringVersion:scoringCapability,scoringCapability:localScoringCapability}:{}),
       });
       recordC3StartCheckpoint("preloading-loaded-ack-request");
-      const loadedSnapshot = await submitPreloadMutation("loaded", ack);
+      const loadedSnapshot = await submitPreloadMutation("loaded", ack, freshScoring?.snapshot);
       if (cancelled || !loadedSnapshot?.matchStart) return;
       if (suppressLegacyAudioWarmup && (!reviewedPreloadMatches(loadedSnapshot)
         || !reviewedPreloadMatches(roomRef.current))) throw new Error("Reviewed audio binding changed.");
@@ -2518,14 +2529,6 @@ function LegacyWaitingRoomPanel({
     if (gameplayScheduleAttemptRef.current === attemptKey) return;
     const canonicalStartBinding=roomRef.current.matchStart;
     const offered=canonicalStartBinding?.manifest.gameplay.scoringVersion!==undefined;
-    const scheduledScoringCapability=offered&&mountedControl&&reviewedScheduleCurrent()&&preloadedScoringRef.current?.sessionKey===matchStartSessionKey
-      ?mintMountedScoringCapability({read:mountedControl.scoringEvidence,current:roomRef.current,actorId:syncOptions.participantId,transport:prepared.transport,
-        previous:preloadedScoringRef.current.capability}):null;
-    try{selectFrozenScoringVersion(matchStartSession.manifest,scheduledScoringCapability,{actorId:syncOptions.participantId,phase:"countdown",epochMs:matchStartSession.startAtServerMs});}
-    catch{setGameplayHandoffError("Reviewed scoring capability unavailable.");return;}
-    const candidateScoringPin=sealedScoringPin(scheduledScoringCapability);
-    const retainedScoringPin=candidateScoringPin?.scoringVersion==="danceup-scoring-v2"
-      ? {...candidateScoringPin,scoringVersion:"danceup-scoring-v2" as const}:null;
     gameplayScheduleAttemptRef.current = attemptKey;
 
     const attempt = { key: attemptKey, cancelled: false };
@@ -2536,7 +2539,25 @@ function LegacyWaitingRoomPanel({
       || (suppressLegacyAudioWarmup && (activeAudioScheduleAttemptRef.current !== attempt
         || !reviewedScheduleCurrent()));
     let scheduledRuntime: MultiplayerGameplayRuntime | null = null;
-    void scheduleMultiplayerAudioGameplay({
+    let retainedScoringPin:ScheduledGameplay["retainedScoringPin"]=null;
+    void (async()=>{
+      const freshScoring=offered&&mountedControl?await mountedControl.refreshScoringEvidence():null;
+      if(abandoned())return null;
+      const previous=preloadedScoringRef.current;
+      if(offered&&(!freshScoring||freshScoring.snapshot!==roomRef.current||!reviewedScheduleCurrent()
+        ||previous?.sessionKey!==matchStartSessionKey))throw new Error("COUNTDOWN · Chưa xác minh được quyền và cấu hình điểm của trận.");
+      const scheduledScoringCapability=offered&&mountedControl&&freshScoring&&previous
+        ?mintMountedScoringCapability({read:()=>{
+          const live=mountedControl.scoringEvidence();
+          return live?.snapshot===freshScoring.snapshot&&live.proof===freshScoring.proof?live:null;
+        },current:roomRef.current,actorId:syncOptions.participantId,transport:prepared.transport,
+          previous:previous.capability}):null;
+      if(offered&&!scheduledScoringCapability)throw new Error("COUNTDOWN · Cấu hình điểm hoặc âm thanh đã kiểm duyệt không còn khớp.");
+      selectFrozenScoringVersion(matchStartSession.manifest,scheduledScoringCapability,{actorId:syncOptions.participantId,phase:"countdown",epochMs:matchStartSession.startAtServerMs});
+      const candidateScoringPin=sealedScoringPin(scheduledScoringCapability);
+      retainedScoringPin=candidateScoringPin?.scoringVersion==="danceup-scoring-v2"
+        ?{...candidateScoringPin,scoringVersion:"danceup-scoring-v2" as const}:null;
+      return scheduleMultiplayerAudioGameplay({
       session: matchStartSession,
       participantId: syncOptions.participantId,
       transport: prepared.transport,
@@ -2569,7 +2590,9 @@ function LegacyWaitingRoomPanel({
           matchId: matchStartSession.matchId, startRevision: matchStartSession.startRevision,
           event: accepted }).catch(() => { /* Never queue or replay an expired judgement. */ });
       } },
-    }).then(result => {
+      });
+    })().then(result => {
+      if(!result)return;
       if (abandoned()) {
         result.runtime?.stop();
         // If this attempt scheduled a source after a true match change or

@@ -39,6 +39,7 @@ export type MountedPanelControlPort<S extends Snapshot>={
  leave:()=>Promise<boolean>;
  // Current exact mounted canonical phase evidence; not a new read or authority issuer.
  scoringEvidence:()=>{snapshot:S;proof:ActiveAdmissionProof;actorId:string}|null;
+ refreshScoringEvidence:()=>Promise<{snapshot:S;proof:ActiveAdmissionProof;actorId:string}|null>;
  // Signed phase read does not mint stage/transport authority.
  readActivePhase:()=>Promise<{snapshot:S;proof:ActiveAdmissionProof}|null>;
  /** Dormant read-only terminal rank owner; no room mutation or new admission. */
@@ -502,17 +503,36 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
      return sameRankOwner(after,before)&&sameRankOwner(signed,before)?before:null;
    },
  });
+ // Scoring proof reads do not compete with the same registered read-only
+ // stage refresh. They still require the exact verified stage and ACK owner.
+ const scoringReadAvailable=()=>authorityAvailable()&&!readyAwaiting&&(!stageBusy||stageRead!==null);
+ const scoringEvidence=()=>{
+   const phase=persistentStage.state(),own=renderCurrent();
+   return scoringReadAvailable()&&stageRegistration?.verifiedSocket()&&phase&&own?.snapshot===phase.snapshot
+     &&own.actorId===seeded.actorId&&own.role===phase.proof.role
+     ?{snapshot:phase.snapshot,proof:phase.proof,actorId:seeded.actorId}:null;
+ };
+ const refreshScoringEvidence=async()=>{
+   const registered=stageRegistration,prior=scoringEvidence(),socket=registered?.verifiedSocket();
+   if(!registered||!prior||!socket||prior.proof.match===null||prior.proof.phase==="waiting")return null;
+   // Coalesce the exact read only, never wait on an unknown committed write.
+   const pending=stageRead??refreshRegistered(registered);
+   let timer:ReturnType<typeof setTimeout>|undefined;
+   try{
+     const fresh=await Promise.race([pending,new Promise<null>(resolve=>{timer=setTimeout(()=>resolve(null),12_000);})]);
+     const live=scoringEvidence();
+     if(!fresh||!live||stageRegistration!==registered||registered.verifiedSocket()!==socket
+       ||live.snapshot!==fresh.snapshot||live.proof!==fresh.proof||fresh.proof.revision<prior.proof.revision
+       ||!sameMountedPhase({...prior.proof,revision:fresh.proof.revision,allLoaded:fresh.proof.allLoaded},fresh.proof))return null;
+     return live;
+   }catch{return null;}finally{if(timer!==undefined)clearTimeout(timer);}
+ };
  const panelControl:MountedPanelControlPort<S>={
    rankOwner,
    current:()=>available()&&(!stageRegistration||stageRegistration.verifiedSocket())?renderCurrent():null,
    verifiedForRender:()=>authorityAvailable()&&(!stageRegistration||stageRegistration.verifiedSocket())?renderCurrent():null,
    renderCurrent,
-   scoringEvidence:()=>{
-     const phase=persistentStage.state(),own=renderCurrent();
-     return available()&&stageRegistration?.verifiedSocket()&&phase&&own?.snapshot===phase.snapshot
-       &&own.actorId===seeded.actorId&&own.role===phase.proof.role
-       ?{snapshot:phase.snapshot,proof:phase.proof,actorId:seeded.actorId}:null;
-   },
+   scoringEvidence,refreshScoringEvidence,
    persistentRequested:()=>Boolean(MOUNTED_ACTIVE_STAGE_OWNER_READY&&mountedActiveClientReleased()),
    registerStage:consumer=>{
      if(!MOUNTED_ACTIVE_STAGE_OWNER_READY||!mountedActiveClientReleased()||persistentRevoked||stageRegistration||!available())return null;
