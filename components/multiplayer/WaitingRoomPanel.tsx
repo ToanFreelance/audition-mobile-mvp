@@ -314,7 +314,7 @@ type SongOption = {
 };
 
 const SONGS: readonly SongOption[] = [
-  { id: "aloha", title: "Aloha", artist: "Audition", bpm: 101, duration: "02:45", difficulty: "Easy", playable: true, accent: "A" },
+  { id: "aloha", title: "Aloha", artist: "Audition", bpm: 101, duration: "04:37", difficulty: "Easy", playable: true, accent: "A" },
   { id: "please-tell-me-why", title: "Please Tell Me Why", artist: "Audition", bpm: 80, duration: "04:26", difficulty: "Easy", playable: true, accent: "P" },
   { id: "hey-beautiful", title: "Hey Beautiful", artist: "Audition", bpm: 128, duration: "02:45", difficulty: "Easy", playable: false, accent: "H" },
   { id: "in-my-arms", title: "In My Arms", artist: "Kylie Minogue", bpm: 128, duration: "03:20", difficulty: "Normal", playable: false, accent: "I" },
