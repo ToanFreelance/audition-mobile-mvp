@@ -819,6 +819,8 @@ export default function WaitingRoomStage3D({
   const renderRef = useRef<(() => void) | null>(null);
   const layoutRef = useRef<(() => void) | null>(null);
   const reconcileParticipantsRef = useRef<(() => void) | null>(null);
+  const retryM3Ref = useRef<(() => void) | null>(null);
+  const [canRetryM3, setCanRetryM3] = useState(false);
   const qaSceneGenerationRef = useRef(0);
   const qaPhaseRef = useRef<{
     generation: number;
@@ -988,6 +990,7 @@ export default function WaitingRoomStage3D({
     const disposableSources: THREE.Object3D[] = [];
     stageNodesRef.current.clear();
     slotPlaceholdersRef.current = [];
+    setCanRetryM3(false);
     setIdleRuntimeCount(0);
     setM3IdleCount(0);
     setM3ScratchReadyCount(0);
@@ -1013,6 +1016,7 @@ export default function WaitingRoomStage3D({
       renderRef.current = null;
       layoutRef.current = null;
       reconcileParticipantsRef.current = null;
+      retryM3Ref.current = null;
       qaPhaseRef.current = null;
       qaStageReadySent.current = false;
       setRenderedActorCount(0);
@@ -2166,8 +2170,16 @@ export default function WaitingRoomStage3D({
       return node;
     };
 
+    const retryableM3Keys = () => participantsRef.current.flatMap(participant => {
+      const key = m3ParticipantLookKey(participant);
+      return key && m3Failed.has(key) && !m3Sources.has(key) && !m3Pending.has(key) ? [key] : [];
+    });
+    const retryableMixamo = () => Boolean(mixamoLoadError && !mixamoModule
+      && participantsRef.current.some(participant => Boolean(m3ParticipantLookKey(participant))));
+
     const reconcileParticipants = () => {
       if (disposed) return;
+      setCanRetryM3(retryableMixamo() || retryableM3Keys().length > 0);
       const activeParticipants = participantsRef.current;
       const needsLegacyAssets = activeParticipants.some(participant =>
         !getCharacterCatalogEntry(participantCharacterAssetId(participant))?.m3RigFamily);
@@ -2261,6 +2273,21 @@ export default function WaitingRoomStage3D({
       startIdleLoop();
     };
     reconcileParticipantsRef.current = reconcileParticipants;
+    retryM3Ref.current = () => {
+      if (disposed) return;
+      const keys = retryableM3Keys();
+      const resetMixamo = retryableMixamo();
+      if (!keys.length && !resetMixamo) return;
+      // Clear only settled failures for active looks, not healthy or pending actors.
+      keys.forEach(key => m3Failed.delete(key));
+      if (resetMixamo) {
+        mixamoLoadError = null;
+        mixamoLoadStarted = false;
+        delete mount.dataset.m3IdleError;
+      }
+      setCanRetryM3(false);
+      reconcileParticipants();
+    };
 
     // Legacy sources are a per-scene single flight, required only if a
     // non-M3 participant actually uses them. A later mixed roster enters the
@@ -2374,6 +2401,7 @@ export default function WaitingRoomStage3D({
       renderRef.current = null;
       layoutRef.current = null;
       reconcileParticipantsRef.current = null;
+      retryM3Ref.current = null;
       if (QA_STAGE_PHASE_TRACE) qaPhaseRef.current = null;
       stageNodesRef.current.clear();
       slotPlaceholdersRef.current = [];
@@ -2808,9 +2836,15 @@ export default function WaitingRoomStage3D({
             {sceneUnavailable ? (
               <>
                 <strong>Chưa thể tải nhân vật</strong>
-                <button type="button" disabled={!canReloadRoom} onClick={() => window.location.reload()}>
-                  Tải lại phòng
-                </button>
+                {canRetryM3 ? (
+                  <button type="button" disabled={!canReloadRoom} onClick={() => retryM3Ref.current?.()}>
+                    Thử tải lại nhân vật
+                  </button>
+                ) : (
+                  <button type="button" disabled={!canReloadRoom} onClick={() => window.location.reload()}>
+                    Tải lại phòng
+                  </button>
+                )}
               </>
             ) : (
               <>

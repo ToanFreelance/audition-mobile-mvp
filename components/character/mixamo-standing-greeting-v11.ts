@@ -1,7 +1,6 @@
 import * as THREE from "three";
 import { MIXAMO_BONES } from "./mixamo-lobby-data";
-import { fetchPersistentAsset } from "../../lib/persistent-asset-cache";
-import { M3_GREETING_CACHE_KEY } from "./m3-asset-cache";
+import { fetchM3AssetAttempt, M3_GREETING_CACHE_KEY } from "./m3-asset-cache";
 
 /**
  * Owner FBX: Standing Greeting 2 (5.1 s, 154 frames, 30 Hz).
@@ -83,11 +82,11 @@ function readPositionKeys(view: DataView, cursor: { at: number }, count: number)
 }
 
 export async function loadStandingGreetingSourceV11(): Promise<string> {
-  const response = await fetchPersistentAsset(ASSET, { cacheKey: M3_GREETING_CACHE_KEY });
-  if (!response.ok) throw Error("Greeting V14 asset unavailable: HTTP " + response.status);
+  // Reuse the existing M3 byte deadline so a stalled cache or body cannot gate the room forever.
+  const bytes = await fetchM3AssetAttempt(ASSET, M3_GREETING_CACHE_KEY, false);
   // Keep the new asset as Base64 text so the existing GitHub content workflow
   // can commit it without modifying unrelated binary asset infrastructure.
-  const assetBase64 = (await response.text()).trim();
+  const assetBase64 = new TextDecoder().decode(bytes).trim();
   if (assetBase64.length !== 7740 || !/^[A-Za-z0-9+/]+={0,2}$/.test(assetBase64))
     throw Error("Invalid Greeting V14 asset encoding");
   const compressed = Uint8Array.from(atob(assetBase64),c=>c.charCodeAt(0));
