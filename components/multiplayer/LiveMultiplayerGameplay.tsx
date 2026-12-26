@@ -310,6 +310,7 @@ export default function LiveMultiplayerGameplay(props: {
   const [wrongDirection, setWrongDirection] = useState<Direction | null>(null);
   const [spacePressed, setSpacePressed] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const menuTriggerRef = useRef<HTMLButtonElement>(null);
   const [exitConfirmOpen, setExitConfirmOpen] = useState(false);
   const [controlLayout, setControlLayout] = useState<ControlLayout>("space-left");
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>("center");
@@ -871,7 +872,7 @@ export default function LiveMultiplayerGameplay(props: {
           {/* Opponent score/leaderboard in the solo mock are not authoritative.
               Never copy the placeholder numeric opponents into multiplayer. */}
           <div className="top-actions portrait-top-actions">
-            <button type="button" disabled={entryCurtainVisible} onClick={() => setMenuOpen(true)} aria-label="Mở menu">
+            <button ref={menuTriggerRef} type="button" disabled={entryCurtainVisible} onClick={() => setMenuOpen(true)} aria-label="Mở menu">
               <span aria-hidden="true">Ⅱ</span><small>MENU</small>
             </button>
           </div>
@@ -1002,6 +1003,7 @@ export default function LiveMultiplayerGameplay(props: {
               controlSize={controlSize}
               controlSpacing={controlSpacing}
               exitConfirmOpen={exitConfirmOpen}
+              returnFocusRef={menuTriggerRef}
               onControlLayoutChange={value => { setControlLayout(value); setGamePref(gamePrefsStorage(), "layout", value); }}
               onCameraPresetChange={value => { setCameraPreset(value); setGamePref(gamePrefsStorage(), "camera", value); }}
               onControlSizeChange={value => { setControlSize(value); setGamePref(gamePrefsStorage(), "size", value); }}

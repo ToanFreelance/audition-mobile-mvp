@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { CONTROL_SPACING_MAX, CONTROL_SPACING_STEP, type CameraPreset, type MatchCameraMode, type ControlLayout, type ControlSize } from "./settings/game-prefs";
 
 export { CONTROL_SPACING_MAX, CONTROL_SPACING_STEP, type CameraPreset, type ControlLayout, type ControlSize } from "./settings/game-prefs";
@@ -10,6 +10,7 @@ type Props = {
   controlSize: ControlSize;
   controlSpacing: number;
   exitConfirmOpen: boolean;
+  returnFocusRef?: RefObject<HTMLButtonElement | null>;
   onControlLayoutChange: (value: ControlLayout) => void;
   onCameraPresetChange: (value: CameraPreset) => void;
   onControlSizeChange: (value: ControlSize) => void;
@@ -45,6 +46,7 @@ export default function PortraitGameMenu({
   controlSize,
   controlSpacing,
   exitConfirmOpen,
+  returnFocusRef,
   onControlLayoutChange,
   onCameraPresetChange,
   onControlSizeChange,
@@ -57,10 +59,63 @@ export default function PortraitGameMenu({
   onClose,
 }: Props) {
   const [resetNotice, setResetNotice] = useState("");
+  const dialogRef = useRef<HTMLElement>(null);
+  const lastExitConfirm = useRef(false);
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    const doc = dialog.ownerDocument;
+    const opener = returnFocusRef?.current ?? (doc.activeElement instanceof HTMLElement ? doc.activeElement : null);
+    const focusInside = () => (focusableMenuControls(dialog)[0] ?? dialog).focus({ preventScroll: true });
+    const keepFocusInside = (event: FocusEvent) => {
+      if (event.target instanceof Node && !dialog.contains(event.target)) focusInside();
+    };
+    doc.addEventListener("focusin", keepFocusInside);
+    focusInside();
+    return () => {
+      doc.removeEventListener("focusin", keepFocusInside);
+      queueMicrotask(() => {
+        // StrictMode cleanup or another focused screen (e.g. natural Results) must win.
+        if (dialog.isConnected || !opener || !canFocusMenuControl(opener)) return;
+        const active = doc.activeElement;
+        if (active === null || active === doc.body || !active.isConnected || dialog.contains(active)) {
+          opener.focus({ preventScroll: true });
+        }
+      });
+    };
+  }, [returnFocusRef]);
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    if (exitConfirmOpen) dialog?.querySelector<HTMLElement>("[data-menu-cancel-exit]")?.focus({ preventScroll: true });
+    else if (lastExitConfirm.current) dialog?.querySelector<HTMLElement>("[data-menu-request-exit]")?.focus({ preventScroll: true });
+    lastExitConfirm.current = exitConfirmOpen;
+  }, [exitConfirmOpen]);
+  const onMenuKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    // Prevent gameplay listeners receiving modal keys, but retain native slider/button defaults.
+    event.stopPropagation();
+    if (event.key === "Escape") {
+      event.preventDefault();
+      if (event.repeat) return;
+      if (exitConfirmOpen) onCancelExit();
+      else onClose();
+      return;
+    }
+    if (event.key !== "Tab") return;
+    const dialog = event.currentTarget;
+    const controls = focusableMenuControls(dialog);
+    const index = controls.indexOf(dialog.ownerDocument.activeElement as HTMLElement);
+    if (!controls.length || index === -1 || (event.shiftKey ? index === 0 : index === controls.length - 1)) {
+      event.preventDefault();
+      (controls[event.shiftKey ? controls.length - 1 : 0] ?? dialog).focus({ preventScroll: true });
+    }
+  };
   return (
     <div className="portrait-menu-backdrop" role="presentation" onPointerDown={onClose}>
       <section
         className={onRestoreGameplayPrefs ? "portrait-game-menu portrait-game-menu--game-prefs" : "portrait-game-menu"}
+        ref={dialogRef}
+        tabIndex={-1}
+        onKeyDown={onMenuKeyDown}
         role="dialog"
         aria-modal="true"
         aria-labelledby="portrait-menu-title"
@@ -77,7 +132,7 @@ export default function PortraitGameMenu({
             <strong>Rời màn chơi?</strong>
             <p>Nhạc và lượt chơi hiện tại sẽ kết thúc.</p>
             <div>
-              <button type="button" onClick={onCancelExit}>HỦY</button>
+              <button type="button" data-menu-cancel-exit onClick={onCancelExit}>HỦY</button>
               <button className="danger" type="button" onClick={onConfirmExit}>RỜI</button>
             </div>
           </div>
@@ -100,28 +155,28 @@ export default function PortraitGameMenu({
               </div>
             </SettingRow>}
             <SettingRow label="Control Layout">
-              <div className="portrait-segments portrait-layout-segments">
+              <div className="portrait-segments portrait-layout-segments" role="group" aria-label="Control Layout">
                 {layoutOptions.map((option) => (
                   <button key={option.value} type="button" className={controlLayout === option.value ? "selected" : ""} aria-pressed={controlLayout === option.value} onClick={() => onControlLayoutChange(option.value)}>{option.label}</button>
                 ))}
               </div>
             </SettingRow>
             {matchCamera && <SettingRow label="Camera Mode">
-              <div className="portrait-segments">
+              <div className="portrait-segments" role="group" aria-label="Camera Mode">
                 {(["auto","fixed"] as const).map(mode => (
                   <button key={mode} type="button" className={matchCamera.mode === mode ? "selected" : ""} aria-pressed={matchCamera.mode === mode} onClick={() => matchCamera.onChange(mode)}>{mode === "auto" ? "Auto" : "Fixed"}</button>
                 ))}
               </div>
             </SettingRow>}
             <SettingRow label="Camera">
-              <div className="portrait-segments three">
+              <div className="portrait-segments three" role="group" aria-label="Camera">
                 {cameraOptions.map((option) => (
                   <button key={option.value} type="button" className={cameraPreset === option.value ? "selected" : ""} aria-pressed={cameraPreset === option.value} onClick={() => onCameraPresetChange(option.value)}>{option.label}</button>
                 ))}
               </div>
             </SettingRow>
             <SettingRow label="Control Size">
-              <div className="portrait-segments">
+              <div className="portrait-segments" role="group" aria-label="Control Size">
                 {sizeOptions.map((option) => (
                   <button key={option.value} type="button" className={controlSize === option.value ? "selected" : ""} aria-pressed={controlSize === option.value} onClick={() => onControlSizeChange(option.value)}>{option.label}</button>
                 ))}
@@ -149,7 +204,7 @@ export default function PortraitGameMenu({
             }}>KHÔI PHỤC CÀI ĐẶT KHI CHƠI</button>
             <span className="portrait-prefs-notice" role="status">{resetNotice}</span>
             </>}
-            <button className="portrait-menu-action danger" type="button" onClick={onRequestExit}>RỜI MÀN CHƠI</button>
+            <button className="portrait-menu-action danger" type="button" data-menu-request-exit onClick={onRequestExit}>RỜI MÀN CHƠI</button>
             <button className="portrait-menu-action close" type="button" onClick={onClose}>ĐÓNG MENU</button>
           </>
         )}
@@ -157,6 +212,17 @@ export default function PortraitGameMenu({
       </section>
     </div>
   );
+}
+
+function canFocusMenuControl(element: HTMLElement) {
+  return element.isConnected && element.tabIndex >= 0 && !element.matches(":disabled")
+    && !element.closest("[inert], [hidden], [aria-hidden='true']")
+    && element.getClientRects().length > 0
+    && element.ownerDocument.defaultView?.getComputedStyle(element).visibility === "visible";
+}
+
+function focusableMenuControls(dialog: HTMLElement) {
+  return Array.from(dialog.querySelectorAll<HTMLElement>("button, input, [tabindex]")).filter(canFocusMenuControl);
 }
 
 function SettingRow({ label, children }: { label: string; children: React.ReactNode }) {

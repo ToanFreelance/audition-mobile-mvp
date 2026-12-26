@@ -7,7 +7,7 @@ import {parseSignedWaitingState,parseSignedOriginalReceipt,makeOriginalReconcile
 import type {WaitingReceipt} from "./waiting-lifecycle-contract";
 import {createMountedPlayingObservation,type PlayingSnapshot} from "./mounted-playing-observation";
 import {readOwnActiveBinding} from "./active-binding-draft";
-import {createMountedPhaseReader,createMountedActiveMutation,makeMountedPhaseRead,mountedActiveClientReleased,sameMountedPhase,type MountedActiveRequest,type MountedActiveReceipt} from "./mounted-active-client";
+import {createMountedPhaseReader,createMountedActiveMutation,makeMountedPhaseRead,mountedActiveClientReleased,sameMountedPhase,type MountedActiveRequest,type MountedActiveReceipt,type LoadedRecoveryScope} from "./mounted-active-client";
 import {parseResultsReturnResponse,parseUnmarkedStartManifestDraft,type ResultsReturnScope,type ResultsReturnState,type NaturalResultReadScope,type NaturalResultReadResponse} from "./results-return-contract";
 import {createMountedPersistentStage,type MountedStageConsumer,type NaturalReturnWitness} from "./mounted-persistent-stage";
 import type {ActiveAdmissionProof} from "./mounted-active-wire";
@@ -37,6 +37,7 @@ export type MountedPanelControlPort<S extends Snapshot>={
  persistentRequested:()=>boolean;
  registerStage:(consumer:MountedStageConsumer<S>)=>(Omit<StageLease<S>,"accept">&{observeLoss:()=>void;refreshHint:StageLease<S>["refresh"]})|null;
  control:(payload:Record<string,unknown>)=>Promise<S|null>;
+ recoverLoaded:(scope:LoadedRecoveryScope,signal:AbortSignal,validate:(snapshot:S)=>boolean)=>Promise<"loaded"|"retry"|"unneeded"|null>;
  playingRecoveryPending:()=>boolean;
  recoverPlaying:()=>Promise<S|null>;
  leave:()=>Promise<boolean>;
@@ -697,6 +698,24 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
      // concurrent waiting/active write or externally supplied adoption.
      const lease:Omit<StageLease<S>,"accept">&{observeLoss:()=>void;refreshHint:StageLease<S>["refresh"]}={current:registered.current,verifiedSocket:registered.verifiedSocket,observeLoss:()=>observer.observeLoss(),refresh:()=>refreshRegistered(registered),refreshHint:()=>refreshRegistered(registered,true),release:()=>{if(stageRegistration===registered){stageRegistration=null;dirtyStageHint=null;observer.invalidate();if(playingObserver===observer)playingObserver=null;registered.release();stopEligibilityPulse();}}};
      return lease;
+   },
+   recoverLoaded:async(scope,signal,validate)=>{
+     if(signal.aborted)return null;
+     if(!activeMutation.unknown())return activeMutation.blocked()?null:"unneeded";
+     const registered=stageRegistration,origin=persistentStage.state(),socket=registered?.verifiedSocket();
+     if(!MOUNTED_ACTIVE_STAGE_OWNER_READY||!mountedActiveClientReleased()||!registered||!origin||!socket||stageBusy||readyAwaiting||playingAwaiting||waitingOriginal||core.controlsBlocked()
+       ||!bindingCurrent(seeded,seeded)||!registered.current()||!activeMutation.canRecoverLoaded(scope)||origin.proof.phase!=="preloading"||origin.proof.match?.matchId!==scope.matchId)return null;
+     const current=()=>!signal.aborted&&bindingCurrent(seeded,seeded)&&stageRegistration===registered&&registered.current()&&registered.verifiedSocket()===socket&&!waitingOriginal&&!core.controlsBlocked();
+     if(!current()||!validate(origin.snapshot))return null;
+     stageBusy=true;
+     try{
+       return await activeMutation.recoverLoaded(scope,signal,current,verified=>{
+         const live=persistentStage.state();
+         if(!current()||!live||live.proof.phase!=="preloading"||live.proof.match?.matchId!==scope.matchId
+           ||live.proof.revision>verified.proof.revision||!validate(verified.snapshot))return false;
+         return registered.accept(verified);
+       });
+     }finally{if(stageRegistration===registered)stageBusy=false;}
    },
    playingRecoveryPending:()=>activeMutation.retainedPlayingPayload()!==null,
    recoverPlaying:async()=>{

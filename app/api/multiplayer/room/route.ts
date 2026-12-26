@@ -1132,6 +1132,31 @@ async function performMountedActiveControl(request:NextRequest,raw:unknown){
  const response=await fetch(config.url+"/rest/v1/rpc/qg36_mounted_active_v1",{method:"POST",cache:"no-store",headers:storageHeaders(config.key),body:JSON.stringify({p_room:w.roomId,p_actor:actor.participantId,p_user:scope.userId,p_session:scope.sessionId,p_inc:w.incarnation,p_entry:w.entryOperationId,p_role:w.role,p_request:w.requestId,p_operation:w.operation,p_mode:w.mode,p_revision:w.revision,p_generation:w.generation,p_version:w.version,p_match:w.match,p_intent:w.intent,p_payload:payload})});
  if(!response.ok)return respond(jsonError("Mounted outcome unknown.",503,{code:"storage-unavailable"}));
  const result:unknown=await response.json();
+ // Only exact own LOADED lookup may request a separate read-only P2 witness.
+ // Phase reads bind session/frozen membership but do NOT attest lease expiry.
+ if(w.mode==="reconcile"&&w.operation==="loaded"&&w.match){
+  const absent=admissionObject(result)&&admissionKeys(result,["ok","code"])&&result.ok===false&&result.code==="receipt-unknown";
+  const receipt=absent?null:parseMountedActiveReply(result,w,actor);
+  if(!absent&&!receipt)return respond(jsonError("Mounted outcome unknown.",503,{code:"storage-unavailable"}));
+  const phaseResponse=await fetch(config.url+"/rest/v1/rpc/qg36_mounted_phase_v1",{method:"POST",cache:"no-store",headers:storageHeaders(config.key),body:JSON.stringify({p_room:w.roomId,p_actor:actor.participantId,p_user:scope.userId,p_session:scope.sessionId,p_inc:w.incarnation,p_entry:w.entryOperationId})});
+  if(!phaseResponse.ok)return respond(jsonError("Mounted outcome unknown.",503,{code:"storage-unavailable"}));
+  const phase:unknown=await phaseResponse.json();
+  if(!admissionObject(phase)||!admissionKeys(phase,["ok","proof"])||phase.ok!==true||!admissionObject(phase.proof))return respond(jsonError("Mounted recovery unavailable.",409,{code:"match-locked"}));
+  const p=phase.proof,m=p.match;
+  if(p.roomId!==w.roomId||p.incarnation!==w.incarnation||p.entryOperationId!==w.entryOperationId||p.role!==w.role||p.phase!=="preloading"||p.generation!==w.generation||p.version!==w.version
+    ||!activeInt(p.revision,1)||!(absent?p.revision>w.revision:p.revision>=Number(receipt?.receipt.revision))
+    ||!admissionObject(m)||!admissionKeys(m,["matchId","roomRevision","startRevision","epochMs"])||m.matchId!==w.match.matchId||m.roomRevision!==w.match.roomRevision||m.startRevision!==w.match.startRevision||m.epochMs!==null||w.match.epochMs!==null)
+    return respond(jsonError("Mounted recovery unavailable.",409,{code:"match-locked"}));
+  // Existing RPC mode read cannot refresh leases, abandon matches, or write.
+  // Exact revision ties the live-eligibility witness to the subsequent client phase read.
+  const eligibleResponse=await fetch(config.url+"/rest/v1/rpc/qg36_p2_eligibility_v1",{method:"POST",cache:"no-store",headers:storageHeaders(config.key),body:JSON.stringify({p_room:w.roomId,p_actor:actor.participantId,p_user:scope.userId,p_session:scope.sessionId,p_inc:w.incarnation,p_entry:w.entryOperationId,p_role:w.role,p_revision:p.revision,p_generation:w.generation,p_version:w.version,p_match:w.match.matchId,p_epoch:null,p_mode:"read"})});
+  if(!eligibleResponse.ok)return respond(jsonError("Mounted recovery unavailable.",409,{code:"match-locked"}));
+  const eligibility:unknown=await eligibleResponse.json();
+  if(parseHeartbeatDisposition(eligibility)!=="eligible")return respond(jsonError("Mounted recovery unavailable.",409,{code:"match-locked"}));
+  const {roomId,incarnation,entryOperationId,revision,generation,version,role,requestId,operation,match,intent}=w;
+  const outcome=absent?{ok:false,code:"receipt-unknown",sessionScope:scope.sessionScope,original:{roomId,incarnation,entryOperationId,revision,generation,version,role,requestId,operation,match,intent}}:{...receipt,sessionScope:scope.sessionScope};
+  return respond(NextResponse.json({outcome,eligibilityRevision:p.revision},{headers:{"Cache-Control":"no-store, max-age=0"}}));
+ }
  if(admissionObject(result)&&result.ok===false&&admissionKeys(result,["ok","code"])){
   // Only the authenticated locked RPC's exact missing-original outcome for
   // a natural read-only reconciliation is definitive. This is not a receipt.

@@ -12,6 +12,7 @@ import { getRoomStagePresentation } from "../multiplayer/stage-picker-thumbnails
 import CurrencyIcon from "../CurrencyIcon";
 import styles from "./RoomBrowser.module.css";
 import RoomProfileAvatar from "./RoomProfileAvatar";
+import OwnProfileOverlay from "./OwnProfileOverlay";
 import EntryLoadingScreen from "./EntryLoadingScreen";
 
 type RoomSummary = { roomId: string; roomName: string; modeId: string; playerCount: number; maxPlayers: number; openSlots: number };
@@ -154,7 +155,22 @@ export default function RoomBrowser() {
   const [error, setError] = useState("");
   const [browseError, setBrowseError] = useState("");
   const [dashboardHint, setDashboardHint] = useState(false);
+  const [profileOpenFor, setProfileOpenFor] = useState<EntryIdentity | null>(null);
+  const [portraitJobs, setPortraitJobs] = useState<ReadonlySet<symbol>>(() => new Set());
+  const onPortraitJobChange = useCallback((token: symbol, active: boolean) => {
+    setPortraitJobs(previous => {
+      if (previous.has(token) === active) return previous;
+      const next = new Set(previous);
+      if (active) next.add(token); else next.delete(token);
+      return next;
+    });
+  }, []);
+  const portraitRendererIdle = portraitJobs.size === 0;
+  const profileTrigger = useRef<HTMLButtonElement>(null);
   const [loggingOut, setLoggingOut] = useState(false);
+  // Exact in-memory own authenticated identity only; never adopt a guest or stale account.
+  const profileOverlayOpen = profileOpenFor !== null && profileOpenFor === identity
+    && accountState === "account" && !loggingOut && !loading;
   const [section, setSection] = useState<Section>("rooms");
   const [filter, setFilter] = useState<Filter>("all");
   const [createOpen, setCreateOpen] = useState(false);
@@ -341,6 +357,7 @@ export default function RoomBrowser() {
   const logout = async () => {
     if (loggingOut || accountState !== "account") return;
     if(mountedAdmissionRequested())revokeMountedAdmission();
+    setProfileOpenFor(null);
     setLoggingOut(true);
     setError("");
     try {
@@ -527,9 +544,11 @@ export default function RoomBrowser() {
         <div className={styles.content}>
           <header className={styles.playerBar}>
             <div className={styles.player}>
-              <button type="button" className={styles.avatar} data-testid="profile-dashboard-trigger"
-                aria-expanded={dashboardHint} aria-label="Thông tin nhân vật" onClick={() => setDashboardHint(value => !value)}>
-                <RoomProfileAvatar profile={identity.profile} active={!loading && !loggingOut} />
+              <button ref={profileTrigger} type="button" className={styles.avatar} data-testid="profile-dashboard-trigger"
+                aria-expanded={profileOverlayOpen} aria-haspopup="dialog" aria-label="Thông tin nhân vật"
+                disabled={loggingOut || accountState !== "account"} onClick={() => { setDashboardHint(true); setProfileOpenFor(identity); }}>
+                <RoomProfileAvatar profile={identity.profile} active={!loading && !loggingOut && !profileOverlayOpen}
+                  onPortraitJobChange={onPortraitJobChange} />
               </button>
               <strong title={identity.profile.name}>{identity.profile.name}</strong>
             </div>
@@ -544,10 +563,12 @@ export default function RoomBrowser() {
             </div>
           </header>
           {dashboardHint && <div className={styles.notice}>
-            <p data-testid="dashboard-coming-soon" role="status">Hồ sơ, cấp độ và số dư sẽ được bổ sung sau.</p>
+            <p data-testid="dashboard-coming-soon" role="status">Cấp độ và số dư sẽ được bổ sung sau.</p>
             {accountState === "account" && <button type="button" data-testid="room-browser-logout"
               disabled={loggingOut} onClick={() => void logout()}>{loggingOut ? "Đang thoát…" : "Đăng xuất"}</button>}
           </div>}
+          {profileOverlayOpen && <OwnProfileOverlay profile={identity.profile} rendererAvailable={portraitRendererIdle}
+            onClose={() => setProfileOpenFor(null)} returnFocusRef={profileTrigger} />}
           {isRoomSection ? <>
             <section className={styles.roomSection} aria-labelledby="room-browser-heading">
               <div className={styles.hero}>

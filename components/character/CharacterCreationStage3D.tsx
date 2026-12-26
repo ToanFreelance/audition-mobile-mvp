@@ -17,6 +17,8 @@ type Props = {
   assetId: CharacterAssetId;
   appearance?: M3Appearance;
   onReadyChange?: (ready: boolean) => void;
+  /** Read-only own profile inspection never exposes Creator diagnostics. */
+  inspectionOnly?: boolean;
 };
 
 type QualityPreset = "A" | "B" | "C" | "D" | "E" | "F";
@@ -118,7 +120,7 @@ function easeOutCubic(value: number) {
   return 1 - Math.pow(1 - value, 3);
 }
 
-export default function CharacterCreationStage3D({ yaw, focus, assetId, appearance, onReadyChange }: Props) {
+export default function CharacterCreationStage3D({ yaw, focus, assetId, appearance, onReadyChange, inspectionOnly = false }: Props) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const modelRef = useRef<THREE.Object3D | null>(null);
   const assemblerRef = useRef<M3CharacterAssembler | null>(null);
@@ -671,7 +673,7 @@ export default function CharacterCreationStage3D({ yaw, focus, assetId, appearan
       data-testid="c2-character-stage"
       ref={hostRef}
     >
-      {m3Preview && facialQAEnabled && (
+      {!inspectionOnly && m3Preview && facialQAEnabled && (
         <div
           className={styles.qualityTest}
           data-testid="m3-facial-quality-test"

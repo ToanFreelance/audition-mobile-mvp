@@ -595,6 +595,8 @@ function LegacyWaitingRoomPanel({
   const playingLifecycleRef = useRef<PlayingLifecycleDraft | null>(null);
   const playingTransitionRef = useRef<((before: RoomState, after: RoomState) => void) | null>(null);
   const preloadAttemptRef = useRef<string | null>(null);
+  const loadedRecoveryRef = useRef<AbortController | null>(null);
+  const [loadedRecoveryPending, setLoadedRecoveryPending] = useState(false);
   const preloadExitInFlightRef = useRef<object | null>(null);
   const preloadExitMountedRef = useRef(false);
   const [preloadExitPending, setPreloadExitPending] = useState(false);
@@ -1494,6 +1496,9 @@ function LegacyWaitingRoomPanel({
   const matchStartSessionKey = matchStartSession && syncOptions
     ? `${matchStartSession.matchId}:${matchStartSession.roomRevision}:${matchStartSession.startRevision}:${syncOptions.participantId}`
     : null;
+  useEffect(() => {
+    return () => {loadedRecoveryRef.current?.abort();};
+  },[matchStartSessionKey,room.status,mountedControl]);
   useEffect(() => {
     if (!matchStartSessionKey) return;
     const prior = launchObservationRef.current;
@@ -4346,11 +4351,41 @@ function LegacyWaitingRoomPanel({
                   className={styles.preloadAudioButton}
                   data-testid="retry-preload-ack"
                   type="button"
-                  disabled={preloadAttemptRef.current === matchStartSessionKey}
+                  disabled={loadedRecoveryPending || preloadAttemptRef.current === matchStartSessionKey}
                   onClick={() => {
-                    if (preloadAttemptRef.current === matchStartSessionKey) return;
-                    setPreloadCasFailure(null);
-                    setPreloadRetryNonce(value => value + 1);
+                    if (preloadAttemptRef.current === matchStartSessionKey || loadedRecoveryRef.current) return;
+                    if(!mountedControl){
+                      setPreloadCasFailure(null);
+                      setPreloadRetryNonce(value => value + 1);
+                      return;
+                    }
+                    if(!matchStartSession||!matchStartSessionKey||!syncOptions)return;
+                    const session=matchStartSession,key=matchStartSessionKey,actorId=syncOptions.participantId;
+                    const audio=gameplayAudioRef.current;
+                    const identity=currentReviewedTransportIdentity(roomRef.current,session);
+                    const validate=(snapshot:RoomState)=>{
+                      const approved=currentReviewedTransportIdentity(snapshot,session);
+                      const live=currentReviewedTransportIdentity(roomRef.current,session);
+                      return Boolean(snapshot.status==="preloading"&&roomRef.current.status==="preloading"&&snapshot.participants.some(p=>p.participantId===actorId&&p.kind==="human")
+                        &&audio&&identity&&approved&&live&&gameplayAudioRef.current===audio&&audio.sessionKey===key
+                        &&approved.sha256===identity.sha256&&approved.audioVersion===identity.audioVersion&&approved.durationMs===identity.durationMs
+                        &&live.sha256===identity.sha256&&live.audioVersion===identity.audioVersion&&live.durationMs===identity.durationMs
+                        &&audio.transport.matchesReviewedTransportIdentity(approved)&&audio.transport.matchesReviewedTransportIdentity(live));
+                    };
+                    if(!validate(roomRef.current))return;
+                    const controller=new AbortController();
+                    loadedRecoveryRef.current=controller;
+                    setLoadedRecoveryPending(true);
+                    const timeout=window.setTimeout(()=>controller.abort(),12_000);
+                    void mountedControl.recoverLoaded({matchId:session.matchId,roomRevision:session.roomRevision,startRevision:session.startRevision,actorId},controller.signal,validate)
+                      .then(outcome=>{
+                        if(controller.signal.aborted||loadedRecoveryRef.current!==controller||!outcome||!validate(roomRef.current))return;
+                        setPreloadCasFailure(previous=>previous?.sessionKey===key?null:previous);
+                        if(outcome!=="loaded")setPreloadRetryNonce(value=>value+1);
+                      }).catch(()=>{}).finally(()=>{
+                        window.clearTimeout(timeout);
+                        if(loadedRecoveryRef.current===controller){loadedRecoveryRef.current=null;setLoadedRecoveryPending(false);}
+                      });
                   }}
                 >
                   ↻ THỬ GỬI LOADED LẠI

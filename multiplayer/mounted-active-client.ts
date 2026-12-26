@@ -165,6 +165,32 @@ function missingNaturalOriginal(v:unknown,q:MountedActiveRequest){
   &&o.revision===q.revision&&o.generation===q.generation&&o.version===q.version&&o.role===q.role
   &&o.requestId===q.requestId&&o.operation===q.operation&&sameRecord(o.match,q.match);
 }
+// Recovery requires a same-revision live P2 read witness from the scoped route,
+ // not merely the membership/phase proof or a generic HTTP 409.
+export function parseLoadedRecovery(raw:unknown,q:MountedActiveRequest){
+ if(q.mode!=="reconcile"||q.operation!=="loaded"||!obj(raw)||!exact(raw,["outcome","eligibilityRevision"])||!i32(raw.eligibilityRevision,1))return null;
+ const value=raw.outcome;
+ const receipt=parseMountedActiveReceipt(value,q);
+ if(receipt)return {receipt:receipt.receipt,revision:raw.eligibilityRevision};
+ if(!obj(value)||!exact(value,["ok","code","sessionScope","original"])||value.ok!==false||value.code!=="receipt-unknown"||value.sessionScope!==q.sessionScope||!obj(value.original))return null;
+ const o=value.original;
+ if(!exact(o,["roomId","incarnation","entryOperationId","revision","generation","version","role","requestId","operation","match","intent"])||!obj(o.intent)||!obj(q.intent)||!exact(o.intent,["content"])||!exact(q.intent,["content"])||!sameRecord(o.intent.content,q.intent.content)||!sameRecord(o.match,q.match))return null;
+ if(!["roomId","incarnation","entryOperationId","revision","generation","version","role","requestId","operation"].every(k=>o[k]===(q as unknown as Record<string,unknown>)[k]))return null;
+ return {receipt:null,revision:raw.eligibilityRevision};
+}
+export type LoadedRecoveryScope={matchId:string;roomRevision:number;startRevision:number;actorId:string};
+function loadedRecoveryPhase<S extends ActiveSnapshot>(q:MountedActiveRequest,pin:OwnPin,v:Verified<S>,r:MountedActiveReceipt|null,eligibleRevision:number){
+ const p=v.proof;
+ if(p.phase!=="preloading"||!p.match||p.match.epochMs!==null||p.revision!==eligibleRevision||
+   !(r?p.revision>=r.revision:p.revision>q.revision)||!mountedPhaseMatchesSnapshot(p,v.snapshot,pin))return null;
+ // The exact preloader's content is checked by the existing mutation authorization
+ // predicate at the verified current revision; no new request is sent here.
+ if(!authorizeActiveMutation({...q,mode:"mutate",revision:p.revision},p))return null;
+ const own=v.snapshot.participants.filter(m=>m.participantId===pin.actorId&&m.kind==="human"&&m.role===q.role);
+ if(own.length!==1)return null;
+ return r?own[0].loadState==="loaded"?"loaded":null:
+   own[0].loadState==="idle"||own[0].loadState==="loading"?"retry":null;
+}
 function naturalRecoveryPhase(q:MountedActiveRequest,p:ActiveAdmissionProof,r:MountedActiveReceipt|null){
  return p.roomId===q.roomId&&p.incarnation===q.incarnation&&p.entryOperationId===q.entryOperationId
   &&p.sessionScope===q.sessionScope&&p.role===q.role&&p.generation===q.generation&&p.version===q.version
@@ -291,6 +317,27 @@ export function createMountedActiveMutation<S extends ActiveSnapshot>(ports:Acti
    original=null;owner=null;return inspected.value;
   }catch{return null;}finally{if(n===generation)busy=false;}
  }
+ function loadedOriginal(scope:LoadedRecoveryScope){
+  const q=original,pin=owner,m=q?.match;
+  return !busy&&q?.operation==="loaded"&&pin&&ports.current(pin)&&m&&m.epochMs===null&&pin.actorId===scope.actorId&&m.matchId===scope.matchId&&m.roomRevision===scope.roomRevision&&m.startRevision===scope.startRevision?{q,pin}:null;
+ }
+ async function recoverLoaded(scope:LoadedRecoveryScope,signal:AbortSignal,stillOwner:()=>boolean,accept:(v:Verified<S>)=>boolean){
+  const retained=loadedOriginal(scope);
+  if(!retained||signal.aborted||!ports.ready()||!stillOwner())return null;
+  const {q,pin}=retained,n=++generation;busy=true;
+  const valid=()=>!signal.aborted&&current(n,pin)&&original===q&&owner===pin&&ports.ready()&&stillOwner();
+  try{
+   const lookup={...q,mode:"reconcile" as const};
+   const raw=await ports.send(lookup,signal);
+   if(!valid())return null;
+   const result=parseLoadedRecovery(raw,lookup);if(!result)return null;
+   const verified=await ports.readVerified(signal);
+   if(!valid()||!verified)return null;
+   const outcome=loadedRecoveryPhase(q,pin,verified,result.receipt,result.revision);
+   if(!outcome||!accept(verified)||!valid())return null;
+   original=null;owner=null;return outcome;
+  }catch{return null;}finally{if(n===generation)busy=false;}
+ }
  async function reconcile(){
   if(busy||!original||!owner||!ports.current(owner))return null;
   const q=original,pin=owner,n=++generation;busy=true;
@@ -298,8 +345,8 @@ export function createMountedActiveMutation<S extends ActiveSnapshot>(ports:Acti
    const lookup={...q,mode:"reconcile" as const};const raw=await ports.send(lookup);
    if(!current(n,pin)||original!==q)return null;
    // Historical OR current receipt is diagnostic only; no new stage mint.
-   return parseMountedActiveReceipt(raw,lookup);
+   return q.operation==="loaded"?parseMountedActiveReceipt(obj(raw)?raw.outcome:null,lookup):parseMountedActiveReceipt(raw,lookup);
   }catch{return null;}finally{if(n===generation)busy=false;}
  }
- return {mutate,leavePreload,reconcile,convergePlaying,retainedPlayingPayload,canConvergePlaying:(payload:Record<string,unknown>)=>!!playingOriginal(payload),recoverNatural,canRecoverNatural:(scope:NaturalResultReadScope)=>!!naturalOriginal(scope),invalidate,unknown:()=>original!==null,blocked:()=>busy||original!==null};
+ return {mutate,leavePreload,reconcile,convergePlaying,retainedPlayingPayload,canConvergePlaying:(payload:Record<string,unknown>)=>!!playingOriginal(payload),recoverLoaded,canRecoverLoaded:(scope:LoadedRecoveryScope)=>!!loadedOriginal(scope),recoverNatural,canRecoverNatural:(scope:NaturalResultReadScope)=>!!naturalOriginal(scope),invalidate,unknown:()=>original!==null,blocked:()=>busy||original!==null};
 }

@@ -6,13 +6,22 @@ import { parseM3LobbyAppearance } from "../character/m3-lobby-appearance";
 import { readRoomPortrait, roomPortraitKey, writeRoomPortrait } from "./room-profile-portrait";
 import styles from "./RoomBrowser.module.css";
 
-export default function RoomProfileAvatar({ profile, active }: { profile: CharacterCreationProfileV1; active: boolean }) {
+export default function RoomProfileAvatar({ profile, active, onPortraitJobChange }: {
+  profile: CharacterCreationProfileV1; active: boolean; onPortraitJobChange?: (token: symbol, active: boolean) => void;
+}) {
   const entry = getCharacterCatalogEntry(profile.characterAssetId);
   const key = roomPortraitKey(profile);
   const [captured, setCaptured] = useState<{ key: string; image: string } | null>(null);
   const [failedImage, setFailedImage] = useState<string | null>(null);
   useEffect(() => {
     if (!key || !active || !entry) return;
+    // Parent owns the token set across avatar remounts; a stale completion
+    // cannot release a newer job. The actual renderer disposes in finally.
+    const token = Symbol();
+    onPortraitJobChange?.(token, true);
+    let released = false;
+    const release = () => { if (!released) { released = true; onPortraitJobChange?.(token, false); } };
+    let started = false;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const cancel = () => controller.abort();
@@ -45,15 +54,19 @@ export default function RoomProfileAvatar({ profile, active }: { profile: Charac
       }
     };
     // Allow create/join to take priority; cancelling never changes room state.
-    timer = setTimeout(() => { void run().catch(() => { /* neutral fallback */ }); }, 1_500);
+    timer = setTimeout(() => {
+      started = true;
+      void run().catch(() => { /* neutral fallback */ }).finally(release);
+    }, 1_500);
     const deadline = setTimeout(cancel, 65_000);
     return () => {
       cancel();
       clearTimeout(timer);
       clearTimeout(deadline);
       window.removeEventListener("pagehide", cancel);
+      if (!started) release();
     };
-  }, [active, entry, key, profile]);
+  }, [active, entry, key, profile, onPortraitJobChange]);
   const legacyImage = entry && !entry.m3RigFamily &&
     Object.entries(entry.defaultAppearance).every(([slot, value]) => profile[slot as keyof CharacterCreationProfileV1] === value)
     ? entry.portraitUrl : null;
