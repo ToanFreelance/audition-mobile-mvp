@@ -9,7 +9,7 @@ import {createMountedPlayingObservation,type PlayingSnapshot} from "./mounted-pl
 import {readOwnActiveBinding} from "./active-binding-draft";
 import {createMountedPhaseReader,createMountedActiveMutation,makeMountedPhaseRead,mountedActiveClientReleased,sameMountedPhase,type MountedActiveRequest,type MountedActiveReceipt,type LoadedRecoveryScope} from "./mounted-active-client";
 import {parseResultsReturnResponse,parseUnmarkedStartManifestDraft,type ResultsReturnScope,type ResultsReturnState,type NaturalResultReadScope,type NaturalResultReadResponse} from "./results-return-contract";
-import {createMountedPersistentStage,type MountedStageConsumer,type NaturalReturnWitness} from "./mounted-persistent-stage";
+import {createMountedPersistentStage,type MountedStageConsumer,type NaturalReturnWitness,type WaitingRebindFence} from "./mounted-persistent-stage";
 import type {ActiveAdmissionProof} from "./mounted-active-wire";
 import {makeMountedControlRequest,parseMountedControlReceipt,type MountedControlRequest,type MountedControlReceipt} from "./mounted-control-wire";
 import {terminalRankClientReleased,type RankOwnerPort,type RankOwnerProof} from "./terminal-rank-client";
@@ -220,6 +220,8 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
  roomId:string;resolveIdentity:IdentityRead<S>;active:()=>boolean;
  publish:(view:DispatcherView<S>,diagnostic?:OriginalDiagnostic)=>void;
  detach:()=>void;
+ rebindFence?:WaitingRebindFence;
+ onWaitingRebind?:(fence:WaitingRebindFence)=>void;
 }):Promise<BrowserMountedDispatcher<S>|null>{
  if(!enabled()||!input.active())return null; // even before identity, storage, fetch or claim
  // The actual admission receipt producer is not integrated. An unavailable
@@ -232,8 +234,15 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
  let storage:Storage,stored:StoredPin|null,key=storageKey(input.roomId,identity.actorId);
  try{storage=sessionStorage;stored=parseStoredPin(storage.getItem(key),input.roomId,identity.actorId);}catch{return null;}
  if(!stored)return null;
+ const rebind=input.rebindFence;
+ let awaitingRebindRegistration=!!rebind;
+ const exactRebindState=(proof:SignedWaitingState)=>!rebind||proof.sessionScope===rebind.proof.sessionScope
+  &&proof.role===rebind.proof.role&&proof.state.incarnation===rebind.proof.incarnation&&proof.state.lifecycle==="open"
+  &&proof.state.generation===rebind.proof.generation&&proof.state.version===rebind.proof.version&&proof.state.revision>=rebind.proof.revision;
+ if(rebind&&(!sameStored(stored,{actorId:rebind.actorId,roomId:rebind.proof.roomId,incarnation:rebind.proof.incarnation,
+   entryOperationId:rebind.proof.entryOperationId,sessionScope:rebind.proof.sessionScope})||rebind.proof.phase!=="waiting"))return null;
  const initial=await signedState(stored.roomId,stored.incarnation);
- if(!input.active()||attempt!==documentAttemptEpoch||!initial||initial.sessionScope!==stored.sessionScope)return null;
+ if(!input.active()||attempt!==documentAttemptEpoch||!initial||initial.sessionScope!==stored.sessionScope||!exactRebindState(initial))return null;
  let disposed=false,role=initial.role,episode=initial.state.version,lastSigned=initial,currentIdentity=identity;
  let cancelCore:()=>void=()=>{};
  let eligibilityPulse:{start:()=>void;stop:()=>void;invalidateAttempt:()=>void;tick:()=>Promise<void>}|null=null;
@@ -271,7 +280,7 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
    readPrivate:async(req,scope)=>{
      const raw=await postSigned(req);
      const proof=parseSignedWaitingState(raw,req);
-     if(!proof||proof.sessionScope!==scope.sessionScope||!bindingCurrent(scope,seeded))return {kind:"unknown"};
+     if(!proof||proof.sessionScope!==scope.sessionScope||!bindingCurrent(scope,seeded)||(awaitingRebindRegistration&&!exactRebindState(proof)))return {kind:"unknown"};
      // Actual role only from signed state; a role/episode switch blocks old
      // owner and must be reconciled explicitly before new stage activation.
      if(proof.role!==role&&proof.state.revision===lastSigned.state.revision
@@ -313,6 +322,17 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
  const persistentStage=createMountedPersistentStage<S>({
    currentOwner:()=>bindingCurrent(seeded,seeded),
    read:phaseReader.read,
+   requestWaitingRebind:fence=>{
+     // Only the tracked read path, never a mutation's accept continuation.
+     if(!input.onWaitingRebind||!stageRegistration?.current()||!stageBusy||!stageRead||persistentRevoked
+       ||!authorityAvailable()||gate.pendingRequest()||gate.getView().kind!=="active"||readyAwaiting||playingAwaiting
+       ||fence.actorId!==seeded.actorId||!sameStoredPin())return false;
+     // Revoke old document, stop pulse, detach stage/socket synchronously.
+     // Do not clear the persisted pin, adopt the new snapshot or replay anything.
+     invalidate();
+     input.onWaitingRebind(fence);
+     return true;
+   },
  });
  let stageRegistration:StageLease<S>|null=null;
  let stageBusy=false,readyAwaiting=false,playingAwaiting=false,persistentRevoked=false,waitingOriginal:MountedControlRequest|null=null;
@@ -685,6 +705,7 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
        }
      }},own.snapshot,{actorId:seeded.actorId,proof:initialProof});if(!registered)return null;
      stageRegistration=registered;
+     awaitingRebindRegistration=false;
      const observer=attachPlayingObservation({
        current:()=>{const s=consumer.current(),socket=consumer.socket();
          const verified=persistentStage.state();

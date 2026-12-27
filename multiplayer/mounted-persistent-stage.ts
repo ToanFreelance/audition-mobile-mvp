@@ -4,6 +4,19 @@ import {sameMountedPhase} from "./mounted-active-client";
 export type MountedStageSnapshot={roomId:string;revision:number;status:string;matchStart?:unknown;participants:readonly {participantId:string;kind:string;role:string}[]};
 type Verified<S>={snapshot:S;proof:ActiveAdmissionProof};
 type InitialWaitingAuthority={actorId:string;proof:ActiveAdmissionProof};
+export type WaitingRebindFence=Readonly<{actorId:string;proof:Readonly<ActiveAdmissionProof>}>;
+/** Detection only: fresh signed WAITING episode does not grant old owner authority. */
+export function detectWaitingRebind<S extends MountedStageSnapshot>(actorId:string,prior:Verified<S>,fresh:Verified<S>):WaitingRebindFence|null{
+ const a=prior.proof,b=fresh.proof;
+ const exactWaiting=(v:Verified<S>)=>v.proof.phase==="waiting"&&v.proof.match===null&&v.proof.loadedContent===null&&!v.proof.allLoaded
+  &&v.snapshot.roomId===v.proof.roomId&&v.snapshot.revision===v.proof.revision&&v.snapshot.status==="waiting"&&v.snapshot.matchStart===null
+  &&v.snapshot.participants.filter(p=>p.participantId===actorId).length===1
+  &&v.snapshot.participants.some(p=>p.participantId===actorId&&p.kind==="human"&&p.role===v.proof.role);
+ if(!exactWaiting(prior)||!exactWaiting(fresh)||a.roomId!==b.roomId||a.incarnation!==b.incarnation
+  ||a.entryOperationId!==b.entryOperationId||a.sessionScope!==b.sessionScope||a.role!==b.role||a.generation!==b.generation
+  ||b.version!==a.version+1||b.revision<=a.revision)return null;
+ return Object.freeze({actorId,proof:Object.freeze({...b})});
+}
 export type MountedStageConsumer<S>={
  current:()=>S;adopt:(snapshot:S)=>void;
  // Same actual transport instance; must be disconnected synchronously by detach.
@@ -37,7 +50,7 @@ export function allowedMountedPhaseTransition(a:ActiveAdmissionProof,b:ActiveAdm
  if(a.phase==="preloading"&&b.phase==="playing")return a.match!.epochMs===null&&Number.isSafeInteger(b.match!.epochMs)&&b.match!.epochMs!>0&&b.allLoaded&&b.revision>=a.revision+2;
  return a.phase==="countdown"&&b.phase==="playing"&&a.match!.epochMs===b.match!.epochMs&&b.allLoaded;
 }
-export function createMountedPersistentStage<S extends MountedStageSnapshot>(ports:{currentOwner:()=>boolean;read:()=>Promise<Verified<S>|null>}){
+export function createMountedPersistentStage<S extends MountedStageSnapshot>(ports:{currentOwner:()=>boolean;read:()=>Promise<Verified<S>|null>;requestWaitingRebind?:(fence:WaitingRebindFence)=>boolean}){
  let healthy=false,observationOnlyPlaying=false,generation=0,consumer:MountedStageConsumer<S>|null=null,last:Verified<S>|null=null,pending:Promise<Verified<S>|null>|null=null;
  function invalidate(){
   const old=consumer;healthy=false;observationOnlyPlaying=false;consumer=null;last=null;pending=null;generation++;
@@ -54,6 +67,9 @@ export function createMountedPersistentStage<S extends MountedStageSnapshot>(por
   const current=()=>ports.currentOwner()&&consumer===c&&generation===n;
   const accept=(v:Verified<S>,natural?:NaturalReturnWitness)=>{
    if(!current())return false;
+   // A newer verified episode requires a new owner lifetime, never adoption.
+   const rebind=detectWaitingRebind(actorId,last??{snapshot:initial,proof:origin},v);
+   if(rebind&&ports.requestWaitingRebind?.(rebind))return false;
    // An out-of-order exact predecessor read cannot displace or revoke a
    // newer signed same-owner frozen phase. No adoption or health refresh.
    if(last&&v.proof.revision<last.proof.revision&&sameOwner(v.proof,last.proof)

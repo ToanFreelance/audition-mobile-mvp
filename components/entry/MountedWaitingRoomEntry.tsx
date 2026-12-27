@@ -4,14 +4,20 @@ import type { RoomState } from "../../multiplayer/types";
 import type { GateView } from "../../multiplayer/mounted-waiting-gate";
 import { mountedUnavailableView } from "../../multiplayer/mounted-waiting-adapter";
 import {createBrowserMountedDispatcher} from "../../multiplayer/mounted-waiting-dispatcher";
+import type {WaitingRebindFence} from "../../multiplayer/mounted-persistent-stage";
 import {isCanonicalRoomSnapshot} from "../../multiplayer/room-sync";
 import {resolveWaitingRoomIdentity,roomAvatarMatchesSavedIdentity} from "./entry-room-identity";
 import WaitingRoomPanel from "../multiplayer/WaitingRoomPanel";
 
 export default function MountedWaitingRoomEntry({roomId}:{roomId:string}){
+ return <MountedWaitingRoomLifetime key={roomId} roomId={roomId}/>;
+}
+function MountedWaitingRoomLifetime({roomId}:{roomId:string}){
  const [view,setView]=useState<GateView<RoomState>>(()=>mountedUnavailableView<RoomState>());
  const [lookupNotice,setLookupNotice]=useState("");
  const [waitingPaintEpoch,setWaitingPaintEpoch]=useState(0);
+ const [rebindFence,setRebindFence]=useState<WaitingRebindFence|undefined>();
+ const highestRebindVersion=useRef(-1);
  const dispatcherRef=useRef<Awaited<ReturnType<typeof createBrowserMountedDispatcher<RoomState>>>>(null);
  const mountedRootRef=useRef<HTMLDivElement|null>(null);
  useEffect(()=>{
@@ -38,7 +44,18 @@ export default function MountedWaitingRoomEntry({roomId}:{roomId:string}){
    const onPageHide=()=>revoke(true);
    window.addEventListener("pagehide",onPageHide);
    void createBrowserMountedDispatcher<RoomState>({
-     roomId,active:()=>alive,
+     roomId,active:()=>alive,rebindFence,
+     onWaitingRebind:fence=>{
+       // Dispatcher already synchronously revoked; only exact assigned Entry
+       // can schedule the next lifetime. No retry loop or stored-pin mutation.
+       if(!alive||!assigned||dispatcherRef.current!==assigned||fence.proof.roomId!==roomId
+         ||fence.proof.version<=highestRebindVersion.current)return;
+       highestRebindVersion.current=fence.proof.version;
+       revoke(false);
+       setLookupNotice("");
+       setView({kind:"checking"});
+       setRebindFence(fence);
+     },
      resolveIdentity:async()=>{
        const result=await resolveWaitingRoomIdentity();
        const identity=result.kind==="account"?result.identity:null;
@@ -57,7 +74,7 @@ export default function MountedWaitingRoomEntry({roomId}:{roomId:string}){
      await dispatcher.refresh();
    }).catch(()=>{if(alive)setView({kind:"blocked"});});
    return()=>{window.removeEventListener("pagehide",onPageHide);revoke(false);};
- },[roomId]);
+ },[roomId,rebindFence]);
  const act=(action:"leave"|"recover")=>{
    const dispatcher=dispatcherRef.current;if(!dispatcher)return;
    void dispatcher.explicit(action,crypto.randomUUID());
@@ -69,7 +86,7 @@ export default function MountedWaitingRoomEntry({roomId}:{roomId:string}){
  const persistent=port?.persistentRequested()===true;
  const current=persistent?port?.renderCurrent():port?.current();
  if(port&&current&&((persistent&&(view.kind==="active"||view.kind==="unknown"))||(view.kind==="active"&&current.snapshot===view.snapshot)))
-   return <div key={persistent?current.snapshot.roomId+":persistent-owner:"+current.actorId+":"+current.role:current.snapshot.roomId+":"+current.snapshot.revision+":"+current.role+":"+waitingPaintEpoch} ref={mountedRootRef}>
+   return <div key={persistent?current.snapshot.roomId+":persistent-owner:"+current.actorId+":"+current.role+":"+(rebindFence?.proof.version??"initial"):current.snapshot.roomId+":"+current.snapshot.revision+":"+current.role+":"+waitingPaintEpoch} ref={mountedRootRef}>
      <WaitingRoomPanel mountedLifecycleRequested mountedControl={port} visualPreset="sketch"/>
      {persistent&&view.kind==="unknown"&&<aside role="status">Chưa xác nhận kết quả. <button onClick={()=>void dispatcherRef.current?.reconcileUnknown()}>Kiểm tra biên nhận cũ</button>{lookupNotice&&<p>{lookupNotice}</p>}</aside>}
    </div>;
