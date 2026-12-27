@@ -13,7 +13,8 @@ export default function MountedWaitingRoomEntry({roomId}:{roomId:string}){
  return <MountedWaitingRoomLifetime key={roomId} roomId={roomId}/>;
 }
 function MountedWaitingRoomLifetime({roomId}:{roomId:string}){
- const [view,setView]=useState<GateView<RoomState>>(()=>mountedUnavailableView<RoomState>());
+ // While the first signed room check is pending, do not display a failure.
+ const [view,setView]=useState<GateView<RoomState>>(()=>({kind:"checking"}));
  const [lookupNotice,setLookupNotice]=useState("");
  const [waitingPaintEpoch,setWaitingPaintEpoch]=useState(0);
  const [rebindFence,setRebindFence]=useState<WaitingRebindFence|undefined>();
@@ -22,6 +23,7 @@ function MountedWaitingRoomLifetime({roomId}:{roomId:string}){
  const mountedRootRef=useRef<HTMLDivElement|null>(null);
  useEffect(()=>{
    let alive=true;
+   let initialViewPublished=false;
    let assigned:Awaited<ReturnType<typeof createBrowserMountedDispatcher<RoomState>>>=null;
    // Revoke this exact initialization lifetime synchronously, including
    // pagehide while the async initializer has not assigned dispatcherRef.
@@ -66,12 +68,14 @@ function MountedWaitingRoomLifetime({roomId}:{roomId:string}){
        }}:null;
      },
      detach,
-     publish:(next,diagnostic)=>{if(alive){if(next.kind==="active")setWaitingPaintEpoch(value=>value+1);setView(next);if(diagnostic)setLookupNotice("Đã tìm thấy biên nhận cũ. Chưa xác minh trạng thái phòng hiện tại.");}},
+     publish:(next,diagnostic)=>{if(alive){if(next.kind!=="checking")initialViewPublished=true;if(next.kind==="active")setWaitingPaintEpoch(value=>value+1);setView(next);if(diagnostic)setLookupNotice("Đã tìm thấy biên nhận cũ. Chưa xác minh trạng thái phòng hiện tại.");}},
    }).then(async dispatcher=>{
      if(!alive){dispatcher?.invalidate();return;}
      assigned=dispatcher;dispatcherRef.current=dispatcher;
      if(!dispatcher){setView(mountedUnavailableView<RoomState>());return;}
      await dispatcher.refresh();
+     // A completed initializer without a verified result must fail closed.
+     if(alive&&!initialViewPublished)setView(mountedUnavailableView<RoomState>());
    }).catch(()=>{if(alive)setView({kind:"blocked"});});
    return()=>{window.removeEventListener("pagehide",onPageHide);revoke(false);};
  },[roomId,rebindFence]);
