@@ -734,11 +734,26 @@
 :global(.command-zone) .gameplayCommandLabel:global(.command-label) {
   display: flex;
   min-height: 24px;
-  justify-content: center;
+  justify-content: flex-start;
   align-items: center;
+}
+:global(.command-zone) .gameplayCommandLabel:global(.command-label) > span {
+  display: grid;
+  grid-template-columns: minmax(max-content, 1fr) auto minmax(0, 1fr);
+  align-items: baseline;
+  column-gap: 6px;
+  width: 100%;
 }
 :global(.command-zone) .gameplayCommandLabel:global(.command-label) :global(.command-level-prefix) {
   display: inline;
+  justify-self: start;
+  white-space: nowrap;
+  font-size: clamp(14px, 3.8vw, 18px);
+  text-shadow: 0 1px 5px rgba(0, 0, 0, .85);
+}
+:global(.command-zone) .gameplayCommandLabel:global(.command-label) :global(.command-level-prefix) b {
+  font-size: clamp(24px, 6.3vw, 30px);
+  line-height: 1;
 }
 @media (max-width: 700px) and (orientation: portrait) {
   .gameplayScorePanel:global(.level-panel) {

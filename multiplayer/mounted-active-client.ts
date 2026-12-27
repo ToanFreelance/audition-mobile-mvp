@@ -65,6 +65,9 @@ export function mountedPhaseMatchesSnapshot(p:ActiveAdmissionProof,s:ActiveSnaps
 }
 type Ports<S extends ActiveSnapshot>={
  pin:()=>OwnPin|null;current:(p:OwnPin)=>boolean;readPrivate:(p:OwnPin,signal?:AbortSignal)=>Promise<unknown>;readPublic:(p:OwnPin,signal?:AbortSignal)=>Promise<S>;
+ // Optional transport optimization only: private A then the same public
+ // read in one response. Private B is still an independent fresh request.
+ readPair?:(p:OwnPin,signal?:AbortSignal)=>Promise<unknown>;
  canonical:(s:S,p:OwnPin)=>boolean;denied?:()=>void;
 };
 type Verified<S>={snapshot:S;proof:ActiveAdmissionProof};
@@ -76,11 +79,22 @@ export function createMountedPhaseReader<S extends ActiveSnapshot>(ports:Ports<S
   const serial=epoch;
   const current=()=>serial===epoch&&!signal?.aborted&&ports.current(pin);
   try{
-   const rawA=await ports.readPrivate(pin,signal);
+   let rawA:unknown,pairedSnapshot:unknown;
+   if(ports.readPair){
+    const pair=await ports.readPair(pin,signal);
+    if(!current())return null;
+    if(pair===null)return null; // transient failure; no fallback or write
+    if(!obj(pair)||!exact(pair,["ok","proof","sessionScope","snapshot"])){
+     ports.denied?.();return null;
+    }
+    rawA={ok:pair.ok,proof:pair.proof,sessionScope:pair.sessionScope};
+    pairedSnapshot=pair.snapshot;
+   }else rawA=await ports.readPrivate(pin,signal);
    if(!current())return null;
    const a=parseMountedPhaseResponse(rawA,pin);
    if(!a){if(rawA!==null)ports.denied?.();return null;}
-   const snapshot=await ports.readPublic(pin,signal);
+   if(ports.readPair&&!obj(pairedSnapshot))return null;
+   const snapshot=ports.readPair?pairedSnapshot as unknown as S:await ports.readPublic(pin,signal);
    if(!current()||!ports.canonical(snapshot,pin)||!mountedPhaseMatchesSnapshot(a,snapshot,pin))return null;
    const rawB=await ports.readPrivate(pin,signal);
    if(!current())return null;

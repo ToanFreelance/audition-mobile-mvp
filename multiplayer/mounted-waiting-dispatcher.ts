@@ -315,6 +315,7 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
    pin:()=>bindingCurrent(seeded,seeded)?owner.observedPin():null,
    current:pin=>bindingCurrent(pin,pin),
    readPrivate:(pin,signal)=>postSigned(makeMountedPhaseRead(pin),true,signal),
+   readPair:(pin,signal)=>postSigned({...makeMountedPhaseRead(pin),action:"mounted-phase-pair"},true,signal),
    denied:()=>{phaseReader.invalidate();invalidate();},
    readPublic:(pin,signal)=>readMountedPublic(pin.roomId,signal),
    canonical:(snapshot,pin)=>ports.validateOwnSnapshot(snapshot,pin),

@@ -85,7 +85,7 @@ export default function LiveMultiplayerGameplay(props: {
   /** Frozen authoritative LOADED acknowledgements for the transition UI. */
   loadedParticipantIds?: readonly string[];
   /** Present only for a reviewed, gated canonical match. */
-  resultsReturn?: { onNaturalEnd: () => void; onReturnIntent: () => void };
+  resultsReturn?: { onNaturalEnd: () => void; onReturnIntent: () => void; onRecheckReturn?: () => void };
   verifiedReturnedPeerIds?: readonly string[];
   resultsPortraits?: Readonly<Record<string, string>>;
 }) {
@@ -182,6 +182,19 @@ export default function LiveMultiplayerGameplay(props: {
     };
   }, [visibleResults, resultsReturnEnabled]);
   const currentReturnTiming = returnTiming?.results === visibleResults ? returnTiming : null;
+  // A local help/status delay is NOT a return deadline or a new intent.
+  // Keep the same frozen result and original signed recovery journey.
+  const [recheckResults, setRecheckResults] = useState<LocalResults | null>(null);
+  useEffect(() => {
+    if (!visibleResults || !currentReturnTiming?.intent) {
+      setRecheckResults(null);
+      return;
+    }
+    const timer = window.setTimeout(() => setRecheckResults(visibleResults), 12_000);
+    return () => window.clearTimeout(timer);
+  }, [visibleResults, currentReturnTiming?.intent]);
+  const canRecheckReturn = Boolean(visibleResults && currentReturnTiming?.intent
+    && recheckResults === visibleResults && props.resultsReturn?.onRecheckReturn);
   const frozenSongId = props.manifest.content.songId;
   const frozenModeId = props.manifest.gameplay.modeId;
   const resultsTrackTitle = (props.resultsTrack?.songId === frozenSongId && props.resultsTrack.title)
@@ -1079,12 +1092,15 @@ export default function LiveMultiplayerGameplay(props: {
               {resultsReturnEnabled ? (
                 <>
                   <small data-testid="results-return-status" aria-live="polite">
-                    {currentReturnTiming?.intent ? "Đang đồng bộ trở về phòng…"
+                    {canRecheckReturn ? "Chưa xác minh được kết quả trở về phòng. Hãy kiểm tra lại."
+                      : currentReturnTiming?.intent ? "Đang đồng bộ trở về phòng…"
                       : currentReturnTiming ? `Trở về phòng chờ sau ${currentReturnTiming.seconds}s` : "Đang hiển thị kết quả…"}
                   </small>
                   <button type="button" data-testid="results-return-button"
-                    disabled={!currentReturnTiming || currentReturnTiming.intent}
-                    onClick={() => requestResultsReturn(true)}>Về cùng phòng chờ</button>
+                    disabled={!currentReturnTiming || (currentReturnTiming.intent && !canRecheckReturn)}
+                    onClick={() => canRecheckReturn
+                      ? resultsReturnRef.current?.onRecheckReturn?.()
+                      : requestResultsReturn(true)}>{canRecheckReturn ? "Kiểm tra lại" : "Về cùng phòng chờ"}</button>
                 </>
               ) : (
                 <>

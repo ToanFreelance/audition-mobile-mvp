@@ -727,8 +727,7 @@ export default function Stage3D({
       const ctx = canvas.getContext("2d");
       if (!ctx) throw Error("Không thể tạo bảng tên nhân vật.");
       ctx.font="bold 56px sans-serif"; ctx.textAlign="center"; ctx.textBaseline="middle";
-      ctx.fillStyle="rgba(12,10,35,.82)"; ctx.fillRect(0,8,512,80);
-      if (local) { ctx.strokeStyle = "#ffe68b"; ctx.lineWidth = 4; ctx.strokeRect(3, 10, 506, 76); }
+      ctx.shadowColor="rgba(0,0,0,.9)"; ctx.shadowBlur=6; ctx.shadowOffsetY=2;
       ctx.fillStyle = local ? "#ffe68b" : "#fff";
       const nameChars=Array.from(name);let visibleName=name;
       while(ctx.measureText(visibleName).width>476&&nameChars.length){nameChars.pop();visibleName=nameChars.join("")+"…";}

@@ -12,14 +12,14 @@ const reply=(body:Record<string,unknown>,status=200)=>NextResponse.json(body,{st
 const WAITING_LIFECYCLE_IMPLEMENTATION_RELEASED=true; // literal dormant; no environment override.
 function enabled(){return WAITING_LIFECYCLE_IMPLEMENTATION_RELEASED&&process.env.DANCEUP_WAITING_LIFECYCLE_V1==="1"&&process.env.DANCEUP_QG36_RETURN_V1==="1"&&process.env.VERCEL_ENV==="preview"&&process.env.VERCEL_GIT_REPO_OWNER==="ToanFreelance"&&process.env.VERCEL_GIT_REPO_SLUG==="audition-mobile-mvp"&&process.env.VERCEL_GIT_COMMIT_REF==="pc1-preview/dm37-qa-b920bc8";}
 const obj=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==="object"&&!Array.isArray(v);
-type PhaseRead={action:"mounted-phase"|"mounted-results-state";roomId:string;incarnation:string;entryOperationId:string;sessionScope:string;matchId?:string;generation?:number;epochMs?:number};
+type PhaseRead={action:"mounted-phase"|"mounted-phase-pair"|"mounted-results-state";roomId:string;incarnation:string;entryOperationId:string;sessionScope:string;matchId?:string;generation?:number;epochMs?:number};
 const exactRead=(v:Record<string,unknown>,ks:string[])=>Object.keys(v).length===ks.length&&ks.every(k=>Object.prototype.hasOwnProperty.call(v,k));
 const readUuid=(v:unknown):v is string=>typeof v==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(v);
 const readInt=(v:unknown,min:number,max=Number.MAX_SAFE_INTEGER):v is number=>typeof v==="number"&&Number.isSafeInteger(v)&&v>=min&&v<=max;
 function parsePhaseRead(v:unknown):PhaseRead|null{
- if(!obj(v)||(v.action!=="mounted-phase"&&v.action!=="mounted-results-state")||typeof v.roomId!=="string"||!/^mvp-[A-Za-z0-9_-]{1,60}$/.test(v.roomId)||!readUuid(v.incarnation)||!readUuid(v.entryOperationId)||typeof v.sessionScope!=="string"||!/^[a-f0-9]{64}$/.test(v.sessionScope))return null;
+ if(!obj(v)||(v.action!=="mounted-phase"&&v.action!=="mounted-phase-pair"&&v.action!=="mounted-results-state")||typeof v.roomId!=="string"||!/^mvp-[A-Za-z0-9_-]{1,60}$/.test(v.roomId)||!readUuid(v.incarnation)||!readUuid(v.entryOperationId)||typeof v.sessionScope!=="string"||!/^[a-f0-9]{64}$/.test(v.sessionScope))return null;
  const common=["action","roomId","incarnation","entryOperationId","sessionScope"];
- if(v.action==="mounted-phase")return exactRead(v,common)?v as PhaseRead:null;
+ if(v.action==="mounted-phase"||v.action==="mounted-phase-pair")return exactRead(v,common)?v as PhaseRead:null;
  return exactRead(v,[...common,"matchId","generation","epochMs"])&&readUuid(v.matchId)&&readInt(v.generation,1,2147483647)&&readInt(v.epochMs,1)?v as PhaseRead:null;
 }
 function parsePhaseProof(raw:unknown,req:PhaseRead){
@@ -42,16 +42,38 @@ async function performMountedPhaseRead(request:NextRequest,payload:unknown){
  const session=verifiedWaitingSession(actor);if(!session||session.sessionScope!==req.sessionScope)return respond({ok:false,code:"forbidden"},403);
  const config=getServerStorageConfig();if(!config)return respond({ok:false,code:"storage-unavailable"},503);
  const common={p_room:req.roomId,p_actor:actor.participantId,p_user:session.userId,p_session:session.sessionId,p_inc:req.incarnation,p_entry:req.entryOperationId};
- const phase=req.action==="mounted-phase";
+ const pair=req.action==="mounted-phase-pair";
+ const phase=req.action==="mounted-phase"||pair;
  try{
- const result=await fetch(config.url+"/rest/v1/rpc/"+(phase?"qg36_mounted_phase_v1":"qg36_mounted_results_state_v1"),{method:"POST",cache:"no-store",headers:storageHeaders(config.key),body:JSON.stringify(phase?common:{...common,p_match:req.matchId,p_generation:req.generation,p_epoch:req.epochMs})});
+ const result=await fetch(config.url+"/rest/v1/rpc/"+(phase?"qg36_mounted_phase_v1":"qg36_mounted_results_state_v1"),{method:"POST",cache:"no-store",headers:storageHeaders(config.key),body:JSON.stringify(phase?common:{...common,p_match:req.matchId,p_generation:req.generation,p_epoch:req.epochMs}),...(pair?{signal:request.signal}:{})});
  if(!result.ok)return respond({ok:false,code:"storage-unavailable"},503);
  const raw:unknown=await result.json();
  if(obj(raw)&&raw.ok===false){
   const code=typeof raw.code==="string"&&["invalid-request","not-found","membership-required","forbidden","match-locked","stale-match"].includes(raw.code)?raw.code:"storage-unavailable";
   return respond({ok:false,code},code==="not-found"?404:code==="membership-required"||code==="forbidden"?403:code==="invalid-request"?400:code==="storage-unavailable"?503:409);
  }
- if(phase){const proof=parsePhaseProof(raw,req);return proof?respond({ok:true,proof,sessionScope:session.sessionScope}):respond({ok:false,code:"storage-unavailable"},503);}
+ if(phase){
+  const proof=parsePhaseProof(raw,req);
+  if(!proof)return respond({ok:false,code:"storage-unavailable"},503);
+  if(!pair)return respond({ok:true,proof,sessionScope:session.sessionScope});
+  // Combine only private A and the same public known-room read. The
+  // client MUST still perform independent signed private B afterwards.
+  // No new authority, mutation, cache, credential, or public fallback.
+  if(request.signal.aborted)return respond({ok:false,code:"storage-unavailable"},503);
+  const room=await fetch(config.url+"/rest/v1/rpc/get_lobby_room",{method:"POST",cache:"no-store",
+    headers:storageHeaders(config.key),body:JSON.stringify({p_room_id:req.roomId}),signal:request.signal});
+  if(!room.ok||request.signal.aborted)return respond({ok:false,code:"storage-unavailable"},503);
+  const rows:unknown=await room.json();
+  if(request.signal.aborted||!Array.isArray(rows)||rows.length!==1||!obj(rows[0])
+    ||rows[0].room_id!==req.roomId||rows[0].revision!==proof.revision||!obj(rows[0].snapshot))
+    return respond({ok:false,code:"storage-unavailable"},503);
+  const snapshot=rows[0].snapshot;
+  if(snapshot.roomId!==req.roomId||snapshot.revision!==proof.revision||snapshot.status!==proof.phase
+    ||!Array.isArray(snapshot.participants)||!snapshot.participants.some(p=>obj(p)&&
+      p.participantId===actor.participantId&&p.kind==="human"&&p.role===proof.role))
+    return respond({ok:false,code:"storage-unavailable"},503);
+  return respond({ok:true,proof,sessionScope:session.sessionScope,snapshot});
+ }
  const parsed=parseResultsReturnResponse(raw,{roomId:req.roomId,actorParticipantId:actor.participantId,matchId:req.matchId!,startRevision:req.generation!,epochMs:req.epochMs!});
  if(!parsed||parsed.state.incarnation!==req.incarnation)return respond({ok:false,code:"storage-unavailable"},503);
  return respond({ok:true,...parsed,sessionScope:session.sessionScope});
@@ -62,7 +84,7 @@ export async function POST(request:NextRequest){
  if(!isSameOrigin(request))return reply({ok:false,code:"forbidden"},403);
  if(!enabled())return reply({ok:false,code:"disabled"},404);
  let payload:unknown;try{payload=await request.json()}catch{return reply({ok:false,code:"invalid-request"},400)}
- if(obj(payload)&&(payload.action==="mounted-phase"||payload.action==="mounted-results-state"))return performMountedPhaseRead(request,payload);
+ if(obj(payload)&&(payload.action==="mounted-phase"||payload.action==="mounted-phase-pair"||payload.action==="mounted-results-state"))return performMountedPhaseRead(request,payload);
  const lookup=parseOriginalWaitingActionLookup(payload);
  const req=lookup?.original??parseWaitingRequest(payload);if(!req)return reply({ok:false,code:"invalid-request"},400);
  let actor;try{actor=await resolveRoomActor(request)}catch{return reply({ok:false,code:"storage-unavailable"},503)}

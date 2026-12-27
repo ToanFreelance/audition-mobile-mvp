@@ -17,35 +17,37 @@ export type WaitingRoomIdentity = {
  * legacy guest-only localStorage identity (which caused Creator redirects).
  */
 export async function resolveWaitingRoomIdentity(): Promise<WaitingRoomIdentity> {
-  const authResponse = await fetch("/api/auth", {
+  // This own-profile endpoint already verifies the account session and
+  // returns the owner ID from that same server-authorized session.
+  const response = await fetch("/api/account/character", {
     credentials: "same-origin", cache: "no-store",
   });
-  if (!authResponse.ok) throw new Error("Không thể kiểm tra phiên tài khoản.");
-  const auth = await authResponse.json() as {
-    authenticated?: boolean; user?: { id?: string } | null;
-  } | null;
-  if (auth?.authenticated === true) {
-    const userId = auth.user?.id;
-    if (typeof userId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(userId)) {
-      throw new Error("Danh tính tài khoản không hợp lệ.");
-    }
-    const response = await fetch("/api/account/character", {
+  if (response.status === 401) {
+    // Preserve the existing signed-out/cookie-clear distinction. An
+    // authenticated reply after a denied profile must never mint identity.
+    const authResponse = await fetch("/api/auth", {
       credentials: "same-origin", cache: "no-store",
     });
-    if (!response.ok) throw new Error("Không đọc được nhân vật đã lưu của tài khoản.");
-    const result = await response.json() as {
-      ok?: boolean; profile?: EntryIdentity["profile"] | null;
-    };
-    if (!result.ok) throw new Error("Hồ sơ nhân vật tài khoản chưa sẵn sàng.");
-    return {
-      kind: "account",
-      identity: result.profile ? { participantId: "player-" + userId, profile: result.profile } : null,
-    };
+    if (!authResponse.ok) throw new Error("Không thể kiểm tra phiên tài khoản.");
+    const auth = await authResponse.json() as { authenticated?: boolean; user?: unknown } | null;
+    if (auth?.authenticated === false && auth.user === null) {
+      return { kind: "signed-out", identity: null };
+    }
+    throw new Error("Danh tính tài khoản không hợp lệ.");
   }
-  if (auth?.authenticated === false && auth.user === null) {
-    return { kind: "signed-out", identity: null };
+  if (!response.ok) throw new Error("Không đọc được nhân vật đã lưu của tài khoản.");
+  const result = await response.json() as {
+    ok?: boolean; ownerId?: unknown; profile?: EntryIdentity["profile"] | null;
+  } | null;
+  if (!result?.ok) throw new Error("Hồ sơ nhân vật tài khoản chưa sẵn sàng.");
+  const userId = result.ownerId;
+  if (typeof userId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(userId)) {
+    throw new Error("Danh tính tài khoản không hợp lệ.");
   }
-  throw new Error("Danh tính tài khoản không hợp lệ.");
+  return {
+    kind: "account",
+    identity: result.profile ? { participantId: "player-" + userId, profile: result.profile } : null,
+  };
 }
 
 /** Prevent wrong 3D rig/outfit after account reset, migration or old room links.

@@ -17,6 +17,7 @@ type Journey = {
   absentReturnId?: string;
   reconcile: { revision: number; id: string } | null;
   intent: boolean;
+  lastManualRecheckMs?: number;
 };
 type View = { witness: Witness; state: ResultsReturnState | null; intent: boolean };
 
@@ -101,6 +102,20 @@ export function useResultsReturn(roomRef: RefObject<RoomState>, room: RoomState,
     wakeRef.current?.();
   }, [roomRef]);
 
+  const recheckReturn = useCallback((witness: Witness) => {
+    const journey = journeyRef.current;
+    if (!journey?.intent || !sameTuple(journey.witness, witness)
+      || acceptsActor.current !== witness.actorParticipantId
+      || (!activeBinding(roomRef.current, witness) && !retiredReadback(roomRef.current, witness))) return;
+    // Same existing journey. Wake performs an authenticated read first and
+    // serializes against an in-flight cycle. Never mint an intent or request ID.
+    // Bound rapid repeated taps without extending the local/server deadline.
+    const now = performance.now();
+    if (journey.lastManualRecheckMs !== undefined && now - journey.lastManualRecheckMs < 2_000) return;
+    journey.lastManualRecheckMs = now;
+    wakeRef.current?.();
+  }, [roomRef]);
+
   useEffect(() => {
     const journey = journeyRef.current;
     if (!journey) return;
@@ -148,22 +163,36 @@ export function useResultsReturn(roomRef: RefObject<RoomState>, room: RoomState,
       if (timer !== undefined) window.clearTimeout(timer);
       if (!finished && valid()) timer = window.setTimeout(() => { void cycle(); }, delay);
     };
+    // Keep the signed read and each subsequent mutation separately bounded.
+    // A slow read cannot consume the mutation's transport budget. Cleanup
+    // always aborts the exact in-flight operation; never apply its late reply.
+    const requestBounded = async (action: Parameters<typeof requestState>[1], state?: ResultsReturnState) => {
+      if (!valid() || !eligible()) return null;
+      const operation = new AbortController();
+      controller = operation;
+      const signal = operation.signal;
+      const timeout = window.setTimeout(() => operation.abort(), 12_000);
+      try {
+        const response = await request(action, signal, state);
+        return valid() && !signal.aborted ? response : null;
+      } finally {
+        window.clearTimeout(timeout);
+        if (controller === operation) controller = null;
+      }
+    };
     const cycle = async () => {
       if (busy || finished || !valid() || !eligible()) return;
       if (timer !== undefined) window.clearTimeout(timer);
       busy = true;
-      controller = new AbortController();
-      const signal = controller.signal;
-      const timeout = window.setTimeout(() => controller?.abort(), 8_000);
       let healthy = false;
       try {
         // Every uncertain receipt, poll, foreground event or CAS race reads
         // authenticated scope before deciding whether any mutation is needed.
-        const response = await request("results-state", signal);
+        const response = await requestBounded("results-state");
         // The exact read-only recovery already compare-cleared this
         // original. Consume metadata even if a newer realtime hint now makes
         // its projection stale. No replacement write in this cycle.
-        if(valid()&&!signal.aborted&&response?.recoveredOriginal){
+        if(valid()&&response?.recoveredOriginal){
           const recovered=response.recoveredOriginal;
           if(recovered.operation==="results-reconcile"&&journey.reconcile?.id===recovered.requestId)journey.reconcile=null;
           else if(recovered.disposition==="absent"&&recovered.operation==="results-report"&&journey.reportId===recovered.requestId)journey.absentReportId=recovered.requestId;
@@ -178,14 +207,14 @@ export function useResultsReturn(roomRef: RefObject<RoomState>, room: RoomState,
           || state.snapshotRevision !== roomRef.current.revision || !eligible()) return;
         if (state.phase === "pending") {
           if(journey.absentReportId===journey.reportId){journey.reportId=crypto.randomUUID();journey.absentReportId=undefined;}
-          state = apply(await request("results-report", signal, state));
+          state = apply(await requestBounded("results-report", state));
           if (!state || !valid()) return;
         }
         if (finished || !activeBinding(roomRef.current, witness)
           || state.snapshotRevision !== roomRef.current.revision || !eligible()) return;
         if (state.phase === "reported" && journey.intent) {
           if(journey.absentReturnId===journey.returnId){journey.returnId=crypto.randomUUID();journey.absentReturnId=undefined;}
-          apply(await request("results-return", signal, state));
+          apply(await requestBounded("results-return", state));
           return;
         }
         if (state.phase === "reported" || state.phase === "returned") {
@@ -194,14 +223,12 @@ export function useResultsReturn(roomRef: RefObject<RoomState>, room: RoomState,
           if (journey.reconcile?.revision !== state.snapshotRevision) {
             journey.reconcile = { revision: state.snapshotRevision, id: crypto.randomUUID() };
           }
-          const reconciled = apply(await request("results-reconcile", signal, state));
+          const reconciled = apply(await requestBounded("results-reconcile", state));
           if (reconciled) journey.reconcile = null; // a confirmed no-due response is not a permanent latch
         }
       } catch {
         // No raw credentials, identifiers or server errors in local presentation/logs.
       } finally {
-        window.clearTimeout(timeout);
-        controller = null;
         busy = false;
         if (valid() && !finished && eligible()) schedule(healthy ? 4_000 : 8_000);
       }
@@ -225,5 +252,5 @@ export function useResultsReturn(roomRef: RefObject<RoomState>, room: RoomState,
   useEffect(() => { wakeRef.current?.(); }, [room.revision, room.status]);
   const current = view && actorId === view.witness.actorParticipantId
     && (activeBinding(room, view.witness) || retiredReadback(room, view.witness)) ? view : null;
-  return { current, observeNaturalEnd, requestReturn };
+  return { current, observeNaturalEnd, requestReturn, recheckReturn };
 }

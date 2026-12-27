@@ -3636,6 +3636,7 @@ function LegacyWaitingRoomPanel({
             return resultsReturn.observeNaturalEnd(resultWitness);
           },
           onReturnIntent: () => resultsReturn.requestReturn(resultWitness),
+          onRecheckReturn: () => resultsReturn.recheckReturn(resultWitness),
         } : undefined}
         manifest={matchStartSession.manifest}
         participantId={syncOptions?.participantId ?? viewer.participantId}
