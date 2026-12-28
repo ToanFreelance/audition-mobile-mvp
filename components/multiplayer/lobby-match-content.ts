@@ -349,6 +349,7 @@ async function verifyFrozenLobbyMusic(manifest: MatchManifest) {
  */
 export async function preloadFrozenLobbyMatch(
   manifest: MatchManifest,
+  audioPreloadMode: "legacy" | "reviewed-mounted" = "legacy",
 ): Promise<{
   characterReadiness: PresentationResourceReadiness;
   animationReadiness: PresentationResourceReadiness;
@@ -384,7 +385,11 @@ export async function preloadFrozenLobbyMatch(
     const identity = await frozenContentIdentity(music, published, characterRuntimeVersion);
     assertFrozenContent(manifest, identity);
   });
-  await traceFrozenQa("audio", () => preloadLobbyAudioBytes(music.audioUrl));
+  // The reviewed mounted caller already verified/decode-pinned this exact audio
+  // via WebAudioTransport; do not acquire it again through the legacy cache.
+  if (audioPreloadMode === "legacy") {
+    await traceFrozenQa("audio", () => preloadLobbyAudioBytes(music.audioUrl));
+  }
 
   // Keep legacy fallback semantics. M3 selected wardrobe bytes must all load.
   const characterUrls = new Set(

@@ -2069,11 +2069,16 @@ function LegacyWaitingRoomPanel({
       )) return;
 
       recordC3StartCheckpoint("preloading-assets-begin");
+      const reviewedMountedAudio = Boolean(mountedControl && suppressLegacyAudioWarmup);
+      if (reviewedMountedAudio && !reviewedPreloadMatches(roomRef.current)) {
+        throw new Error("Reviewed audio binding changed before frozen asset preload.");
+      }
       let readiness = preloadReadinessRef.current?.sessionKey === identityKey
         ? preloadReadinessRef.current.readiness : null;
       if (!readiness) {
         try {
-          readiness = await preloadFrozenLobbyMatch(matchStartSession.manifest);
+          readiness = await preloadFrozenLobbyMatch(matchStartSession.manifest,
+            reviewedMountedAudio ? "reviewed-mounted" : "legacy");
           if (cancelled) return;
           recordC3StartCheckpoint("preloading-assets-ready");
           preloadReadinessRef.current = { sessionKey: identityKey, readiness };
@@ -3646,7 +3651,9 @@ function LegacyWaitingRoomPanel({
         roomStatus={room.status}
         runtime={gameplaySchedule.runtime}
         startAtServerMs={gameplaySchedule.startAtServerMs}
-        estimatedServerOffsetMs={clockSyncEstimate?.offsetMs ?? 0}
+        estimatedServerOffsetMs={suppressLegacyAudioWarmup
+          ? gameplaySchedule.plan.startAtServerMs - gameplaySchedule.plan.localStartMonotonicMs
+          : (clockSyncEstimate?.offsetMs ?? 0)}
         transport={gameplaySchedule.transport}
         audioContextState={gameplayAudioContextState}
         scoreTransport={transportRef.current}

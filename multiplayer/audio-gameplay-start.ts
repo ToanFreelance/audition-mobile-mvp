@@ -54,7 +54,7 @@ export async function scheduleMultiplayerAudioGameplay(input: {
     : await input.transport.getSchedulingContextTimeSec();
   assertCurrent();
   const localNowMonotonicMs = performance.now();
-  const plan = planMatchAudioStart(input.session, {
+  let plan = planMatchAudioStart(input.session, {
     estimatedServerOffsetMs: input.estimatedServerOffsetMs,
     localNowMonotonicMs,
     audioContextNowSec,
@@ -82,6 +82,9 @@ export async function scheduleMultiplayerAudioGameplay(input: {
       );
       if (typeof cancelOwnedSource === "function") cancelScheduledSource = cancelOwnedSource;
       assertCurrent();
+      const actualStart = input.transport.getEpochClockProbe().scheduledStartSec;
+      if (typeof actualStart !== "number" || !Number.isFinite(actualStart)) throw new Error("Reviewed audio schedule is unavailable.");
+      plan = { ...plan, audioContextStartTimeSec: actualStart };
     } else {
       await input.transport.playAtContextTime(
         plan.audioContextStartTimeSec,

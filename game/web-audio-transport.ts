@@ -45,6 +45,37 @@ async function resumeSharedAudioContext(context: AudioContext) {
   }
 }
 
+// Mounted reviewed scheduling only: configure the audio route before taking
+// the paired clock sample, not after mapping the immutable deadline.
+function configureSharedPlaybackSession() {
+  const session = getAudioSession();
+  if (session && session.type !== "playback") {
+    try { session.type = "playback"; } catch {}
+  }
+}
+async function verifySharedAudioClockProgress(context: AudioContext, isCurrent: () => boolean) {
+  if (!isCurrent() || context.state !== "running") throw new Error("Reviewed audio clock is unavailable.");
+  const monoBefore = performance.now(), audioBefore = context.currentTime;
+  await new Promise<void>(resolve => setTimeout(resolve, 100));
+  const monoElapsed = performance.now() - monoBefore;
+  const audioElapsed = (context.currentTime - audioBefore) * 1000;
+  if (!isCurrent() || context.state !== "running") throw new Error("Reviewed audio clock was interrupted.");
+  // A running state alone is not proof of an advancing Safari audio clock.
+  if (!Number.isFinite(monoElapsed) || !Number.isFinite(audioElapsed) || monoElapsed < 60
+      || audioElapsed <= 0 || Math.abs(monoElapsed - audioElapsed) > Math.max(80, monoElapsed * 0.15)) {
+    throw new Error("Reviewed WebAudio clock is not advancing in sync before scheduling.");
+  }
+}
+function mapCurrentReviewedAudioDeadline(context: AudioContext, localDeadlineMs: number): number {
+  const before = performance.now(), audioNow = context.currentTime, after = performance.now();
+  if (context.state !== "running" || !Number.isFinite(localDeadlineMs)
+      || !Number.isFinite(audioNow) || !Number.isFinite(before) || !Number.isFinite(after)
+      || after < before || after - before > 25 || after >= localDeadlineMs) {
+    throw new Error("Shared audio deadline cannot be mapped safely; epoch was not moved.");
+  }
+  return audioNow + (localDeadlineMs - (before + after) / 2) / 1000;
+}
+
 export function createWebAudioContext() {
   const Ctor = window.AudioContext
     ?? (window as typeof window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
@@ -242,7 +273,9 @@ export class WebAudioTransport {
     await this.prepare();
     if (isCurrent && !isCurrent()) throw new Error("Reviewed audio scheduling cancelled.");
     const context = this.ensureContext();
+    if (isCurrent) configureSharedPlaybackSession();
     await resumeSharedAudioContext(context);
+    if (isCurrent) await verifySharedAudioClockProgress(context, isCurrent);
     if (isCurrent && !isCurrent()) throw new Error("Reviewed audio scheduling cancelled.");
     return context.currentTime;
   }
@@ -322,9 +355,12 @@ export class WebAudioTransport {
     const buffer = this.buffer;
     if (!buffer) throw new Error("Decoded AudioBuffer is unavailable.");
 
-    const session = getAudioSession();
-    if (session) {
-      try { session.type = "playback"; } catch {}
+    if (isCurrent) configureSharedPlaybackSession();
+    else {
+      const session = getAudioSession();
+      if (session) {
+        try { session.type = "playback"; } catch {}
+      }
     }
     await resumeSharedAudioContext(context);
     if (isCurrent && !isCurrent()) throw new Error("Reviewed audio scheduling cancelled.");
@@ -334,7 +370,7 @@ export class WebAudioTransport {
     if (latestLocalMonotonicMs !== undefined && performance.now() > latestLocalMonotonicMs) {
       throw new Error("Shared server start epoch expired before WebAudio scheduling; epoch was not moved.");
     }
-    if (startContextTimeSec < context.currentTime) {
+    if ((!isCurrent || latestLocalMonotonicMs === undefined) && startContextTimeSec < context.currentTime) {
       throw new Error("Shared AudioContext start epoch is already late.");
     }
 
@@ -344,9 +380,18 @@ export class WebAudioTransport {
     const source = context.createBufferSource();
     source.buffer = buffer;
     source.connect(this.musicOutput(context));
-    if (isCurrent && !isCurrent()) {
-      try { source.disconnect(); } catch {}
-      throw new Error("Reviewed audio scheduling cancelled.");
+    if (isCurrent) {
+      try {
+        if (!isCurrent()) throw new Error("Reviewed audio scheduling cancelled.");
+        // Remap only to the original monotonic deadline, before it passes.
+        // No change to the server epoch, offset, or gameplay clock.
+        if (latestLocalMonotonicMs !== undefined) {
+          startContextTimeSec = mapCurrentReviewedAudioDeadline(context, latestLocalMonotonicMs);
+        }
+      } catch (error) {
+        try { source.disconnect(); } catch {}
+        throw error;
+      }
     }
     this.run = { startContextTime: startContextTimeSec, offsetSeconds: offset };
     this.source = source;
