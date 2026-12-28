@@ -22,11 +22,11 @@ type Placement = { feet: [Shoe, Shoe]; pitch: [number, number]; shift: number; d
 import {
   MIXAMO_BONES, MIXAMO_GROUPS, MIXAMO_AUTO_GROUPS, STATIONARY_MIXAMO_GROUPS,
   getMixamoData, getArmStretchSourceV10, getStandingGreetingSourceV11,
-  prepareMixamoLobbyClips, type MixamoGesture, type MixamoRig,
+  prepareMixamoLobbyClips, prepareMixamoWaitingRig, type MixamoGesture, type MixamoRig,
 } from "./mixamo-lobby-data";
 
 // V15 Mixamo Waiting Room player. QA options stay isolated; production reuses approved curves.
-export { prepareMixamoLobbyClips };
+export { prepareMixamoLobbyClips, prepareMixamoWaitingRig };
 
 export type MixamoLobbyIdle = {
   readonly instanceId: string;

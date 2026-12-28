@@ -63,6 +63,100 @@ export async function fetchPersistentAsset(
   return response;
 }
 
+// The native CacheStorage write may not be abortable. Keep actual slots
+// occupied until the underlying operation settles, not just the caller timeout.
+const VISUAL_CACHE_LOOKUP_LIMIT_MS = 750;
+const VISUAL_CACHE_WRITE_LIMIT = 2;
+const VISUAL_CACHE_BYTE_LIMIT = 16 * 1024 * 1024;
+let pendingVisualWrites = 0;
+let pendingVisualWriteBytes = 0;
+
+async function lookupVisualCache(key: string, forceRefresh: boolean, signal: AbortSignal) {
+  if (!canUsePersistentCache() || signal.aborted) return null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let finish: (() => void) | undefined;
+  try {
+    return await Promise.race([
+      (async () => {
+        const cache = await window.caches.open(CACHE_NAME);
+        const request = cacheRequest(key);
+        const cached = forceRefresh ? undefined : await cache.match(request);
+        return { cache, request, cached };
+      })().catch(() => null),
+      new Promise<null>(resolve => {
+        finish = () => resolve(null);
+        timer = setTimeout(finish, VISUAL_CACHE_LOOKUP_LIMIT_MS);
+        signal.addEventListener("abort", finish, { once: true });
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    if (finish) signal.removeEventListener("abort", finish);
+  }
+}
+
+async function readVisualCacheBody(response: Response, signal: AbortSignal): Promise<ArrayBuffer | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let finish: (() => void) | undefined;
+  try {
+    return await Promise.race([
+      response.arrayBuffer().catch(() => null),
+      new Promise<null>(resolve => {
+        finish = () => resolve(null);
+        timer = setTimeout(finish, 1_500);
+        signal.addEventListener("abort", finish, { once: true });
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    if (finish) signal.removeEventListener("abort", finish);
+  }
+}
+
+/** Visual byte loader only: validate the complete payload before persistence.
+ * Renderer receives bytes immediately; best effort writes have a hard actual
+ * concurrency and byte cap. Hung cache lookup falls back to the same origin. */
+export async function fetchValidatedVisualAssetBytes(
+  url: string, key: string, forceRefresh: boolean, signal: AbortSignal,
+  validate: (data: ArrayBuffer) => boolean,
+  onPersistence: (settled: Promise<void>) => void,
+): Promise<ArrayBuffer> {
+  const storage = await lookupVisualCache(key, forceRefresh, signal);
+  if (signal.aborted) throw new Error("Visual asset request cancelled");
+  if (storage?.cached) {
+    const bytes = await readVisualCacheBody(storage.cached, signal);
+    if (signal.aborted) throw new Error("Visual asset request cancelled");
+    if (bytes && validate(bytes)) return bytes;
+    // Unavailable or invalid cached content does not force a CDN retry.
+    // Fetch the same primary source first, then validate complete bytes.
+  }
+  const response = await fetch(url, { method: "GET", cache: "no-store", signal });
+  if (!response.ok) throw new Error("Visual asset HTTP " + response.status);
+  const bytes = await response.arrayBuffer();
+  if (signal.aborted || !validate(bytes)) throw new Error("Visual asset is invalid");
+  // Do not retain a queue of full ArrayBuffers or enqueue unlimited writes.
+  // At pressure, skip optional persistence; validated rendering still works.
+  if (storage && pendingVisualWrites < VISUAL_CACHE_WRITE_LIMIT
+    && pendingVisualWriteBytes + bytes.byteLength <= VISUAL_CACHE_BYTE_LIMIT) {
+    pendingVisualWrites++;
+    pendingVisualWriteBytes += bytes.byteLength;
+    let reserved = true;
+    const release = () => {
+      if (!reserved) return;
+      reserved = false;
+      pendingVisualWrites--;
+      pendingVisualWriteBytes -= bytes.byteLength;
+    };
+    try {
+      const write = storage.cache.put(storage.request, new Response(bytes, {
+        headers: { "Content-Type": response.headers.get("Content-Type") ?? "application/octet-stream" },
+      })).catch(() => undefined).finally(release);
+      onPersistence(write);
+    } catch { release(); }
+  }
+  return bytes;
+}
+
 export const persistentRuntimeAssetCacheName = CACHE_NAME;
 
 // Lightweight cache status check for the iPhone QA route. No personal profile

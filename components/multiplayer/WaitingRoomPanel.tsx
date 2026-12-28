@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {selectFrozenScoringVersion,mintMountedScoringCapability,sealedScoringPin,type FrozenScoringCapability} from "../../multiplayer/scoring-version";
 import { textFieldFocus } from "../textFieldFocus";
 import { getRoomStagePresentation, getStagePickerThumbnail, LEGACY_STAGES } from "./stage-picker-thumbnails";
-import { createWebAudioContext, WebAudioTransport } from "../../game/web-audio-transport";
+import { configureSharedPlaybackSession, createWebAudioContext, primeReviewedAudioContext, verifyReviewedAudioGestureClock, WebAudioTransport } from "../../game/web-audio-transport";
 import { gamePrefsStorage, readMusicVolume } from "../settings/game-prefs";
 import { RoomMetadataTransportError, isRetryableRoomMetadataError } from "../../multiplayer/room-metadata-retry";
 import {
@@ -94,6 +94,20 @@ import { WAITING_ROOM_PORTRAIT_LIMIT, waitingRoomPortraitKey } from "./waiting-r
 const QA_PINNED_RELEASE_WARMUP = process.env.NEXT_PUBLIC_VERCEL_ENV === "preview"
   && process.env.NEXT_PUBLIC_VERCEL_GIT_COMMIT_REF === "pc1-preview/dm37-qa-b920bc8"
   && process.env.NEXT_PUBLIC_VERCEL_GIT_REPO_ID === "1346275720";
+
+// A fresh signed read may replace an immutable RoomState object without
+// changing its content. Local audio proof must reject actual mutation, not
+// an equivalent object allocation during a 200ms sample.
+function sameReviewedRoomSnapshot(expected: RoomState, current: RoomState): boolean {
+  if (expected === current) return true;
+  if (expected.roomId !== current.roomId || expected.revision !== current.revision
+    || expected.status !== current.status) return false;
+  const canonical = (snapshot: RoomState) => JSON.stringify(snapshot, (_key, value: unknown) =>
+    value && typeof value === "object" && !Array.isArray(value)
+      ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0))
+      : value);
+  return canonical(expected) === canonical(current);
+}
 
 // Gate-ON may only prepare the exact current reviewed frozen binding.
 function currentReviewedTransportIdentity(
@@ -622,6 +636,9 @@ function LegacyWaitingRoomPanel({
   const countdownAttemptRef = useRef<string | null>(null);
   const clockRetryRequestedRef = useRef(false);
   const gameplayAudioContextRef = useRef<AudioContext | null>(null);
+  const reviewedPrimeRef = useRef<{ context: AudioContext; stop: () => void } | null>(null);
+  const reviewedClockFailureRef = useRef<AudioContext | null>(null);
+  const reviewedReadyProbeRef = useRef<object | null>(null);
   const diagnosticsRef = useRef<PerformanceDiagnostics | null>(null);
   const [performanceDiagnostics, setPerformanceDiagnostics] = useState<PerformanceDiagnostics | null>(null);
   useEffect(() => {
@@ -669,10 +686,24 @@ function LegacyWaitingRoomPanel({
   const [qaWarmupRosterKey, setQaWarmupRosterKey] = useState<string | null>(null);
   const currentQaRosterKey = QA_PINNED_RELEASE_WARMUP
     ? qaM3StageRosterKey(room.roomId, visualPreset, room.participants) : null;
-  const assetWarmup = useLobbyAssetWarmup(room, waitingWarmupEnabled
-    && (!QA_PINNED_RELEASE_WARMUP || !room.participants.some(participant => isM3CatalogAvatar(participant.avatar))
-      || qaWarmupRosterKey === currentQaRosterKey));
-  const warmClock = useLobbyClockWarmup(syncKey, waitingWarmupEnabled, sampleLobbyServerClock);
+  const avatarStageReady = !QA_PINNED_RELEASE_WARMUP || !room.participants.some(participant => isM3CatalogAvatar(participant.avatar))
+    || qaWarmupRosterKey === currentQaRosterKey;
+  // Mounted path restores only non-authoritative visual warmup. Do not
+  // resurrect legacy audio fetch/decode or compete with the first avatar render.
+  const mountedWarmupScope = Boolean(QA_PINNED_RELEASE_WARMUP && mountedControl && syncOptions && canonicalVerified && browserOnline
+    && !leftRoom && !leaveIntentPending && !startIntentPending);
+  const mountedVisualWarmup = mountedWarmupScope && room.status === "waiting" && avatarStageReady;
+  const assetWarmup = useLobbyAssetWarmup(room, (waitingWarmupEnabled && avatarStageReady) || mountedVisualWarmup,
+    mountedControl ? "mounted-visual" : "legacy");
+  // One provisional sample in WAITING and, if still needed, one during the
+  // same frozen PRELOADING before all humans LOADED. No recurring mounted poll.
+  const mountedPreloadClock = mountedWarmupScope && room.status === "preloading" && !!room.matchStart
+    && room.participants.some(p => p.kind === "human" && p.loadState !== "loaded");
+  const clockWarmupTrigger = mountedPreloadClock && room.matchStart
+    ? JSON.stringify([room.matchStart.matchId, room.matchStart.roomRevision, room.matchStart.startRevision])
+    : null;
+  const warmClock = useLobbyClockWarmup(syncKey, waitingWarmupEnabled || mountedVisualWarmup || mountedPreloadClock,
+    sampleLobbyServerClock, mountedControl ? "once" : "periodic", clockWarmupTrigger);
   const audioWarmup = useLobbyAudioWarmup(leftRoom ? null : syncKey, room.selectedSongId,
     gameplayAudioContextRef.current, waitingWarmupEnabled && !suppressLegacyAudioWarmup, audioActivationNonce);
   const roomSyncVisual = waitingRoomSyncIndicatorState(
@@ -721,6 +752,10 @@ function LegacyWaitingRoomPanel({
     const prepared = gameplayAudioRef.current;
     gameplayAudioRef.current = null;
     if (prepared) void prepared.transport.destroy();
+    reviewedPrimeRef.current?.stop();
+    reviewedPrimeRef.current = null;
+    reviewedClockFailureRef.current = null;
+    reviewedReadyProbeRef.current = null;
     const context = gameplayAudioContextRef.current;
     gameplayAudioContextRef.current = null;
     if (context && context.state !== "closed") void context.close().catch(() => undefined);
@@ -1599,6 +1634,26 @@ function LegacyWaitingRoomPanel({
     && estimatedServerNowMs !== null
     && estimatedServerNowMs >= gameplaySchedule.startAtServerMs,
   );
+  useEffect(() => {
+    if (leftRoom || returnedWhilePeersResolve || room.status === "waiting" || activeLateMountedAudio) {
+      reviewedPrimeRef.current?.stop();
+      reviewedPrimeRef.current = null;
+      return;
+    }
+    if (!gameplayActive || !gameplaySchedule) return;
+    const prime = reviewedPrimeRef.current;
+    if (!prime) return;
+    let timer: number | undefined;
+    const check = () => {
+      if (reviewedPrimeRef.current !== prime || gameplaySchedule.transport.getCurrentTimeMs() <= 0) return;
+      prime.stop();
+      reviewedPrimeRef.current = null;
+      if (timer !== undefined) window.clearInterval(timer);
+    };
+    check();
+    if (reviewedPrimeRef.current === prime) timer = window.setInterval(check, 100);
+    return () => { if (timer !== undefined) window.clearInterval(timer); };
+  }, [leftRoom, returnedWhilePeersResolve, room.status, activeLateMountedAudio, gameplayActive, gameplaySchedule]);
   const hostView = syncOptions
     ? syncOptions.participantId === room.hostParticipantId
     : viewer.participantId === room.hostParticipantId;
@@ -1931,14 +1986,53 @@ function LegacyWaitingRoomPanel({
     if(activeLateMountedAudio||mountedControl?.observationOnlyPlaying?.())return false; // A missed shared start cannot be retried or cleared.
     try {
       let context = gameplayAudioContextRef.current;
+      const reviewedGesture = Boolean(mountedControl && suppressLegacyAudioWarmup);
+      const current = roomRef.current;
+      const actor = current.participants.find(p => p.participantId === syncOptions?.participantId);
+      const beforeOwnLoaded = Boolean(actor?.kind === "human" && (current.status === "waiting" ||
+        (current.status === "preloading" && current.matchStart?.startAtServerMs == null
+          && actor.loadState !== "loaded")));
+      if (reviewedGesture && beforeOwnLoaded) {
+        configureSharedPlaybackSession();
+        // Recreate only a proven failed local context, from a new real gesture,
+        // at a verified current pre-LOADED scope; never replace a scheduled source.
+        if (context && reviewedClockFailureRef.current === context
+          && mountedControl?.verifiedForRender()?.snapshot === current && !gameplaySchedule) {
+          reviewedPrimeRef.current?.stop();
+          reviewedPrimeRef.current = null;
+          const previous = gameplayAudioRef.current;
+          gameplayAudioRef.current = null;
+          gameplayAudioPrepareAttemptRef.current = null;
+          setGameplayAudioReadyKey(null);
+          if (previous) void previous.transport.destroy();
+          if (context.state !== "closed") void context.close().catch(() => undefined);
+          gameplayAudioContextRef.current = null;
+          reviewedClockFailureRef.current = null;
+          context = null;
+        }
+      }
       if (!context || context.state === "closed") {
         context = createWebAudioContext();
         gameplayAudioContextRef.current = context;
       }
+      if (reviewedGesture && beforeOwnLoaded) {
+        reviewedPrimeRef.current?.stop();
+        reviewedPrimeRef.current = null;
+        reviewedPrimeRef.current = { context, stop: primeReviewedAudioContext(context) };
+      }
       setGameplayHandoffError(null);
       setAudioActivationNonce(current => current + 1);
       setGameplayAudioContextState(context.state);
-      if (context.state !== "running") {
+      // Waiting READY/START call the gesture clock probe synchronously below.
+      // The existing explicit PRELOADING activation still resumes directly.
+      if (reviewedGesture && beforeOwnLoaded && current.status === "preloading") {
+        // The new trusted gesture resumes even a reportedly running context.
+        // The single authoritative bound clock probe is just before LOADED.
+        const exactContext = context;
+        void exactContext.resume().then(() => {
+          if (gameplayAudioContextRef.current === exactContext) setGameplayAudioContextState(exactContext.state);
+        }).catch(() => { /* The pre-LOADED probe exposes a real clock failure. */ });
+      } else if (!(reviewedGesture && beforeOwnLoaded && current.status === "waiting") && context.state !== "running") {
         void context.resume().then(() => {
           setGameplayAudioContextState(context.state);
         }).catch(error => {
@@ -1949,6 +2043,16 @@ function LegacyWaitingRoomPanel({
       }
       return true;
     } catch (error) {
+      if (mountedControl && suppressLegacyAudioWarmup) {
+        const current = roomRef.current;
+        const actor = current.participants.find(p => p.participantId === syncOptions?.participantId);
+        if (actor?.kind === "human" && (current.status === "waiting"
+          || (current.status === "preloading" && current.matchStart?.startAtServerMs == null && actor.loadState !== "loaded"))) {
+          reviewedClockFailureRef.current = gameplayAudioContextRef.current;
+          reviewedPrimeRef.current?.stop();
+          reviewedPrimeRef.current = null;
+        }
+      }
       setGameplayHandoffError(
         error instanceof Error ? error.message : "WebAudio is unavailable.",
       );
@@ -2011,6 +2115,32 @@ function LegacyWaitingRoomPanel({
         if(action==="loaded"&&(!ack||!reviewedPreloadMatches(current)||current!==roomRef.current))
           throw Error("Reviewed audio binding changed before mounted LOADED.");
         if(action==="loaded"&&current.participants.some(p=>p.participantId===localParticipant.participantId&&p.loadState==="loaded"))return current;
+        if (action === "loaded" && suppressLegacyAudioWarmup && reviewedPreloadTransport) {
+          const audioContext = gameplayAudioContextRef.current;
+          const stillCurrent = () => {
+            const latest = roomRef.current;
+            return !cancelled && audioContext !== null && audioContext === gameplayAudioContextRef.current
+              && latest.status === "preloading" && sameReviewedRoomSnapshot(current, latest)
+              && mountedControl.verifiedForRender()?.snapshot === latest
+              && reviewedPreloadMatches(current) && reviewedPreloadMatches(latest);
+          };
+          try {
+            await reviewedPreloadTransport.transport.getSchedulingContextTimeSec(stillCurrent, "preload");
+          } catch (error) {
+            // No LOADED was issued by this attempt. Do not fake content failure
+            // or an ambiguous receipt when only the local clock failed.
+            if (stillCurrent()) {
+              reviewedClockFailureRef.current = audioContext;
+              reviewedPrimeRef.current?.stop();
+              reviewedPrimeRef.current = null;
+              setGameplayAudioReadyKey(null);
+              setGameplayHandoffError(error instanceof Error ? error.message : "Reviewed audio clock unavailable.");
+            }
+            throw error;
+          }
+          if (!stillCurrent()) throw Error("Reviewed preload changed during audio clock proof.");
+          if (reviewedClockFailureRef.current === audioContext) reviewedClockFailureRef.current = null;
+        }
         const result=await runServerMutation({action,expectedRevision:current.revision,actorParticipantId:localParticipant.participantId,
           matchId:identity.matchId,roomRevision:identity.roomRevision,startRevision:identity.startRevision,...(ack?{ack}:{})});
         return result.snapshot;
@@ -2159,7 +2289,9 @@ function LegacyWaitingRoomPanel({
       // Expose a user-gesture retry of the same frozen ACK, not preload-failed.
       if (preloadAttemptRef.current === identityKey) preloadAttemptRef.current = null;
       const message = error instanceof Error ? error.message : "Preload ACK synchronization failed.";
-      setPreloadCasFailure({ sessionKey: identityKey, message });
+      if (reviewedClockFailureRef.current && reviewedClockFailureRef.current === gameplayAudioContextRef.current) {
+        setPreloadCasFailure(previous => previous?.sessionKey === identityKey ? null : previous);
+      } else setPreloadCasFailure({ sessionKey: identityKey, message });
       setSyncDetail(message);
     });
 
@@ -2857,8 +2989,45 @@ function LegacyWaitingRoomPanel({
   };
 
   const toggleReady = () => {
-    if (viewer.kind !== "human" || viewer.role !== "guest" || readyAttemptRef.current) return;
-    if (viewer.readyState !== "ready") activateGameplayAudioFromGesture();
+    if (viewer.kind !== "human" || viewer.role !== "guest" || readyAttemptRef.current || reviewedReadyProbeRef.current) return;
+    if (viewer.readyState !== "ready") {
+      const activated = activateGameplayAudioFromGesture();
+      if (mountedControl && suppressLegacyAudioWarmup && syncOptions) {
+        const context = gameplayAudioContextRef.current;
+        if (!activated || !context) return;
+        const attempt = {};
+        const clickedRoom = roomRef.current;
+        reviewedReadyProbeRef.current = attempt;
+        setReadyIntentPending(true);
+        const current = () => reviewedReadyProbeRef.current === attempt && context === gameplayAudioContextRef.current
+          && audioScheduleMountedRef.current && clickedRoom.status === "waiting"
+          && sameReviewedRoomSnapshot(clickedRoom, roomRef.current)
+          && mountedControl.verifiedForRender()?.snapshot === roomRef.current;
+        void verifyReviewedAudioGestureClock(context, current).then(() => {
+          if (!current()) {
+            if (reviewedReadyProbeRef.current === attempt) setGameplayHandoffError("Phòng đã thay đổi. Hãy bấm Sẵn sàng lại.");
+            return;
+          }
+          if (reviewedClockFailureRef.current === context) reviewedClockFailureRef.current = null;
+          reviewedReadyProbeRef.current = null;
+          setReadyIntentPending(false);
+          requestReady(true);
+        }).catch(error => {
+          if (current()) {
+            reviewedClockFailureRef.current = context;
+            reviewedPrimeRef.current?.stop();
+            reviewedPrimeRef.current = null;
+            setGameplayHandoffError(error instanceof Error ? error.message : "Reviewed audio clock unavailable.");
+          }
+        }).finally(() => {
+          if (reviewedReadyProbeRef.current === attempt) {
+            reviewedReadyProbeRef.current = null;
+            setReadyIntentPending(false);
+          }
+        });
+        return;
+      }
+    }
     if (syncOptions) {
       if (viewer.participantId !== syncOptions.participantId) return;
       requestReady(viewer.readyState !== "ready");
@@ -3089,7 +3258,9 @@ function LegacyWaitingRoomPanel({
     if ((mountedControl&&!mountedControl.persistentRequested())||!hostView || startIntentPending || frozenMatchManifest || !startGate.allowed) return;
     if (syncOptions && (mountedControl?!mountedControl.current():canonicalSyncRef.current?.key !== syncKey
       || canonicalSyncRef.current?.state !== "verified" || transportRef.current?.status !== "connected")) return;
-    activateGameplayAudioFromGesture();
+    const audioActivated = activateGameplayAudioFromGesture();
+    const startAudioContext = gameplayAudioContextRef.current;
+    if (mountedControl && suppressLegacyAudioWarmup && (!audioActivated || !startAudioContext)) return;
     if (!room.selectedSongId) {
       setSyncDetail("A selected song is required before Start.");
       return;
@@ -3103,6 +3274,26 @@ function LegacyWaitingRoomPanel({
     const clickedRoom = roomRef.current;
     void (async () => {
       if (!clickedRoom.selectedSongId) throw new Error("Selected song is required.");
+      if (mountedControl && suppressLegacyAudioWarmup && startAudioContext) {
+        const current = () => audioScheduleMountedRef.current && clickedRoom.status === "waiting"
+          && sameReviewedRoomSnapshot(clickedRoom, roomRef.current) && startAudioContext === gameplayAudioContextRef.current
+          && mountedControl.verifiedForRender()?.snapshot === roomRef.current;
+        try {
+          await verifyReviewedAudioGestureClock(startAudioContext, current);
+          if (!current()) return;
+          if (reviewedClockFailureRef.current === startAudioContext) reviewedClockFailureRef.current = null;
+        }
+        catch (error) {
+          if (current()) {
+            reviewedClockFailureRef.current = startAudioContext;
+            reviewedPrimeRef.current?.stop();
+            reviewedPrimeRef.current = null;
+            setGameplayHandoffError(error instanceof Error ? error.message : "Reviewed audio clock unavailable.");
+          }
+          return; // No START issued; avoid a needless canonical mutation recovery.
+
+        }
+      }
       recordC3StartCheckpoint("start-canonical-fetch");
       recordC3StartCheckpoint("start-animation-metadata-fetch");
       // Both reads are fresh. Resolve metadata for the exact clicked revision
@@ -4337,7 +4528,7 @@ function LegacyWaitingRoomPanel({
             {room.status === "preloading" && room.matchStart?.reviewedAudio && !reviewedAudioReady && (
               <div className={styles.preloadAudioState} role="status" data-testid="reviewed-audio-preflight">
                 <small>{gameplayHandoffError ?? "Đang xác minh âm thanh đã tải trước khi gửi LOADED…"}</small>
-                {!gameplayHandoffError && audioActivationNonce === 0 && (
+                {(gameplayHandoffError || audioActivationNonce === 0) && (
                   <button className={styles.preloadAudioButton} type="button" onClick={activateGameplayAudioFromGesture}>
                     KÍCH HOẠT ÂM THANH
                   </button>
@@ -4489,6 +4680,11 @@ function LegacyWaitingRoomPanel({
         {/* Waiting Room stays visible during automatic canonical reconnection.
             The compact sync indicator by Settings replaces the blocking poster.
             PRELOADING/COUNTDOWN recovery UI remains separate and unchanged. */}
+        {mountedControl && suppressLegacyAudioWarmup && room.status === "waiting" && gameplayHandoffError && (
+          <div className={styles.preloadAudioState} role="alert">
+            <small className={styles.preloadAudioError}>Chưa xác minh được âm thanh. Hãy bấm Sẵn sàng / Bắt đầu lại. {gameplayHandoffError}</small>
+          </div>
+        )}
         {readyFailure && room.status === "waiting" && viewer.kind === "human" && viewer.role === "guest" && (
           <div className={styles.preloadAudioState} role="alert" data-testid="ready-recovery">
             <small className={styles.preloadAudioError}>{readyFailure.message}</small>

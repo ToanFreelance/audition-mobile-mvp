@@ -11,6 +11,7 @@ import {
   getCharacterCatalogEntry,
   isCharacterAssetId,
   type CharacterAssetId,
+  type M3RigFamily,
 } from "../character/character-catalog";
 import { HUMAN_CHARACTER_ASSET_URL } from "../character/human-animation-library";
 import { M3CharacterAssembler, M3InitialByteQueue } from "../character/m3-character-assembler";
@@ -45,7 +46,7 @@ const QA_STAGE_PHASE_TRACE = process.env.NEXT_PUBLIC_VERCEL_ENV === "preview"
   && process.env.NEXT_PUBLIC_VERCEL_GIT_REPO_ID === "1346275720";
 
 type QaStagePhase = "mixamo_import_start" | "mixamo_import_resolved"
-  | "mixamo_all_greeting_resolved" | "mixamo_failed" | "assembler_start"
+  | "mixamo_all_greeting_resolved" | "mixamo_family_ready" | "mixamo_failed" | "assembler_start"
   | "assembler_download" | "assembler_decode" | "assembler_complete"
   | "assembler_failed" | "m3_actor_ready" | "stage_m3_ready";
 
@@ -837,9 +838,13 @@ export default function WaitingRoomStage3D({
   const viewRef = useRef({ viewMode, pageIndex, pageSize, selectedParticipantId });
   const [loadState, setLoadState] = useState<"loading" | "ready" | "fallback">("loading");
   const [sceneGeneration, setSceneGeneration] = useState(0);
+  const sceneGenerationRef = useRef(0);
   const [renderedActorCount, setRenderedActorCount] = useState(0);
   const [idleRuntimeCount, setIdleRuntimeCount] = useState(0);
   const [m3IdleCount, setM3IdleCount] = useState(0);
+  const [m3ActorPresentation, setM3ActorPresentation] = useState<{
+    roomId: string; generation: number; actors: ReadonlyMap<string, { look: string | null; state: "ready" | "failed" | "pending" }>;
+  } | null>(null);
   const [m3ScratchReadyCount, setM3ScratchReadyCount] = useState(0);
   const [idleSource, setIdleSource] = useState<"loading" | "published" | "builtin" | "none">("loading");
   const hasM3Participant = participants.some(participant =>
@@ -848,6 +853,18 @@ export default function WaitingRoomStage3D({
   const stagePresentationReady = !webglUnavailable && loadState !== "loading"
     && renderedActorCount >= participants.length
     && !(hasM3Participant && loadState === "fallback");
+
+  // A partial visual is separate from all-roster readiness. Match/QA
+  // readiness remains the original stagePresentationReady + exact idle roster.
+  const m3ActorState = (participant: RoomParticipant) => {
+    const value = m3ActorPresentation?.roomId === roomId && m3ActorPresentation.generation === sceneGeneration
+      ? m3ActorPresentation.actors.get(participant.participantId) : undefined;
+    return value && value.look === m3ParticipantLookKey(participant) ? value.state : "pending";
+  };
+  const partialM3Scene = useExternalArtwork && !webglUnavailable && hasM3Participant
+    && participants.every(p => Boolean(getCharacterCatalogEntry(participantCharacterAssetId(p))?.m3RigFamily))
+    && participants.some(p => m3ActorState(p) === "ready");
+  const stageVisible = stagePresentationReady || partialM3Scene;
 
   // A missing look cannot finish loading; the renderer intentionally never
   // substitutes a different actor. Don't advertise an endless pending state.
@@ -921,7 +938,8 @@ export default function WaitingRoomStage3D({
     if (!mount || webglUnavailableRef.current) return;
 
     let disposed = false;
-    setSceneGeneration(current => current + 1);
+    const generation = ++sceneGenerationRef.current;
+    setSceneGeneration(generation);
     const phaseStart = QA_STAGE_PHASE_TRACE ? performance.now() : 0;
     let phaseEvents = 0;
     let assemblerStarts = 0;
@@ -955,30 +973,53 @@ export default function WaitingRoomStage3D({
     const m3Failed = new Set<string>();
     // The Mixamo catalog is lazy: legacy C1/C4 rooms do not download M3 clips.
     let mixamoModule: typeof import("../character/mixamo-lobby-player") | null = null;
-    let mixamoLoadStarted = false;
-    let mixamoLoadError: string | null = null;
-    const ensureM3MixamoLibrary = () => {
-      if (mixamoLoadStarted) return;
-      mixamoLoadStarted = true;
-      if (QA_STAGE_PHASE_TRACE) notePhase("mixamo_import_start");
-      void import("../character/mixamo-lobby-player")
-        .then(async module => {
+    let mixamoImport: Promise<typeof import("../character/mixamo-lobby-player")> | null = null;
+    // The protected ordinary room uses accepted per-rig packs; explicit
+    // diagnostic pages retain all clips and the existing review controls.
+    const ordinaryRoom = typeof window !== "undefined" && window.location.pathname.startsWith("/rooms/");
+    const mixamoKey = (rig: M3RigFamily) => ordinaryRoom ? rig : "full";
+    const mixamoReady = new Set<string>();
+    const mixamoPending = new Set<string>();
+    const mixamoFailures = new Map<string, string>();
+    const participantRig = (participant: RoomParticipant) => getCharacterCatalogEntry(participantCharacterAssetId(participant))?.m3RigFamily;
+    const isMixamoReady = (rig: M3RigFamily) => Boolean(mixamoModule && mixamoReady.has(mixamoKey(rig)));
+    const ensureM3MixamoLibrary = (rig: M3RigFamily) => {
+      const key = mixamoKey(rig);
+      if (mixamoPending.has(key) || mixamoReady.has(key) || mixamoFailures.has(key)) return;
+      mixamoPending.add(key);
+      if (!mixamoImport) {
+        if (QA_STAGE_PHASE_TRACE) notePhase("mixamo_import_start");
+        mixamoImport = import("../character/mixamo-lobby-player").then(module => {
           if (QA_STAGE_PHASE_TRACE) notePhase("mixamo_import_resolved");
-          // Load owner-accepted V14 Standing Greeting before exposing any actor.
-          await module.prepareMixamoLobbyClips(true);
-          if (disposed) return;
-          if (QA_STAGE_PHASE_TRACE) notePhase("mixamo_all_greeting_resolved");
-          mixamoModule = module;
-          reconcileParticipantsRef.current?.();
-        })
-        .catch(error => {
-          if (disposed) return;
-          if (QA_STAGE_PHASE_TRACE) notePhase("mixamo_failed");
-          mixamoLoadError = error instanceof Error ? error.message : String(error);
-          console.warn("[waiting-room] M3 Mixamo V15 load failed", error);
-          if (mountRef.current) mountRef.current.dataset.m3IdleError = mixamoLoadError;
-          reconcileParticipantsRef.current?.();
-        });
+          return module;
+        }).catch(error => { mixamoImport = null; throw error; });
+      }
+      void mixamoImport.then(async module => {
+        if (disposed) return;
+        // The accepted V14 Greeting remains a hard family readiness gate.
+        if (ordinaryRoom) await module.prepareMixamoWaitingRig(rig);
+        else await module.prepareMixamoLobbyClips(true);
+        if (disposed) return;
+        mixamoModule = module;
+        mixamoPending.delete(key);
+        mixamoReady.add(key);
+        if (QA_STAGE_PHASE_TRACE) {
+          notePhase("mixamo_family_ready", mixamoReady.size);
+          if (participantsRef.current.every(p => { const family = participantRig(p); return !family || isMixamoReady(family); })) {
+            notePhase("mixamo_all_greeting_resolved");
+          }
+        }
+        reconcileParticipantsRef.current?.();
+      }).catch(error => {
+        if (disposed) return;
+        if (QA_STAGE_PHASE_TRACE) notePhase("mixamo_failed");
+        mixamoPending.delete(key);
+        const message = error instanceof Error ? error.message : String(error);
+        mixamoFailures.set(key, message);
+        console.warn("[waiting-room] M3 Mixamo V15 load failed", error);
+        if (mountRef.current) mountRef.current.dataset.m3IdleError = message;
+        reconcileParticipantsRef.current?.();
+      });
     };
     const idleClipsByAssetId = new Map<CharacterAssetId, readonly THREE.AnimationClip[]>();
     let characterAssetsReady = false;
@@ -991,6 +1032,7 @@ export default function WaitingRoomStage3D({
     stageNodesRef.current.clear();
     slotPlaceholdersRef.current = [];
     setCanRetryM3(false);
+    setM3ActorPresentation(null);
     setIdleRuntimeCount(0);
     setM3IdleCount(0);
     setM3ScratchReadyCount(0);
@@ -2045,8 +2087,9 @@ export default function WaitingRoomStage3D({
 
     const ensureM3Source = (participant: RoomParticipant) => {
       const id = participantCharacterAssetId(participant);
-      if (!getCharacterCatalogEntry(id)?.m3RigFamily) return;
-      ensureM3MixamoLibrary();
+      const rig = getCharacterCatalogEntry(id)?.m3RigFamily;
+      if (!rig) return;
+      ensureM3MixamoLibrary(rig);
       const look = m3ParticipantLook(participant);
       const key = m3ParticipantLookKey(participant);
       if (!look || !key || m3Sources.has(key) || m3Pending.has(key) || m3Failed.has(key)) return;
@@ -2077,12 +2120,12 @@ export default function WaitingRoomStage3D({
 
     const createStageNode = (participant: RoomParticipant, index: number) => {
       const characterAssetId = participantCharacterAssetId(participant);
-      const m3Family = Boolean(getCharacterCatalogEntry(characterAssetId)?.m3RigFamily);
+      const m3Family = getCharacterCatalogEntry(characterAssetId)?.m3RigFamily;
       const appearanceKey = m3ParticipantLookKey(participant);
       const m3Source = appearanceKey ? m3Sources.get(appearanceKey)?.root : null;
       // Missing M3 data/model is a loading/error state, NOT an unrelated
       // C1/C4 fake stand-in that would misrepresent the saved avatar.
-      if (m3Family && (!m3Source || !mixamoModule)) return null;
+      if (m3Family && (!m3Source || !isMixamoReady(m3Family) || (appearanceKey && m3Failed.has(appearanceKey)))) return null;
       const source = m3Source ?? actorSources.get(characterAssetId) ?? null;
       const actor = source ? cloneSkeleton(source) : fallbackActor(participantUsesFemaleFallback(participant));
       if (m3Source) {
@@ -2163,6 +2206,9 @@ export default function WaitingRoomStage3D({
           // Do not claim that a static / fake avatar is a working V15 actor.
           if (mountRef.current) mountRef.current.dataset.m3IdleError = "M3 V15 clip retarget unavailable";
           m3Failed.add(appearanceKey!);
+          // Never leave a static failed M3 node visible in a partial scene.
+          removeStageNode(participant.participantId);
+          return null;
         }
       } else {
         attachIdleRuntime(node);
@@ -2174,12 +2220,14 @@ export default function WaitingRoomStage3D({
       const key = m3ParticipantLookKey(participant);
       return key && m3Failed.has(key) && !m3Sources.has(key) && !m3Pending.has(key) ? [key] : [];
     });
-    const retryableMixamo = () => Boolean(mixamoLoadError && !mixamoModule
-      && participantsRef.current.some(participant => Boolean(m3ParticipantLookKey(participant))));
+    const retryableMixamo = () => [...new Set(participantsRef.current.flatMap(participant => {
+      const rig = participantRig(participant);
+      return rig && mixamoFailures.has(mixamoKey(rig)) ? [mixamoKey(rig)] : [];
+    }))];
 
     const reconcileParticipants = () => {
       if (disposed) return;
-      setCanRetryM3(retryableMixamo() || retryableM3Keys().length > 0);
+      setCanRetryM3(retryableMixamo().length > 0 || retryableM3Keys().length > 0);
       const activeParticipants = participantsRef.current;
       const needsLegacyAssets = activeParticipants.some(participant =>
         !getCharacterCatalogEntry(participantCharacterAssetId(participant))?.m3RigFamily);
@@ -2253,18 +2301,31 @@ export default function WaitingRoomStage3D({
         existing.index = index;
       });
 
-      const needsM3Load = activeParticipants.some(participant =>
-        Boolean(getCharacterCatalogEntry(participantCharacterAssetId(participant))?.m3RigFamily)
-        && (!m3Sources.has(m3ParticipantLookKey(participant) ?? "") || !mixamoModule)
-        && !m3Failed.has(m3ParticipantLookKey(participant) ?? "")
-        && !mixamoLoadError
-      );
+      const needsM3Load = activeParticipants.some(participant => {
+        const rig = participantRig(participant);
+        return Boolean(rig && (!m3Sources.has(m3ParticipantLookKey(participant) ?? "") || !isMixamoReady(rig))
+          && !m3Failed.has(m3ParticipantLookKey(participant) ?? "") && !mixamoFailures.has(mixamoKey(rig)));
+      });
       const needsFallback = activeParticipants.some(participant => {
         const id = participantCharacterAssetId(participant);
-        if (getCharacterCatalogEntry(id)?.m3RigFamily) {
-          return Boolean(mixamoLoadError) || !m3ParticipantLookKey(participant) || m3Failed.has(m3ParticipantLookKey(participant)!);
+        const rig = getCharacterCatalogEntry(id)?.m3RigFamily;
+        if (rig) {
+          return mixamoFailures.has(mixamoKey(rig)) || !m3ParticipantLookKey(participant) || m3Failed.has(m3ParticipantLookKey(participant)!);
         }
         return !actorSources.has(id);
+      });
+      setM3ActorPresentation({
+        roomId, generation,
+        actors: new Map(activeParticipants.map(participant => {
+          const id = participant.participantId;
+          const look = m3ParticipantLookKey(participant);
+          const rig = participantRig(participant);
+          const node = stageNodesRef.current.get(id);
+          const state = rig && node && node.appearanceKey === look && m3IdleByParticipant.has(id)
+            ? "ready" as const : !look || (rig && mixamoFailures.has(mixamoKey(rig))) || (look && m3Failed.has(look))
+            ? "failed" as const : "pending" as const;
+          return [id, { look, state }] as const;
+        })),
       });
       setRenderedActorCount(stageNodesRef.current.size);
       setLoadState(needsM3Load ? "loading" : needsFallback ? "fallback" : "ready");
@@ -2277,14 +2338,11 @@ export default function WaitingRoomStage3D({
       if (disposed) return;
       const keys = retryableM3Keys();
       const resetMixamo = retryableMixamo();
-      if (!keys.length && !resetMixamo) return;
+      if (!keys.length && !resetMixamo.length) return;
       // Clear only settled failures for active looks, not healthy or pending actors.
       keys.forEach(key => m3Failed.delete(key));
-      if (resetMixamo) {
-        mixamoLoadError = null;
-        mixamoLoadStarted = false;
-        delete mount.dataset.m3IdleError;
-      }
+      resetMixamo.forEach(key => mixamoFailures.delete(key));
+      if (!mixamoFailures.size) delete mount.dataset.m3IdleError;
       setCanRetryM3(false);
       reconcileParticipants();
     };
@@ -2443,8 +2501,9 @@ export default function WaitingRoomStage3D({
       qaStageReadySent.current = true;
       phaseTrace.notePhase("stage_m3_ready", m3IdleCount);
     }
-    // The witness matches the actual current pair, never counts alone.
-    onQaStageReady?.(participants.length === 2 ? qaRosterKey : null);
+    // Match the exact current capable roster proven above, never counts alone.
+    // A sole Host can warm visual assets without waiting for a Guest.
+    onQaStageReady?.(participants.length >= 1 && participants.length <= WAITING_ROOM_MAX_PLAYERS ? qaRosterKey : null);
   }, [sceneGeneration, hasM3Participant, stagePresentationReady, renderedActorCount, m3IdleCount, participants, qaRosterKey, onQaStageReady]);
 
   if (webglUnavailable) {
@@ -2533,6 +2592,7 @@ export default function WaitingRoomStage3D({
       data-max-players={WAITING_ROOM_MAX_PLAYERS}
       data-calibration={calibrationMode ? "1" : "0"}
       data-stage-ready={stagePresentationReady ? "1" : "0"}
+      data-stage-visible={stageVisible ? "1" : "0"}
       data-visual-preset={visualPreset}
       data-danceup-decor={showDanceUpDecor ? (useArtworkScenery ? "ready" : "fallback") : undefined}
       data-danceup-decor-scope={useExternalArtwork ? "room" : undefined}
@@ -2827,11 +2887,11 @@ export default function WaitingRoomStage3D({
       )}
 
       <div
-        aria-hidden={stagePresentationReady ? "true" : "false"}
-        className={`${styles.stageLoading} ${stagePresentationReady ? styles.stageLoadingReady : ""}`}
+        aria-hidden={stageVisible ? "true" : "false"}
+        className={`${styles.stageLoading} ${stageVisible ? styles.stageLoadingReady : ""}`}
         data-testid="waiting-room-stage-loading"
       >
-        {useExternalArtwork ? !stagePresentationReady && (
+        {useExternalArtwork ? !stageVisible && (
           <div className={styles.roomSceneStatus} role={sceneUnavailable ? "alert" : "status"}>
             {sceneUnavailable ? (
               <>
@@ -2861,9 +2921,20 @@ export default function WaitingRoomStage3D({
           </div>
         )}
       </div>
+      {partialM3Scene && !stagePresentationReady && (
+        <div className={styles.partialActorStatus} role="status" data-testid="waiting-room-partial-actors">
+          {participants.filter(p => m3ActorState(p) !== "ready").map(p => (
+            <div key={p.participantId}>
+              {p.displayName}: {m3ActorState(p) === "failed" ? "Chưa thể tải nhân vật" : "Đang tải nhân vật…"}
+            </div>
+          ))}
+          {canRetryM3 && <button type="button" disabled={!canReloadRoom} onClick={() => retryM3Ref.current?.()}>Thử tải lại nhân vật</button>}
+        </div>
+      )}
       <div className={styles.badge}>{loadState === "ready" ? "3D READY" : loadState === "fallback" ? "3D FALLBACK" : "LOADING 3D"}</div>
       <div className={styles.actorIdentities} data-testid="p56-participant-deck">
         {participants.map(participant => {
+          if (partialM3Scene && !stagePresentationReady && m3ActorState(participant) !== "ready") return null;
           const focused = participant.participantId === focusedParticipant?.participantId;
           const resultLabel = resultsReturnLabels
             ? resultsReturnLabels.get(participant.participantId) ?? "Đang đồng bộ" : undefined;

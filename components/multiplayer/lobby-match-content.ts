@@ -19,7 +19,7 @@ import { avatarCharacterAssetId } from "../../multiplayer/avatar-character";
 import { m3SelectedAssetFiles, loadM3AssetBytes, m3CacheKey } from "../character/m3-asset-cache";
 import { fetchPersistentAsset, isPersistentAssetCached } from "../../lib/persistent-asset-cache";
 import { resolveRuntimeStageCatalogEntry } from "../stage/stage-catalog";
-import { runLobbyWarmupTasks, type LobbyWarmupTask, type LobbyWarmupProgress } from "../../multiplayer/lobby-asset-warmup";
+import { runLobbyWarmupTasks, type LobbyWarmupTask, type LobbyWarmupProgress, type LobbyAssetWarmupMode } from "../../multiplayer/lobby-asset-warmup";
 import { isM3CatalogAvatar, resolveM3Stage3dAvatar, M3_STAGE3D_RUNTIME_VERSION, M3_STAGE3D_QA_RUNTIME_VERSION, isM3Stage3dRuntimeVersion } from "../character/m3-stage3d-qa-gate";
 import { HUMAN_CHARACTER_ASSET_URL } from "../character/human-animation-library";
 import { generateLobbyMatchSeed, type LobbyMatchFreezeInput } from "../../multiplayer/lobby-match-freeze";
@@ -440,6 +440,7 @@ export async function warmWaitingRoomAssets(
   room: RoomState,
   signal: AbortSignal,
   onProgress: (progress: LobbyWarmupProgress) => void,
+  mode: LobbyAssetWarmupMode = "legacy",
 ): Promise<LobbyWarmupProgress> {
   const tasks: LobbyWarmupTask[] = [];
   const addUrl = (url: string, label: string) => tasks.push({
@@ -447,7 +448,7 @@ export async function warmWaitingRoomAssets(
   });
   // Selected song only: use the exact same URL/cache mode as frozen preload.
   const songId = room.selectedSongId;
-  if (songId) tasks.push({ id: "selected-song", run: async () => {
+  if (mode === "legacy" && songId) tasks.push({ id: "selected-song", run: async () => {
     const music = await fetchPlayableMusicConfig(songId, signal);
     const key = "audio:" + music.audioUrl;
     if (signal.aborted || await isPersistentAssetCached(key)) return;
@@ -502,8 +503,10 @@ export async function warmWaitingRoomAssets(
   // Warm the immutable release bytes without parsing the full clip bundle or
   // replacing the current published library. The authoritative loader parses
   // and validates the frozen release after START.
-  tasks.push({ id: "published-animation", run: async () => {
-    if (QA_PINNED_RELEASE_WARMUP) {
+  // The speculative mounted path omits non-cancellable release identity I/O.
+  // START retains its mandatory fresh manifest and release validation.
+  if (mode === "legacy") tasks.push({ id: "published-animation", run: async () => {
+    if (QA_PINNED_RELEASE_WARMUP && mode === "legacy") {
       try {
         const identity = await loadPublishedDanceReleaseIdentity();
         if (signal.aborted) return;
@@ -539,7 +542,7 @@ export async function warmWaitingRoomAssets(
   }});
   // QA validates the pinned real release first, then keeps the ordinary
   // optional serial warmup. Do not gate READY on unrelated optional assets.
-  if (QA_PINNED_RELEASE_WARMUP) tasks.unshift(tasks.pop()!);
+  if (QA_PINNED_RELEASE_WARMUP && mode === "legacy") tasks.unshift(tasks.pop()!);
   // Keep every generation serial and deduplicated; no large parallel reads.
   return runLobbyWarmupTasks(tasks, signal, onProgress);
 }

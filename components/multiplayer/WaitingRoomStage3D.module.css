@@ -1164,7 +1164,7 @@
   from{opacity:.28;transform:translateY(0)}
   to{opacity:1;transform:translateY(-3px)}
 }
-.stage[data-stage-ready="0"] .actorIdentities{
+.stage[data-stage-ready="0"]:not([data-stage-visible="1"]) .actorIdentities{
   opacity:0;
 }
 
@@ -2487,7 +2487,7 @@
   transition:none;
   pointer-events:none;
 }
-.stage[data-danceup-decor-scope="room"][data-stage-ready="0"] :is(.canvas,.actorIdentities){
+.stage[data-danceup-decor-scope="room"][data-stage-ready="0"]:not([data-stage-visible="1"]) :is(.canvas,.actorIdentities){
   visibility:hidden;
 }
 .roomSceneStatus{
@@ -2528,3 +2528,7 @@
 @media(prefers-reduced-motion:reduce){
   .roomSceneStatus i{animation:none}
 }
+
+/* Partial ordinary Waiting Room status never obscures existing actors. */
+.partialActorStatus{position:absolute;z-index:19;top:8px;left:50%;transform:translateX(-50%);max-width:90%;padding:6px 10px;border-radius:12px;background:#191547e8;color:#fff;font-size:12px;text-align:center;overflow-wrap:anywhere;}
+.partialActorStatus button{display:block;margin:4px auto 0;color:inherit;background:#372f73;border:1px solid #a9dbff;border-radius:6px;padding:4px 8px;}

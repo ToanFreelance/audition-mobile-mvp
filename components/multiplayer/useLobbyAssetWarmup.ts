@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { RoomState } from "../../multiplayer/types";
-import { lobbyAssetWarmupKey, type LobbyWarmupProgress } from "../../multiplayer/lobby-asset-warmup";
+import { lobbyAssetWarmupKey, type LobbyAssetWarmupMode, type LobbyWarmupProgress } from "../../multiplayer/lobby-asset-warmup";
 import { warmWaitingRoomAssets } from "./lobby-match-content";
 
 type WarmupStatus = LobbyWarmupProgress & {
@@ -12,8 +12,8 @@ type WarmupStatus = LobbyWarmupProgress & {
 
 /** No match protocol side effects. One generation at a time, including when
  * a non-abortable shared M3 cache request is already in flight. */
-export function useLobbyAssetWarmup(room: RoomState, enabled: boolean) {
-  const key = lobbyAssetWarmupKey(room);
+export function useLobbyAssetWarmup(room: RoomState, enabled: boolean, mode: LobbyAssetWarmupMode = "legacy") {
+  const key = lobbyAssetWarmupKey(room, mode);
   const latestRoom = useRef(room);
   useEffect(() => { latestRoom.current = room; }, [room]);
   const [visible, setVisible] = useState(false);
@@ -35,14 +35,14 @@ export function useLobbyAssetWarmup(room: RoomState, enabled: boolean) {
     // Debounce roster/song changes and let the initial Waiting Room paint.
     const timer = window.setTimeout(() => {
       const snapshot = latestRoom.current;
-      if (signal.aborted || lobbyAssetWarmupKey(snapshot) !== key || snapshot.status !== "waiting") return;
+      if (signal.aborted || lobbyAssetWarmupKey(snapshot, mode) !== key || snapshot.status !== "waiting") return;
       setStatus({ key, phase: "warming", completed: 0, total: 0, failed: 0 });
       tail.current = tail.current.catch(() => undefined).then(async () => {
         if (signal.aborted) return;
         try {
           const result = await warmWaitingRoomAssets(snapshot, signal, progress => {
             if (!signal.aborted) setStatus({ key, phase: "warming", ...progress });
-          });
+          }, mode);
           if (signal.aborted) return;
           if (!result.failed) completedKey.current = key;
           setStatus({ key, phase: result.failed ? "partial" : "ready", ...result });
@@ -55,7 +55,7 @@ export function useLobbyAssetWarmup(room: RoomState, enabled: boolean) {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [enabled, visible, key]);
+  }, [enabled, visible, key, mode]);
 
   return enabled && visible && status?.key === key ? status : null;
 }

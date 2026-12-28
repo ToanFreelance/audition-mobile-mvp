@@ -21,8 +21,8 @@ function getAudioSession(): AudioSessionLike | null {
 // produced an output timestamp. It is not a safe clock for beat scheduling.
 const SHARED_RESUME_TIMEOUT_MS = 2_000;
 
-async function resumeSharedAudioContext(context: AudioContext) {
-  if (context.state === "running") return;
+async function resumeSharedAudioContext(context: AudioContext, force = false) {
+  if (!force && context.state === "running") return;
   if (context.state === "closed") throw new Error("Shared WebAudio context is closed.");
   let timeoutId: ReturnType<typeof setTimeout> | null = null;
   try {
@@ -47,25 +47,71 @@ async function resumeSharedAudioContext(context: AudioContext) {
 
 // Mounted reviewed scheduling only: configure the audio route before taking
 // the paired clock sample, not after mapping the immutable deadline.
-function configureSharedPlaybackSession() {
+export function configureSharedPlaybackSession() {
   const session = getAudioSession();
   if (session && session.type !== "playback") {
     try { session.type = "playback"; } catch {}
   }
 }
-async function verifySharedAudioClockProgress(context: AudioContext, isCurrent: () => boolean) {
-  if (!isCurrent() || context.state !== "running") throw new Error("Reviewed audio clock is unavailable.");
+const QA_REVIEWED_AUDIO_CLOCK_TRACE = process.env.NEXT_PUBLIC_VERCEL_ENV === "preview"
+  && process.env.NEXT_PUBLIC_VERCEL_GIT_COMMIT_REF === "pc1-preview/dm37-qa-b920bc8"
+  && process.env.NEXT_PUBLIC_VERCEL_GIT_REPO_ID === "1346275720";
+type ReviewedClockPhase = "gesture" | "preload" | "schedule";
+async function verifySharedAudioClockProgress(context: AudioContext, isCurrent: () => boolean, phase: ReviewedClockPhase = "schedule") {
+  const foreground = () => typeof document === "undefined" || document.visibilityState === "visible";
+  if (!isCurrent() || !foreground() || context.state !== "running") throw new Error("Reviewed audio clock is unavailable.");
   const monoBefore = performance.now(), audioBefore = context.currentTime;
-  await new Promise<void>(resolve => setTimeout(resolve, 100));
+  await new Promise<void>(resolve => setTimeout(resolve, phase === "schedule" ? 100 : 200));
   const monoElapsed = performance.now() - monoBefore;
   const audioElapsed = (context.currentTime - audioBefore) * 1000;
-  if (!isCurrent() || context.state !== "running") throw new Error("Reviewed audio clock was interrupted.");
+  if (QA_REVIEWED_AUDIO_CLOCK_TRACE && Number.isFinite(monoElapsed) && Number.isFinite(audioElapsed)) {
+    try { console.info("[qa-reviewed-audio-clock] " + JSON.stringify({ phase,
+      monoElapsedMs: Math.round(monoElapsed), audioElapsedMs: Math.round(audioElapsed),
+      state: context.state, visible: typeof document !== "undefined" && document.visibilityState === "visible",
+      playback: getAudioSession()?.type === "playback" })); } catch {}
+  }
+  if (!isCurrent() || !foreground() || context.state !== "running") throw new Error("Reviewed audio clock was interrupted.");
   // A running state alone is not proof of an advancing Safari audio clock.
   if (!Number.isFinite(monoElapsed) || !Number.isFinite(audioElapsed) || monoElapsed < 60
+      || (phase !== "schedule" && monoElapsed > 650)
       || audioElapsed <= 0 || Math.abs(monoElapsed - audioElapsed) > Math.max(80, monoElapsed * 0.15)) {
-    throw new Error("Reviewed WebAudio clock is not advancing in sync before scheduling.");
+    const diagnostic = QA_REVIEWED_AUDIO_CLOCK_TRACE && Number.isFinite(monoElapsed) && Number.isFinite(audioElapsed)
+      ? ` (${phase}: ${Math.round(monoElapsed)}ms / ${Math.round(audioElapsed)}ms)` : "";
+    throw new Error("Reviewed WebAudio clock is not advancing in sync before scheduling." + diagnostic);
   }
 }
+/** One explicitly requested, silent render prime. No media, score, or epoch.
+ * The document must be foreground; expire even if a room never starts. */
+export function primeReviewedAudioContext(context: AudioContext): () => void {
+  const source = context.createBufferSource();
+  source.buffer = context.createBuffer(1, 128, context.sampleRate);
+  source.loop = true;
+  let disposed = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const stop = () => {
+    if (disposed) return;
+    disposed = true;
+    if (timer !== undefined) clearTimeout(timer);
+    document.removeEventListener("visibilitychange", onVisibility);
+    try { source.stop(); } catch {}
+    try { source.disconnect(); } catch {}
+  };
+  const onVisibility = () => { if (document.visibilityState !== "visible") stop(); };
+  if (document.visibilityState !== "visible") throw new Error("Audio activation requires the foreground.");
+  try {
+    source.connect(context.destination);
+    source.start();
+    document.addEventListener("visibilitychange", onVisibility);
+    timer = setTimeout(stop, 120_000);
+    return stop;
+  } catch (error) { stop(); throw error; }
+}
+export async function verifyReviewedAudioGestureClock(context: AudioContext, isCurrent: () => boolean) {
+  // Call resume in the real trusted handler even if Safari reports running.
+  await resumeSharedAudioContext(context, true);
+  await verifySharedAudioClockProgress(context, isCurrent, "gesture");
+}
+
 function mapCurrentReviewedAudioDeadline(context: AudioContext, localDeadlineMs: number): number {
   const before = performance.now(), audioNow = context.currentTime, after = performance.now();
   if (context.state !== "running" || !Number.isFinite(localDeadlineMs)
@@ -268,14 +314,14 @@ export class WebAudioTransport {
     return this.buffer;
   }
 
-  async getSchedulingContextTimeSec(isCurrent?: () => boolean) {
+  async getSchedulingContextTimeSec(isCurrent?: () => boolean, phase: ReviewedClockPhase = "schedule") {
     if (isCurrent && !isCurrent()) throw new Error("Reviewed audio scheduling cancelled.");
     await this.prepare();
     if (isCurrent && !isCurrent()) throw new Error("Reviewed audio scheduling cancelled.");
     const context = this.ensureContext();
     if (isCurrent) configureSharedPlaybackSession();
     await resumeSharedAudioContext(context);
-    if (isCurrent) await verifySharedAudioClockProgress(context, isCurrent);
+    if (isCurrent) await verifySharedAudioClockProgress(context, isCurrent, phase);
     if (isCurrent && !isCurrent()) throw new Error("Reviewed audio scheduling cancelled.");
     return context.currentTime;
   }

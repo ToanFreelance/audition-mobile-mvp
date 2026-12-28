@@ -3,7 +3,9 @@ import type { RoomState } from "./types";
 
 /** Asset identity only. READY, presence, revisions, slots and player names
  * cannot invalidate a warmup. Duplicate appearances share the same resources. */
-export function lobbyAssetWarmupKey(room: Pick<RoomState, "roomId" | "selectedSongId" | "selectedStageId" | "participants">): string {
+export type LobbyAssetWarmupMode = "legacy" | "mounted-visual";
+export function lobbyAssetWarmupKey(room: Pick<RoomState, "roomId" | "selectedSongId" | "selectedStageId" | "participants">,
+  mode: LobbyAssetWarmupMode = "legacy"): string {
   const looks = room.participants.map(({ avatar }) => JSON.stringify([
     avatarCharacterAssetId(avatar),
     avatar.m3Appearance?.hairStyle ?? null,
@@ -12,7 +14,8 @@ export function lobbyAssetWarmupKey(room: Pick<RoomState, "roomId" | "selectedSo
     avatar.m3Appearance?.m3Outfit?.top ?? null,
     avatar.m3Appearance?.m3Outfit?.bottom ?? null,
   ]));
-  return JSON.stringify([room.roomId, room.selectedSongId, room.selectedStageId, [...new Set(looks)].sort()]);
+  return JSON.stringify([room.roomId, mode === "legacy" ? room.selectedSongId : null,
+    room.selectedStageId, [...new Set(looks)].sort()]);
 }
 
 export type LobbyWarmupTask = { id: string; run: () => Promise<void> };

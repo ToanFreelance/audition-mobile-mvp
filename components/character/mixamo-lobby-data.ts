@@ -173,10 +173,76 @@ async function decode(asset: EncodedAsset): Promise<MixamoDecoded> {
   }
   return {frames: asset.frames, samples};
 }
+// Product Waiting Room loads only the actual accepted rig palette. The full
+// catalog below stays available for diagnostic tools, including rejected clips.
+const waitingRigPromises = new Map<MixamoRig, Promise<void>>();
+const waitingRigPackFlights = new Map<MixamoRig, Promise<void>>();
+let decodeTail: Promise<void> = Promise.resolve();
+// Every ordinary and diagnostic decode uses one queue. A failed task drains
+// its settled batch before the next task starts.
+function queueDecode(work: () => Promise<void>): Promise<void> {
+  const flight = decodeTail.then(work);
+  decodeTail = flight.catch(() => undefined);
+  return flight;
+}
+const waitingRigPacks = {
+  drophunter: () => import("./mixamo-data/waiting-drophunter-pack"),
+  neurohacker: () => import("./mixamo-data/waiting-neurohacker-pack"),
+};
+export function prepareMixamoWaitingRig(rig: MixamoRig): Promise<void> {
+  const pending = waitingRigPromises.get(rig);
+  if (pending) return pending;
+  const accepted = MIXAMO_AUTO_GROUPS[rig];
+  const expected = new Set([...accepted.base, ...accepted.emote, ...accepted.manual].map(id => cacheKey(rig, id)));
+  const stillMissing = () => [...expected].some(key => !decoded.has(key));
+  let load = waitingRigPackFlights.get(rig);
+  if (!load) {
+    const packFlight = (async () => {
+      // If an existing diagnostic load is already running in this document,
+      // share its exact bytes/decodes rather than starting duplicate requests.
+      if (loadPromise) await loadPromise;
+      if (!stillMissing()) return;
+      const assets: readonly EncodedAsset[] = (await waitingRigPacks[rig]()).default;
+      const actual = assets.map(asset => cacheKey(asset.rig, asset.id as MixamoGesture));
+      if (assets.some(asset => asset.rig !== rig) || actual.length !== expected.size
+        || new Set(actual).size !== actual.length || actual.some(key => !expected.has(key))) {
+        throw new Error("Accepted Waiting Room family clip set mismatch.");
+      }
+      // Multiple actual families can download concurrently, but decode one
+      // family at a time; no more than the previous three active clip decodes.
+      await queueDecode(async () => {
+        if (!stillMissing()) return;
+        const missing = assets.filter(asset => !decoded.has(cacheKey(asset.rig, asset.id as MixamoGesture)));
+        const values: Array<readonly [string, MixamoDecoded]> = [];
+        for (let offset = 0; offset < missing.length; offset += 3) {
+          const batch = await Promise.allSettled(missing.slice(offset, offset + 3).map(async asset =>
+            [cacheKey(asset.rig, asset.id as MixamoGesture), await decode(asset)] as const));
+          for (const result of batch) {
+            if (result.status === "rejected") throw result.reason;
+            values.push(result.value);
+          }
+        }
+        // Publish the complete accepted family atomically.
+        for (const [key, value] of values) decoded.set(key, value);
+      });
+    })();
+    waitingRigPackFlights.set(rig, packFlight);
+    void packFlight.then(
+      () => { if (waitingRigPackFlights.get(rig) === packFlight) waitingRigPackFlights.delete(rig); },
+      () => { if (waitingRigPackFlights.get(rig) === packFlight) waitingRigPackFlights.delete(rig); },
+    );
+    load = packFlight;
+  }
+  const ready = Promise.all([load, preloadStandingGreetingSourceV11(true)]).then(() => undefined);
+  waitingRigPromises.set(rig, ready);
+  void ready.catch(() => { if (waitingRigPromises.get(rig) === ready) waitingRigPromises.delete(rig); });
+  return ready;
+}
+
 /** Called on-demand for M3 Waiting Room or in QA; clip samples are cached once. */
 export async function prepareMixamoLobbyClips(productionGreeting = false): Promise<void> {
   if (!loadPromise) {
-    loadPromise = (async () => {
+    loadPromise = queueDecode(async () => {
       const entries = process.env.NEXT_PUBLIC_VERCEL_ENV === "preview"
         && process.env.NEXT_PUBLIC_VERCEL_GIT_COMMIT_REF === "pc1-preview/dm37-qa-b920bc8"
         && process.env.NEXT_PUBLIC_VERCEL_GIT_REPO_ID === "1346275720"
@@ -188,7 +254,8 @@ export async function prepareMixamoLobbyClips(productionGreeting = false): Promi
       for (let offset = 0; offset < entries.length; offset += 3) {
         const batch = await Promise.allSettled(entries.slice(offset, offset + 3).map(async importClip => {
           const asset = (await importClip()).default as EncodedAsset;
-          return [cacheKey(asset.rig, asset.id as MixamoGesture), await decode(asset)] as const;
+          const key = cacheKey(asset.rig, asset.id as MixamoGesture);
+          return [key, decoded.get(key) ?? await decode(asset)] as const;
         }));
         // Drain already-started imports before a failed load can be retried.
         for (const result of batch) {
@@ -197,7 +264,7 @@ export async function prepareMixamoLobbyClips(productionGreeting = false): Promi
         }
       }
       for (const [key, value] of values) decoded.set(key, value);
-    })().catch(error => { loadPromise = null; decoded.clear(); throw error; });
+    }).catch(error => { loadPromise = null; throw error; });
   }
   await Promise.all([loadPromise,preloadArmStretchSourceV10(),preloadStandingGreetingSourceV11(productionGreeting)]);
 }

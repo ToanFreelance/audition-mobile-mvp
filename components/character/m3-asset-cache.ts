@@ -1,7 +1,7 @@
 import type { CharacterAssetId, M3RigFamily } from "./character-catalog";
 import { getCharacterCatalogEntry } from "./character-catalog";
 import { getM3CreatorWardrobeForFamily } from "./m3-creator-outfits";
-import { fetchPersistentAsset, isPersistentAssetCached } from "../../lib/persistent-asset-cache";
+import { fetchPersistentAsset, fetchValidatedVisualAssetBytes, isPersistentAssetCached } from "../../lib/persistent-asset-cache";
 
 // All files in this manifest are PUBLIC immutable game artwork, never profile or
 // account data. Bump this revision if the upstream M3 files change.
@@ -41,7 +41,8 @@ export type M3SelectedAppearance = {
   m3Outfit?: { top: string; bottom: string };
 };
 export type M3AssetFile = { family: M3RigFamily; file: string; type: "vrm" | "texture" };
-const active = new Map<string, Promise<ArrayBuffer>>();
+type M3ByteFlight = { bytes: Promise<ArrayBuffer>; persisted: Promise<ArrayBuffer> };
+const active = new Map<string, M3ByteFlight>();
 const M3_SOURCE_TIMEOUT_MS = 30_000;
 
 export function m3SkinFiles(family: M3RigFamily, id: string): readonly string[] {
@@ -134,24 +135,52 @@ export async function fetchM3AssetAttempt(
   }
 }
 
-export async function loadM3AssetBytes(family: M3RigFamily, file: string, timeoutMs = M3_SOURCE_TIMEOUT_MS): Promise<ArrayBuffer> {
+export async function loadM3AssetBytes(
+  family: M3RigFamily, file: string, timeoutMs = M3_SOURCE_TIMEOUT_MS,
+  mode: "persist" | "render" = "persist",
+): Promise<ArrayBuffer> {
   const key = m3CacheKey(family, file);
   const pending = active.get(key);
-  if (pending) return pending;
-  const task = (async () => {
+  if (pending) return mode === "render" ? pending.bytes : pending.persisted;
+  let persistence: Promise<void> = Promise.resolve();
+  let persistenceDeadline = Date.now() + timeoutMs;
+  const bytes = (async () => {
     let lastError: unknown;
     for (const [index, host] of [SOURCE, FALLBACK].entries()) {
+      persistenceDeadline = Date.now() + timeoutMs;
+      const controller = new AbortController();
+      let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        const buffer = await fetchM3AssetAttempt(host + family + "/" + file, key, index > 0, timeoutMs);
-        if (!validContent(file, buffer)) throw new Error("Corrupt M3 asset: " + file);
-        return buffer;
+        return await Promise.race([
+          fetchValidatedVisualAssetBytes(host + family + "/" + file, key, index > 0,
+            controller.signal, buffer => validContent(file, buffer), write => { persistence = write; }),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => {
+              reject(new Error("M3 asset request timed out"));
+              controller.abort();
+            }, timeoutMs);
+          }),
+        ]);
       } catch (cause) { lastError = cause; }
+      finally { if (timer !== undefined) clearTimeout(timer); }
     }
     throw new Error("M3 " + family + "/" + file + ": " + (lastError instanceof Error ? lastError.message : "asset unavailable"));
   })();
-  active.set(key, task);
-  try { return await task; }
-  finally { active.delete(key); }
+  const persisted = bytes.then(async buffer => {
+    // Keep one byte flight while the cache write runs, so a second actor or
+    // lobby warm-up does not refetch the same asset. Bound retention even if
+    // CacheStorage never settles. Rendering is independent of this wait.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([persistence, new Promise<void>(resolve => { timer = setTimeout(resolve, Math.max(0, persistenceDeadline - Date.now())); })]);
+    } finally { if (timer !== undefined) clearTimeout(timer); }
+    return buffer;
+  });
+  const flight = { bytes, persisted };
+  active.set(key, flight);
+  const release = () => { if (active.get(key) === flight) active.delete(key); };
+  void persisted.then(release, release);
+  return mode === "render" ? bytes : persisted;
 }
 
 export async function warmM3AppearanceAssets(

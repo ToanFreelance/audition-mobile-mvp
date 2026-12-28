@@ -133,7 +133,7 @@ export class M3CharacterAssembler {
     const queue = this.initialByteQueue!;
     const schedule = (path: string) => queue.run(() => {
       if (this.disposed) throw new Error("M3 actor disposed");
-      return loadM3AssetBytes(this.family, path);
+      return loadM3AssetBytes(this.family, path, undefined, "render");
     });
     if (this.disposed) throw new Error("M3 actor disposed");
     const pending = this.pendingInitialBytes;
@@ -160,7 +160,7 @@ export class M3CharacterAssembler {
     this.onProgress?.(file, "download");
     const bytes = this.initialByteCursor < this.initialByteFiles.length
       ? await this.loadInitialPartBytes(file)
-      : await loadM3AssetBytes(this.family, file);
+      : await loadM3AssetBytes(this.family, file, undefined, this.initialByteQueue ? "render" : "persist");
     if (this.disposed) throw new Error("M3 actor disposed");
     this.onProgress?.(file, "decode");
     const scene = (await this.loader.parseAsync(
@@ -320,7 +320,7 @@ export class M3CharacterAssembler {
     const old = this.textures.get(file);
     if (old) return old;
     this.onProgress?.(file, "download");
-    const bytes = await loadM3AssetBytes(this.family, file);
+    const bytes = await loadM3AssetBytes(this.family, file, undefined, this.initialByteQueue ? "render" : "persist");
     if (this.disposed) throw new Error("M3 actor disposed");
     this.onProgress?.(file, "decode");
     const url = URL.createObjectURL(new Blob([bytes], { type: "image/png" }));
