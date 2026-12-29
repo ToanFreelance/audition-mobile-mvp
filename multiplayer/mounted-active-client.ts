@@ -195,8 +195,22 @@ export function parseLoadedRecovery(raw:unknown,q:MountedActiveRequest){
 export type LoadedRecoveryScope={matchId:string;roomRevision:number;startRevision:number;actorId:string};
 function loadedRecoveryPhase<S extends ActiveSnapshot>(q:MountedActiveRequest,pin:OwnPin,v:Verified<S>,r:MountedActiveReceipt|null,eligibleRevision:number){
  const p=v.proof;
- if(p.phase!=="preloading"||!p.match||p.match.epochMs!==null||p.revision!==eligibleRevision||
+ if(!p.match||p.revision!==eligibleRevision||
    !(r?p.revision>=r.revision:p.revision>q.revision)||!mountedPhaseMatchesSnapshot(p,v.snapshot,pin))return null;
+ if(p.phase==="countdown"||p.phase==="playing"){
+   // Only the verified positive original may cross the phase boundary.
+   // No new mutation authorization, retry or synthetic epoch is created.
+   const m=q.match,c=q.intent.content,f=p.loadedContent;
+   if(!r||!m||m.epochMs!==null||!int(p.match.epochMs,1)||!p.allLoaded
+     ||p.revision<r.revision+(p.phase==="playing"?2:1)
+     ||p.roomId!==q.roomId||p.incarnation!==q.incarnation||p.entryOperationId!==q.entryOperationId
+     ||p.sessionScope!==q.sessionScope||p.role!==q.role||p.generation!==q.generation||p.version!==q.version
+     ||p.match.matchId!==m.matchId||p.match.roomRevision!==m.roomRevision||p.match.startRevision!==m.startRevision
+     ||!obj(c)||!f||![...contentKeys,"scoringVersion"].every(k=>c[k]===(f as unknown as Record<string,unknown>)[k]))return null;
+   const own=v.snapshot.participants.filter(x=>x.participantId===pin.actorId&&x.kind==="human"&&x.role===q.role);
+   return own.length===1&&own[0].loadState==="loaded"?"loaded" as const:null;
+ }
+ if(p.phase!=="preloading"||p.match.epochMs!==null)return null;
  // The exact preloader's content is checked by the existing mutation authorization
  // predicate at the verified current revision; no new request is sent here.
  if(!authorizeActiveMutation({...q,mode:"mutate",revision:p.revision},p))return null;
@@ -335,20 +349,25 @@ export function createMountedActiveMutation<S extends ActiveSnapshot>(ports:Acti
   const q=original,pin=owner,m=q?.match;
   return !busy&&q?.operation==="loaded"&&pin&&ports.current(pin)&&m&&m.epochMs===null&&pin.actorId===scope.actorId&&m.matchId===scope.matchId&&m.roomRevision===scope.roomRevision&&m.startRevision===scope.startRevision?{q,pin}:null;
  }
- async function recoverLoaded(scope:LoadedRecoveryScope,signal:AbortSignal,stillOwner:()=>boolean,accept:(v:Verified<S>)=>boolean){
+ async function recoverLoaded(scope:LoadedRecoveryScope,signal:AbortSignal,stillOwner:()=>boolean,accept:(v:Verified<S>)=>boolean,installed:(v:Verified<S>)=>boolean,positiveOnly=false,onLookupStart?:()=>boolean){
   const retained=loadedOriginal(scope);
   if(!retained||signal.aborted||!ports.ready()||!stillOwner())return null;
   const {q,pin}=retained,n=++generation;busy=true;
   const valid=()=>!signal.aborted&&current(n,pin)&&original===q&&owner===pin&&ports.ready()&&stillOwner();
   try{
    const lookup={...q,mode:"reconcile" as const};
+   // Only acknowledge an automatic one-shot at the actual retained lookup.
+   if(!valid()||onLookupStart&&!onLookupStart())return null;
    const raw=await ports.send(lookup,signal);
    if(!valid())return null;
-   const result=parseLoadedRecovery(raw,lookup);if(!result)return null;
+   const result=parseLoadedRecovery(raw,lookup);if(!result||positiveOnly&&!result.receipt)return null;
    const verified=await ports.readVerified(signal);
    if(!valid()||!verified)return null;
    const outcome=loadedRecoveryPhase(q,pin,verified,result.receipt,result.revision);
-   if(!outcome||!accept(verified)||!valid())return null;
+   if(!outcome||!valid()||!accept(verified))return null;
+   // A preloading->playing observation deliberately suspends verifiedSocket.
+   // Compare-clear the same retained original only after exact installation.
+   if(signal.aborted||!current(n,pin)||original!==q||owner!==pin||!installed(verified))return null;
    original=null;owner=null;return outcome;
   }catch{return null;}finally{if(n===generation)busy=false;}
  }

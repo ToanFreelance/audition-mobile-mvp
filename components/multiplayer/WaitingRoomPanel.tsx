@@ -80,6 +80,7 @@ import StageLaunchArtwork from "./StageLaunchArtwork";
 import PreparingStagePanel from "./PreparingStagePanel";
 import { recordC3StartCheckpoint } from "./c3-start-trace";
 import { PerformanceDiagnostics } from "../diagnostics/performance-diagnostics";
+import PerformanceDiagnosticsOverlay from "../diagnostics/PerformanceDiagnosticsOverlay";
 import { readPerformanceDiagnosticsOptIn } from "../diagnostics/performance-diagnostics-opt-in";
 import WaitingRoomStage3D, {
   qaM3StageRosterKey,
@@ -632,6 +633,7 @@ function LegacyWaitingRoomPanel({
   const playingTransitionRef = useRef<((before: RoomState, after: RoomState) => void) | null>(null);
   const preloadAttemptRef = useRef<string | null>(null);
   const loadedRecoveryRef = useRef<AbortController | null>(null);
+  const automaticLoadedRecoveryKeyRef = useRef<string | null>(null);
   const [loadedRecoveryPending, setLoadedRecoveryPending] = useState(false);
   const preloadExitInFlightRef = useRef<object | null>(null);
   const preloadExitMountedRef = useRef(false);
@@ -1555,7 +1557,7 @@ function LegacyWaitingRoomPanel({
     : null;
   useEffect(() => {
     return () => {loadedRecoveryRef.current?.abort();};
-  },[matchStartSessionKey,room.status,mountedControl]);
+  },[matchStartSessionKey,mountedControl]);
   useEffect(() => {
     if (!matchStartSessionKey) return;
     const prior = launchObservationRef.current;
@@ -3910,6 +3912,59 @@ function LegacyWaitingRoomPanel({
 
   const playerAction = (label: string) => setActionNotice(`${label} sẽ được nối dữ liệu thật ở milestone tương ứng.`);
 
+  const recoverPreloadAck = (positiveOnly:boolean) => {
+    if (preloadAttemptRef.current === matchStartSessionKey || loadedRecoveryRef.current) return;
+    if(!mountedControl){
+      if(positiveOnly)return;
+      setPreloadCasFailure(null);
+      setPreloadRetryNonce(value => value + 1);
+      return;
+    }
+    if(!matchStartSession||!matchStartSessionKey||!syncOptions)return;
+    const session=matchStartSession,key=matchStartSessionKey,actorId=syncOptions.participantId;
+    const audio=gameplayAudioRef.current;
+    const identity=currentReviewedTransportIdentity(roomRef.current,session);
+    const validate=(snapshot:RoomState)=>{
+      const approved=currentReviewedTransportIdentity(snapshot,session);
+      const live=currentReviewedTransportIdentity(roomRef.current,session);
+      const recoveryPhase=(status:RoomState["status"])=>status==="preloading"||status==="countdown"||status==="playing";
+      return Boolean(recoveryPhase(snapshot.status)&&recoveryPhase(roomRef.current.status)&&snapshot.participants.some(p=>p.participantId===actorId&&p.kind==="human")
+        &&audio&&identity&&approved&&live&&gameplayAudioRef.current===audio&&audio.sessionKey===key
+        &&approved.sha256===identity.sha256&&approved.audioVersion===identity.audioVersion&&approved.durationMs===identity.durationMs
+        &&live.sha256===identity.sha256&&live.audioVersion===identity.audioVersion&&live.durationMs===identity.durationMs
+        &&audio.transport.matchesReviewedTransportIdentity(approved)&&audio.transport.matchesReviewedTransportIdentity(live));
+    };
+    if(!validate(roomRef.current))return;
+    const scope={matchId:session.matchId,roomRevision:session.roomRevision,startRevision:session.startRevision,actorId};
+    if(positiveOnly&&(document.visibilityState!=="visible"||automaticLoadedRecoveryKeyRef.current===key
+      ||!mountedControl.canRecoverLoaded(scope,validate)))return;
+    const controller=new AbortController();
+    loadedRecoveryRef.current=controller;
+    setLoadedRecoveryPending(true);
+    const timeout=window.setTimeout(()=>controller.abort(),12_000);
+    void mountedControl.recoverLoaded(scope,controller.signal,validate,positiveOnly,positiveOnly?()=>{
+      if(controller.signal.aborted||loadedRecoveryRef.current!==controller
+        ||document.visibilityState!=="visible"||automaticLoadedRecoveryKeyRef.current===key)return false;
+      automaticLoadedRecoveryKeyRef.current=key;
+      return true;
+    }:undefined)
+      .then(outcome=>{
+        if(controller.signal.aborted||loadedRecoveryRef.current!==controller||!outcome||!validate(roomRef.current))return;
+        setPreloadCasFailure(previous=>previous?.sessionKey===key?null:previous);
+        if(!positiveOnly&&outcome!=="loaded")setPreloadRetryNonce(value=>value+1);
+      }).catch(()=>{}).finally(()=>{
+        window.clearTimeout(timeout);
+        if(loadedRecoveryRef.current===controller){loadedRecoveryRef.current=null;setLoadedRecoveryPending(false);}
+      });
+  };
+  // One read-only positive-receipt lookup per eligible frozen attempt. An
+  // absent receipt never clears the original or triggers a retry here.
+  useEffect(() => {
+    if(mountedControl&&activePreloadCasFailure&&matchStartSessionKey)recoverPreloadAck(true);
+    // Recheck only on an existing render, including when pending occupancy
+    // clears. The synchronous local guard coalesces calls; no timer/poll.
+  });
+
   // Mount the gameplay scene as soon as WebAudio is scheduled, during the
   // shared COUNTDOWN rather than waiting until its epoch. The existing React
   // stage/actor can warm underneath the banner and survives the epoch.
@@ -4351,6 +4406,7 @@ function LegacyWaitingRoomPanel({
   </>);
 
   return (
+    <>
     <main className={styles.shell} data-testid="lobby-root" onClickCapture={event => {
       // iOS needs a real user gesture. Never create/resume audio merely from
       // mounting the room. READY and START keep their existing activation.
@@ -4683,43 +4739,9 @@ function LegacyWaitingRoomPanel({
                   data-testid="retry-preload-ack"
                   type="button"
                   disabled={loadedRecoveryPending || preloadAttemptRef.current === matchStartSessionKey}
-                  onClick={() => {
-                    if (preloadAttemptRef.current === matchStartSessionKey || loadedRecoveryRef.current) return;
-                    if(!mountedControl){
-                      setPreloadCasFailure(null);
-                      setPreloadRetryNonce(value => value + 1);
-                      return;
-                    }
-                    if(!matchStartSession||!matchStartSessionKey||!syncOptions)return;
-                    const session=matchStartSession,key=matchStartSessionKey,actorId=syncOptions.participantId;
-                    const audio=gameplayAudioRef.current;
-                    const identity=currentReviewedTransportIdentity(roomRef.current,session);
-                    const validate=(snapshot:RoomState)=>{
-                      const approved=currentReviewedTransportIdentity(snapshot,session);
-                      const live=currentReviewedTransportIdentity(roomRef.current,session);
-                      return Boolean(snapshot.status==="preloading"&&roomRef.current.status==="preloading"&&snapshot.participants.some(p=>p.participantId===actorId&&p.kind==="human")
-                        &&audio&&identity&&approved&&live&&gameplayAudioRef.current===audio&&audio.sessionKey===key
-                        &&approved.sha256===identity.sha256&&approved.audioVersion===identity.audioVersion&&approved.durationMs===identity.durationMs
-                        &&live.sha256===identity.sha256&&live.audioVersion===identity.audioVersion&&live.durationMs===identity.durationMs
-                        &&audio.transport.matchesReviewedTransportIdentity(approved)&&audio.transport.matchesReviewedTransportIdentity(live));
-                    };
-                    if(!validate(roomRef.current))return;
-                    const controller=new AbortController();
-                    loadedRecoveryRef.current=controller;
-                    setLoadedRecoveryPending(true);
-                    const timeout=window.setTimeout(()=>controller.abort(),12_000);
-                    void mountedControl.recoverLoaded({matchId:session.matchId,roomRevision:session.roomRevision,startRevision:session.startRevision,actorId},controller.signal,validate)
-                      .then(outcome=>{
-                        if(controller.signal.aborted||loadedRecoveryRef.current!==controller||!outcome||!validate(roomRef.current))return;
-                        setPreloadCasFailure(previous=>previous?.sessionKey===key?null:previous);
-                        if(outcome!=="loaded")setPreloadRetryNonce(value=>value+1);
-                      }).catch(()=>{}).finally(()=>{
-                        window.clearTimeout(timeout);
-                        if(loadedRecoveryRef.current===controller){loadedRecoveryRef.current=null;setLoadedRecoveryPending(false);}
-                      });
-                  }}
+                  onClick={() => recoverPreloadAck(false)}
                 >
-                  ↻ THỬ GỬI LOADED LẠI
+                  ↻ KIỂM TRA LOADED
                 </button>
               </div>
             )}
@@ -4859,5 +4881,11 @@ function LegacyWaitingRoomPanel({
         </aside>
       )}
     </main>
+    {performanceDiagnostics && hasVerifiedRoomOnce && canonicalVerified && !leftRoom
+      && room.status === "waiting" && !matchStartSession && !resultsReadOnly
+      && performanceDiagnostics.completedRemotePresentationJson() !== null && (
+        <PerformanceDiagnosticsOverlay diagnostics={performanceDiagnostics} allowCopy completedOnly />
+      )}
+    </>
   );
 }

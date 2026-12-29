@@ -1147,13 +1147,25 @@ async function performMountedActiveControl(request:NextRequest,raw:unknown){
   const phase:unknown=await phaseResponse.json();
   if(!admissionObject(phase)||!admissionKeys(phase,["ok","proof"])||phase.ok!==true||!admissionObject(phase.proof))return respond(jsonError("Mounted recovery unavailable.",409,{code:"match-locked"}));
   const p=phase.proof,m=p.match;
-  if(p.roomId!==w.roomId||p.incarnation!==w.incarnation||p.entryOperationId!==w.entryOperationId||p.role!==w.role||p.phase!=="preloading"||p.generation!==w.generation||p.version!==w.version
+  if(p.roomId!==w.roomId||p.incarnation!==w.incarnation||p.entryOperationId!==w.entryOperationId||p.role!==w.role||p.generation!==w.generation||p.version!==w.version
     ||!activeInt(p.revision,1)||!(absent?p.revision>w.revision:p.revision>=Number(receipt?.receipt.revision))
-    ||!admissionObject(m)||!admissionKeys(m,["matchId","roomRevision","startRevision","epochMs"])||m.matchId!==w.match.matchId||m.roomRevision!==w.match.roomRevision||m.startRevision!==w.match.startRevision||m.epochMs!==null||w.match.epochMs!==null)
+    ||!admissionObject(m)||!admissionKeys(m,["matchId","roomRevision","startRevision","epochMs"])||m.matchId!==w.match.matchId||m.roomRevision!==w.match.roomRevision||m.startRevision!==w.match.startRevision||w.match.epochMs!==null)
+    return respond(jsonError("Mounted recovery unavailable.",409,{code:"match-locked"}));
+  // The missing-original branch is still preloading-only. A positive exact
+  // original receipt may have been committed before countdown/playing advanced.
+  const advanced=p.phase==="countdown"||p.phase==="playing";
+  if(advanced){
+   const c=w.intent.content,f=p.loadedContent;
+   const keys=["manifestVersion","audioVersion","audioHash","chartVersion","chartHash","gameplayConfigVersion","gameplayConfigHash","characterRuntimeVersion","animationReleaseVersion","animationReleaseHash","scoringVersion"];
+   if(absent||!receipt||p.allLoaded!==true||!activeInt(m.epochMs,1,Number.MAX_SAFE_INTEGER)
+     ||p.revision<Number(receipt.receipt.revision)+(p.phase==="playing"?2:1)
+     ||!admissionObject(c)||!admissionObject(f)||!keys.every(k=>c[k]===f[k]))
+    return respond(jsonError("Mounted recovery unavailable.",409,{code:"match-locked"}));
+  }else if(p.phase!=="preloading"||m.epochMs!==null)
     return respond(jsonError("Mounted recovery unavailable.",409,{code:"match-locked"}));
   // Existing RPC mode read cannot refresh leases, abandon matches, or write.
   // Exact revision ties the live-eligibility witness to the subsequent client phase read.
-  const eligibleResponse=await fetch(config.url+"/rest/v1/rpc/qg36_p2_eligibility_v1",{method:"POST",cache:"no-store",headers:storageHeaders(config.key),body:JSON.stringify({p_room:w.roomId,p_actor:actor.participantId,p_user:scope.userId,p_session:scope.sessionId,p_inc:w.incarnation,p_entry:w.entryOperationId,p_role:w.role,p_revision:p.revision,p_generation:w.generation,p_version:w.version,p_match:w.match.matchId,p_epoch:null,p_mode:"read"})});
+  const eligibleResponse=await fetch(config.url+"/rest/v1/rpc/qg36_p2_eligibility_v1",{method:"POST",cache:"no-store",headers:storageHeaders(config.key),body:JSON.stringify({p_room:w.roomId,p_actor:actor.participantId,p_user:scope.userId,p_session:scope.sessionId,p_inc:w.incarnation,p_entry:w.entryOperationId,p_role:w.role,p_revision:p.revision,p_generation:w.generation,p_version:w.version,p_match:w.match.matchId,p_epoch:m.epochMs,p_mode:"read"})});
   if(!eligibleResponse.ok)return respond(jsonError("Mounted recovery unavailable.",409,{code:"match-locked"}));
   const eligibility:unknown=await eligibleResponse.json();
   if(parseHeartbeatDisposition(eligibility)!=="eligible")return respond(jsonError("Mounted recovery unavailable.",409,{code:"match-locked"}));

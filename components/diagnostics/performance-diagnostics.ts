@@ -83,13 +83,31 @@ export class PerformanceDiagnostics {
   private longTaskSupported = false;
   private remoteScope: string | null = null;
   private remoteCounters: Record<string, number> = {};
+  private completedRemoteJson: string | null = null;
 
   /** Scope token stays local; export only finite allowlisted aggregate counts. */
   startRemotePresentationScope(scope: string) {
     if (this.remoteScope === scope) return;
     this.remoteScope = scope;
     this.remoteCounters = {};
+    this.completedRemoteJson = null;
   }
+  /** Capture only the current, naturally ended attempt. All other metrics retain their existing room-session scope. */
+  completeRemotePresentationScope(scope: string) {
+    if (scope !== this.remoteScope || this.completedRemoteJson !== null) return false;
+    try {
+      this.completedRemoteJson = JSON.stringify(this.summary(), null, 2);
+    } catch { return false; }
+    for (const listener of this.listeners) {
+      try { listener(); } catch { /* Diagnostics must never interrupt natural END. */ }
+    }
+    return true;
+  }
+
+  completedRemotePresentationJson(scope?: string) {
+    return scope === undefined || scope === this.remoteScope ? this.completedRemoteJson : null;
+  }
+
   recordRemotePresentation(scope: string, phase: RemotePresentationPhase, outcome: RemotePresentationOutcome) {
     if (scope !== this.remoteScope || !REMOTE_PHASES.has(phase) || !REMOTE_OUTCOMES.has(outcome)) return;
     const key = phase + ":" + outcome;

@@ -104,6 +104,11 @@ export default function LiveMultiplayerGameplay(props: {
   }), [props.runtime, props.transport, props.manifest.matchId, props.startRevision]);
   const naturalEndObserved = snapshot.audioEnded && snapshot.matchId === resultsScope.matchId
     && props.runtime.isAudioEnded;
+  useEffect(() => {
+    if (naturalEndObserved && props.transport.naturallyEnded && props.remotePresentationDiagnosticScope) {
+      props.performanceDiagnostics?.completeRemotePresentationScope(props.remotePresentationDiagnosticScope);
+    }
+  }, [naturalEndObserved, props.transport, props.performanceDiagnostics, props.remotePresentationDiagnosticScope]);
   const visibleResults = naturalEndObserved && revealedResults
     && sameLocalResultsScope(revealedResults.scope, resultsScope) ? revealedResults : null;
   useEffect(() => {
@@ -807,7 +812,8 @@ export default function LiveMultiplayerGameplay(props: {
       data-launch-elapsed-ms={launchElapsedMs ?? undefined}
       data-testid="multiplayer-gameplay-live"
     >
-      {props.performanceDiagnostics && <PerformanceDiagnosticsOverlay diagnostics={props.performanceDiagnostics} />}
+      {props.performanceDiagnostics && <PerformanceDiagnosticsOverlay diagnostics={props.performanceDiagnostics}
+        scope={props.remotePresentationDiagnosticScope} allowCopy={Boolean(naturalEndObserved && props.transport.naturallyEnded)} />}
       {props.performanceDiagnostics && launchElapsedMs !== null && (
         <div data-testid="p57-launch-measurement" style={{ position: "fixed", top: 82, left: 8,
           zIndex: 101, padding: "4px 7px", color: "#fff", background: "#000c",

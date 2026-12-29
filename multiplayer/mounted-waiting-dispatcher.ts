@@ -37,7 +37,8 @@ export type MountedPanelControlPort<S extends Snapshot>={
  persistentRequested:()=>boolean;
  registerStage:(consumer:MountedStageConsumer<S>)=>(Omit<StageLease<S>,"accept">&{observeLoss:()=>void;refreshHint:StageLease<S>["refresh"]})|null;
  control:(payload:Record<string,unknown>)=>Promise<S|null>;
- recoverLoaded:(scope:LoadedRecoveryScope,signal:AbortSignal,validate:(snapshot:S)=>boolean)=>Promise<"loaded"|"retry"|"unneeded"|null>;
+ canRecoverLoaded:(scope:LoadedRecoveryScope,validate:(snapshot:S)=>boolean)=>boolean;
+ recoverLoaded:(scope:LoadedRecoveryScope,signal:AbortSignal,validate:(snapshot:S)=>boolean,positiveOnly?:boolean,onLookupStart?:()=>boolean)=>Promise<"loaded"|"retry"|"unneeded"|null>;
  playingRecoveryPending:()=>boolean;
  recoverPlaying:()=>Promise<S|null>;
  leave:()=>Promise<boolean>;
@@ -670,6 +671,14 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
    finally{controller.abort();clearTimeout(timer);playingAwaiting=false;
      if(activeMutation.unknown()&&bindingCurrent(seeded,seeded))input.publish({kind:"unknown"});}
  };
+ const loadedRecoveryOrigin=(scope:LoadedRecoveryScope,validate:(snapshot:S)=>boolean)=>{
+   const registered=stageRegistration,origin=persistentStage.state(),socket=registered?.verifiedSocket();
+   if(!MOUNTED_ACTIVE_STAGE_OWNER_READY||!mountedActiveClientReleased()||!registered||!origin||!socket||stageBusy||readyAwaiting||playingAwaiting||waitingOriginal||core.controlsBlocked()
+     ||!bindingCurrent(seeded,seeded)||!registered.current()||!activeMutation.canRecoverLoaded(scope)||origin.proof.phase!=="preloading"||!origin.proof.match||origin.proof.match.matchId!==scope.matchId
+     ||origin.proof.match.roomRevision!==scope.roomRevision||origin.proof.match.startRevision!==scope.startRevision||scope.actorId!==seeded.actorId
+     ||!validate(origin.snapshot))return null;
+   return {registered,origin,socket};
+ };
  const panelControl:MountedPanelControlPort<S>={
    rankOwner,
    current:()=>available()&&(!stageRegistration||stageRegistration.verifiedSocket())?renderCurrent():null,
@@ -721,12 +730,12 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
      const lease:Omit<StageLease<S>,"accept">&{observeLoss:()=>void;refreshHint:StageLease<S>["refresh"]}={current:registered.current,verifiedSocket:registered.verifiedSocket,observeLoss:()=>observer.observeLoss(),refresh:()=>refreshRegistered(registered),refreshHint:()=>refreshRegistered(registered,true),release:()=>{if(stageRegistration===registered){stageRegistration=null;dirtyStageHint=null;observer.invalidate();if(playingObserver===observer)playingObserver=null;registered.release();stopEligibilityPulse();}}};
      return lease;
    },
-   recoverLoaded:async(scope,signal,validate)=>{
+   canRecoverLoaded:(scope,validate)=>loadedRecoveryOrigin(scope,validate)!==null,
+   recoverLoaded:async(scope,signal,validate,positiveOnly=false,onLookupStart)=>{
      if(signal.aborted)return null;
-     if(!activeMutation.unknown())return activeMutation.blocked()?null:"unneeded";
-     const registered=stageRegistration,origin=persistentStage.state(),socket=registered?.verifiedSocket();
-     if(!MOUNTED_ACTIVE_STAGE_OWNER_READY||!mountedActiveClientReleased()||!registered||!origin||!socket||stageBusy||readyAwaiting||playingAwaiting||waitingOriginal||core.controlsBlocked()
-       ||!bindingCurrent(seeded,seeded)||!registered.current()||!activeMutation.canRecoverLoaded(scope)||origin.proof.phase!=="preloading"||origin.proof.match?.matchId!==scope.matchId)return null;
+     if(!activeMutation.unknown())return activeMutation.blocked()||positiveOnly?null:"unneeded";
+     const ready=loadedRecoveryOrigin(scope,validate);if(!ready)return null;
+     const {registered,origin,socket}=ready;
      const current=()=>!signal.aborted&&bindingCurrent(seeded,seeded)&&stageRegistration===registered&&registered.current()&&registered.verifiedSocket()===socket&&!waitingOriginal&&!core.controlsBlocked();
      if(!current()||!validate(origin.snapshot))return null;
      stageBusy=true;
@@ -736,7 +745,14 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
          if(!current()||!live||live.proof.phase!=="preloading"||live.proof.match?.matchId!==scope.matchId
            ||live.proof.revision>verified.proof.revision||!validate(verified.snapshot))return false;
          return registered.accept(verified);
-       });
+       },verified=>{
+         const installed=persistentStage.state();
+         return !signal.aborted&&bindingCurrent(seeded,seeded)&&stageRegistration===registered
+           &&registered.current()&&!waitingOriginal&&!core.controlsBlocked()
+           &&!!installed&&installed.snapshot===verified.snapshot&&sameMountedPhase(installed.proof,verified.proof)
+           &&(registered.verifiedSocket()===socket||
+             (verified.proof.phase==="playing"&&persistentStage.observationOnlyPlaying()));
+       },positiveOnly,onLookupStart);
      }finally{if(stageRegistration===registered)stageBusy=false;}
    },
    playingRecoveryPending:()=>activeMutation.retainedPlayingPayload()!==null,
