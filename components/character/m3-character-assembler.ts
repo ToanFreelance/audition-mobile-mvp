@@ -15,9 +15,13 @@ export type M3Appearance = Readonly<{
   m3Outfit?: M3CreatorOutfit;
 }>;
 type Slot = "eyes" | "top" | "bottom" | "shoes" | "hair";
+export type M3AssemblyTimingPhase = "source-hit" | "part-bytes" | "part-decode" | "part-bind" |
+  "texture-hit" | "texture-bytes" | "texture-decode" | "skin-tint" | "neutral-pose";
 type CreatorLoadOptions = {
   signal?: AbortSignal;
   onProgress?: (file: string, phase: "download" | "decode") => void;
+  /** Optional TEST timings only; no file names, identity or mutable data. */
+  onTiming?: (phase: M3AssemblyTimingPhase, elapsedMs: number) => void;
   /** Waiting Room QA preview only; prefetch immutable bytes, never decoded scenes. */
   initialByteLookahead?: M3InitialByteQueue;
 };
@@ -105,7 +109,8 @@ export class M3CharacterAssembler {
 
   private constructor(family: M3RigFamily, private readonly onProgress?: CreatorLoadOptions["onProgress"],
     private readonly initialByteFiles: readonly string[] = [],
-    private readonly initialByteQueue?: M3InitialByteQueue) {
+    private readonly initialByteQueue?: M3InitialByteQueue,
+    private readonly onTiming?: CreatorLoadOptions["onTiming"]) {
     this.family = family;
     this.root.name = "M3Actor:" + family;
   }
@@ -118,7 +123,7 @@ export class M3CharacterAssembler {
       try { initialByteFiles = m3SelectedAssetFiles(assetId, appearance).filter(item => item.type === "vrm").map(item => item.file); }
       catch { /* No speculative requests for invalid looks. */ }
     }
-    const actor = new M3CharacterAssembler(entry.m3RigFamily, options.onProgress, initialByteFiles, options.initialByteLookahead);
+    const actor = new M3CharacterAssembler(entry.m3RigFamily, options.onProgress, initialByteFiles, options.initialByteLookahead, options.onTiming);
     const abort = () => actor.dispose();
     if (options.signal?.aborted) { abort(); throw new Error("M3 actor cancelled"); }
     options.signal?.addEventListener("abort", abort, { once: true });
@@ -128,6 +133,13 @@ export class M3CharacterAssembler {
       return actor;
     } catch (error) { actor.dispose(); throw error; }
     finally { options.signal?.removeEventListener("abort", abort); }
+  }
+  private timingStart(): number | null { return this.onTiming ? performance.now() : null; }
+  private timingReport(phase: M3AssemblyTimingPhase, started: number | null) {
+    if (started === null || !this.onTiming) return;
+    const elapsed = performance.now() - started;
+    if (!Number.isFinite(elapsed) || elapsed < 0) return;
+    try { this.onTiming(phase, Math.min(600_000, Math.round(elapsed))); } catch { /* diagnostic only */ }
   }
   private async loadInitialPartBytes(file: string): Promise<ArrayBuffer> {
     const queue = this.initialByteQueue!;
@@ -154,19 +166,23 @@ export class M3CharacterAssembler {
   private async loadPart(file: string): Promise<LoadedPart> {
     if (this.initialByteQueue && this.disposed) throw new Error("M3 actor disposed");
     const cached = this.sources.get(file);
-    if (cached) return cached;
+    if (cached) { this.timingReport("source-hit", this.timingStart()); return cached; }
     // Use the same persisted, cache-first GLB bytes as profile warm-up.
     // parseAsync creates a fresh independent scene/skeleton for every actor.
     this.onProgress?.(file, "download");
+    const bytesStarted = this.timingStart();
     const bytes = this.initialByteCursor < this.initialByteFiles.length
       ? await this.loadInitialPartBytes(file)
       : await loadM3AssetBytes(this.family, file, undefined, this.initialByteQueue ? "render" : "persist");
     if (this.disposed) throw new Error("M3 actor disposed");
+    this.timingReport("part-bytes", bytesStarted);
     this.onProgress?.(file, "decode");
+    const decodeStarted = this.timingStart();
     const scene = (await this.loader.parseAsync(
       bytes, M3_ASSET_SOURCE + this.family + "/",
     )).scene;
     if (this.disposed) { disposeMeshes(scene); throw new Error("M3 actor disposed"); }
+    this.timingReport("part-decode", decodeStarted);
     const meshes = listMeshes(scene);
     if (!meshes.length) { disposeMeshes(scene); throw new Error("No M3 SkinnedMesh: " + file); }
     const loaded = { scene, meshes };
@@ -204,18 +220,23 @@ export class M3CharacterAssembler {
     await this.attach("shoes", wardrobe.shoes.file);
     this.outfit = { top: top.id, bottom: bottom.id };
     await this.swapHair(appearance.hairStyle);
+    const tintStarted = this.timingStart();
     await Promise.all([this.tintHair(appearance.hairColor), this.replaceSkin(appearance.skinTone)]);
+    this.timingReport("skin-tint", tintStarted);
     // Pose only after all separately bound garments have passed the bind-space
     // verification. The very same skeleton drives their SkinnedMeshes.
+    const neutralStarted = this.timingStart();
     const idle = applyM3CreatorNeutralPose(this.skeleton);
     if (idle.positionedArms !== 2 || idle.positionedForearms !== 2) {
       throw new Error("M3 creator neutral pose requires two complete arm chains.");
     }
     this.creatorIdleArms = idle.positionedArms;
+    this.timingReport("neutral-pose", neutralStarted);
   }
   private async attach(slot: Slot, path: string): Promise<void> {
     const source = await this.loadPart(path);
     if (this.disposed || !this.body || !this.skeleton) return;
+    const bindStarted = this.timingStart();
     this.root.updateMatrixWorld(true);
     source.scene.updateMatrixWorld(true);
     const replacements: THREE.SkinnedMesh[] = [];
@@ -271,6 +292,7 @@ export class M3CharacterAssembler {
     }
     for (const mesh of replacements) this.root.add(mesh);
     this.equipped.set(slot, replacements);
+    this.timingReport("part-bind", bindStarted);
   }
   private async swapHair(id: string): Promise<void> {
     if (id === this.hairId) return;
@@ -318,16 +340,20 @@ export class M3CharacterAssembler {
   private async loadTexture(file: string): Promise<THREE.Texture> {
     if (this.initialByteQueue && this.disposed) throw new Error("M3 actor disposed");
     const old = this.textures.get(file);
-    if (old) return old;
+    if (old) { this.timingReport("texture-hit", this.timingStart()); return old; }
     this.onProgress?.(file, "download");
+    const bytesStarted = this.timingStart();
     const bytes = await loadM3AssetBytes(this.family, file, undefined, this.initialByteQueue ? "render" : "persist");
     if (this.disposed) throw new Error("M3 actor disposed");
+    this.timingReport("texture-bytes", bytesStarted);
     this.onProgress?.(file, "decode");
+    const decodeStarted = this.timingStart();
     const url = URL.createObjectURL(new Blob([bytes], { type: "image/png" }));
     let texture: THREE.Texture;
     try { texture = await this.textureLoader.loadAsync(url); }
     finally { URL.revokeObjectURL(url); }
     if (this.disposed) { texture.dispose(); throw new Error("M3 actor disposed"); }
+    this.timingReport("texture-decode", decodeStarted);
     texture.flipY = false;
     texture.colorSpace = THREE.SRGBColorSpace;
     this.textures.set(file, texture);

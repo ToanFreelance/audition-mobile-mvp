@@ -18,7 +18,7 @@ import type { Direction } from "../../game/types";
 import { resolveGameplayEnsemble } from "../character/gameplay-ensemble";
 import { createMultiplayerCharacterPresentationEvent } from "../character/choreography";
 import type { CharacterPresentationEvent } from "../character/character-types";
-import { acceptRemoteJudgement, remoteActionUntilMs, type RemoteJudgementCursor } from "../../multiplayer/remote-judgement";
+import { acceptRemoteJudgement, remoteActionUntilMs, type RemoteJudgementCursor, type RemoteJudgementTraceReason } from "../../multiplayer/remote-judgement";
 import { describeSharedTurn } from "../../multiplayer/determinism";
 import { acceptLiveScoreSnapshot, type LiveScoreSnapshot } from "../../multiplayer/live-score";
 import { isHistoricalPeerScoreV1, verifiedPeerV2ScopeKey, ProvisionalV2ScoreInbox, V2_TERMINAL_REPAIR_GRACE_MS, type ProvisionalScorePin, type LiveScoreSnapshotV2 } from "../../multiplayer/live-score-v2";
@@ -80,6 +80,7 @@ export default function LiveMultiplayerGameplay(props: {
   /** Actual mounted signed owner port only; absent for historical/unmounted paths. */
   rankOwner?: RankOwnerPort;
   performanceDiagnostics?: PerformanceDiagnostics | null;
+  remotePresentationDiagnosticScope?: string;
   diagnosticAudioContext?: AudioContext | null;
   launchObservation?: { atMs: number; origin: "host-start" | "match-observed" } | null;
   /** Frozen authoritative LOADED acknowledgements for the transition UI. */
@@ -638,9 +639,11 @@ export default function LiveMultiplayerGameplay(props: {
   }
   const remoteCursors = useRef<{ key: string; peers: Map<string, RemoteJudgementCursor> }>({ key: "", peers: new Map() });
   const remoteScopeRef = useRef({ key: remoteScopeKey, manifest: props.manifest, wire: props.scoreTransport,
-    runtime: props.runtime, audio: props.transport, roomStatus: props.roomStatus });
+    runtime: props.runtime, audio: props.transport, roomStatus: props.roomStatus,
+    diagnostics: props.performanceDiagnostics, diagnosticScope: props.remotePresentationDiagnosticScope });
   remoteScopeRef.current = { key: remoteScopeKey, manifest: props.manifest, wire: props.scoreTransport,
-    runtime: props.runtime, audio: props.transport, roomStatus: props.roomStatus };
+    runtime: props.runtime, audio: props.transport, roomStatus: props.roomStatus,
+    diagnostics: props.performanceDiagnostics, diagnosticScope: props.remotePresentationDiagnosticScope };
   useEffect(() => {
     const wire = props.scoreTransport, revision = props.startRevision;
     if (remoteCursors.current.key !== remoteScopeKey) remoteCursors.current = { key: remoteScopeKey, peers: new Map() };
@@ -650,15 +653,31 @@ export default function LiveMultiplayerGameplay(props: {
     const unsubscribe = wire.onEvent(envelope => {
       const scope = remoteScopeRef.current;
       const cursor = remoteCursors.current;
+      const { diagnostics, diagnosticScope } = scope;
+      const trace = (phase: "receive-envelope" | "receive-scope" | "receive-dispatch", outcome: "observed" | "runtime" | "identity" | "wire" | "unavailable" | "called") => {
+        if (scope.key === remoteScopeKey && diagnosticScope) diagnostics?.recordRemotePresentation(diagnosticScope, phase, outcome);
+      };
+      const isJudgement = envelope?.payload?.kind === "player-judgement";
+      if (isJudgement) trace("receive-envelope", "observed");
       if (!active || scope.key !== remoteScopeKey || cursor.key !== remoteScopeKey || scope.wire !== wire ||
-          scope.runtime !== runtime || scope.audio !== audio || wire.status !== "connected" ||
-          (scope.roomStatus !== "countdown" && scope.roomStatus !== "playing") ||
-          !runtime.isStarted || runtime.isAudioEnded || !audio.playing || audio.naturallyEnded) return;
+          scope.runtime !== runtime || scope.audio !== audio) {
+        if (isJudgement) trace("receive-scope", "identity"); return;
+      }
+      if (wire.status !== "connected") {
+        if (isJudgement) trace("receive-scope", "wire"); return;
+      }
+      if ((scope.roomStatus !== "countdown" && scope.roomStatus !== "playing") ||
+          !runtime.isStarted || runtime.isAudioEnded || !audio.playing || audio.naturallyEnded) {
+        if (isJudgement) trace("receive-scope", "runtime"); return;
+      }
       const now = audio.getCurrentTimeMs();
       const sender = envelope?.senderParticipantId;
       const event = acceptRemoteJudgement({ manifest: scope.manifest, localParticipantId: participantId,
         startRevision: revision, envelope, nowSongTimeMs: now, durationMs: audio.durationMs,
-        previous: typeof sender === "string" ? cursor.peers.get(sender) : undefined });
+        previous: typeof sender === "string" ? cursor.peers.get(sender) : undefined,
+        ...(isJudgement && diagnostics && diagnosticScope ? {
+          trace: (reason: RemoteJudgementTraceReason) => diagnostics.recordRemotePresentation(diagnosticScope, "receive-validation", reason)
+        } : {}) });
       if (!event) return;
       // Accepted cursor only. A temporarily unavailable actor is still lossy; no queued replay.
       cursor.peers.set(event.participantId, { absoluteTurn: event.absoluteTurn, atSongTimeMs: event.atSongTimeMs, observedLocalSongTimeMs: now });
@@ -667,7 +686,9 @@ export default function LiveMultiplayerGameplay(props: {
         { atMs: event.atSongTimeMs, absoluteTurn: event.absoluteTurn, level: event.level, isFinish: event.isFinish },
         scope.manifest.gameplay.seed,
       );
-      remotePresentationDispatchRef.current?.(event.participantId,{...presentation,
+      const dispatch = remotePresentationDispatchRef.current;
+      trace("receive-dispatch", dispatch ? "called" : "unavailable");
+      dispatch?.(event.participantId,{...presentation,
         remoteActionUntilSongTimeMs:remoteActionUntilMs(event.targetSpaceMs,scope.manifest.gameplay.bpmExact,audio.durationMs,
           event.isFinish ? scope.manifest.gameplay.finishRestTurns : 0)});
     });
@@ -811,6 +832,7 @@ export default function LiveMultiplayerGameplay(props: {
             getSongTimeMs={getSongTimeMs}
             bpm={props.manifest.gameplay.bpmExact}
             performanceDiagnostics={props.performanceDiagnostics}
+            remotePresentationDiagnosticScope={props.remotePresentationDiagnosticScope}
             cinematicMatchId={props.manifest.matchId}
             onPresentationReady={onStagePresentationReady}
             onPresentationFailure={onStagePresentationFailure}

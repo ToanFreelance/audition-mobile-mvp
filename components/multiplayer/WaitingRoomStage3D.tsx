@@ -14,7 +14,7 @@ import {
   type M3RigFamily,
 } from "../character/character-catalog";
 import { HUMAN_CHARACTER_ASSET_URL } from "../character/human-animation-library";
-import { M3CharacterAssembler, M3InitialByteQueue } from "../character/m3-character-assembler";
+import { M3CharacterAssembler, M3InitialByteQueue, type M3AssemblyTimingPhase } from "../character/m3-character-assembler";
 import { applyM3WaitingRoomFacialF } from "../character/m3-lobby-face-f";
 import type { MixamoLobbyIdle } from "../character/mixamo-lobby-player";
 import { parseM3LobbyAppearance } from "../character/m3-lobby-appearance";
@@ -957,6 +957,16 @@ export default function WaitingRoomStage3D({
       try { console.info("[qa-stage-phase] " + JSON.stringify(row)); }
       catch { /* A diagnostic must not affect scene initialization. */ }
     };
+    type AvatarTimingPhase = M3AssemblyTimingPhase | "actor-observed" | "actor-ready" | "source-start" | "source-ready" | "greeting-ready";
+    let avatarTimingRows=0, actorOrdinal=0, appearanceOrdinal=0;
+    const actorTiming=new Map<string,{look:string; ordinal:number; at:number; role:"host"|"guest"; ready:boolean}>();
+    const sourceTiming=new Map<string,number>();
+    const noteAvatarTiming=(phase:AvatarTimingPhase, elapsedMs:number, detail:{actor?:number;source?:number;role?:"host"|"guest"}={})=>{
+      if(!QA_STAGE_PHASE_TRACE||disposed||avatarTimingRows>=160||!Number.isFinite(elapsedMs)||elapsedMs<0)return;
+      avatarTimingRows++;
+      try { console.info("[qa-avatar-parts] "+JSON.stringify({phase,elapsedMs:Math.min(600_000,Math.round(elapsedMs)),...detail})); }
+      catch { /* diagnostic only */ }
+    };
     const qaSceneGeneration = QA_STAGE_PHASE_TRACE ? ++qaSceneGenerationRef.current : 0;
     let animationFrame = 0;
     let lastFrameMs = 0;
@@ -987,6 +997,7 @@ export default function WaitingRoomStage3D({
       const key = mixamoKey(rig);
       if (mixamoPending.has(key) || mixamoReady.has(key) || mixamoFailures.has(key)) return;
       mixamoPending.add(key);
+      const greetingStarted=QA_STAGE_PHASE_TRACE?performance.now():0;
       if (!mixamoImport) {
         if (QA_STAGE_PHASE_TRACE) notePhase("mixamo_import_start");
         mixamoImport = import("../character/mixamo-lobby-player").then(module => {
@@ -1005,6 +1016,7 @@ export default function WaitingRoomStage3D({
         mixamoReady.add(key);
         if (QA_STAGE_PHASE_TRACE) {
           notePhase("mixamo_family_ready", mixamoReady.size);
+          noteAvatarTiming("greeting-ready",performance.now()-greetingStarted);
           if (participantsRef.current.every(p => { const family = participantRig(p); return !family || isMixamoReady(family); })) {
             notePhase("mixamo_all_greeting_resolved");
           }
@@ -2092,12 +2104,21 @@ export default function WaitingRoomStage3D({
       ensureM3MixamoLibrary(rig);
       const look = m3ParticipantLook(participant);
       const key = m3ParticipantLookKey(participant);
+      if(QA_STAGE_PHASE_TRACE && key && actorOrdinal<128 && actorTiming.get(participant.participantId)?.look!==key){
+        const row={look:key,ordinal:++actorOrdinal,at:performance.now(),role:participant.role==="host"?"host" as const:"guest" as const,ready:false};
+        actorTiming.set(participant.participantId,row);
+        noteAvatarTiming("actor-observed",0,{actor:row.ordinal,role:row.role});
+      }
       if (!look || !key || m3Sources.has(key) || m3Pending.has(key) || m3Failed.has(key)) return;
       m3Pending.add(key);
+      const sourceOrdinal=QA_STAGE_PHASE_TRACE&&appearanceOrdinal<128?++appearanceOrdinal:0;
+      const sourceStarted=sourceOrdinal?performance.now():0;
+      if(sourceOrdinal){sourceTiming.set(key,sourceOrdinal);noteAvatarTiming("source-start",0,{source:sourceOrdinal});}
       if (QA_STAGE_PHASE_TRACE) notePhase("assembler_start", ++assemblerStarts);
       void M3CharacterAssembler.create(id, look, QA_STAGE_PHASE_TRACE ? {
         initialByteLookahead: initialByteQueue,
         signal: initialByteAbort?.signal,
+        onTiming: (phase, elapsedMs) => { if(sourceOrdinal)noteAvatarTiming(phase,elapsedMs,{source:sourceOrdinal}); },
         onProgress: (_file, phase) => {
           if (phase === "download") notePhase("assembler_download", ++assemblerDownloads);
           else if (phase === "decode") notePhase("assembler_decode", ++assemblerDecodes);
@@ -2105,6 +2126,7 @@ export default function WaitingRoomStage3D({
       } : undefined).then(assembly => {
         if (disposed) { assembly.dispose(); return; }
         if (QA_STAGE_PHASE_TRACE) notePhase("assembler_complete", ++assemblerCompletes);
+        if(sourceOrdinal)noteAvatarTiming("source-ready",performance.now()-sourceStarted,{source:sourceOrdinal});
         m3Pending.delete(key);
         m3Sources.set(key, assembly);
         reconcileParticipantsRef.current?.();
@@ -2200,7 +2222,14 @@ export default function WaitingRoomStage3D({
           : null;
         if (idle) {
           m3IdleByParticipant.set(participant.participantId, idle);
-          if (QA_STAGE_PHASE_TRACE) notePhase("m3_actor_ready", m3IdleByParticipant.size);
+          if (QA_STAGE_PHASE_TRACE) {
+            notePhase("m3_actor_ready", m3IdleByParticipant.size);
+            const row=actorTiming.get(participant.participantId);
+            if(row && !row.ready && row.look===appearanceKey){
+              row.ready=true;
+              noteAvatarTiming("actor-ready",performance.now()-row.at,{actor:row.ordinal,role:row.role,source:sourceTiming.get(appearanceKey!)});
+            }
+          }
           setM3IdleCount(m3IdleByParticipant.size);
         } else {
           // Do not claim that a static / fake avatar is a working V15 actor.
@@ -2241,6 +2270,7 @@ export default function WaitingRoomStage3D({
       // All-M3 rooms load the real wardrobe and V15 motion independently.
       activeParticipants.forEach(ensureM3Source);
       const activeIds = new Set(activeParticipants.map(item => item.participantId));
+      if(QA_STAGE_PHASE_TRACE)for(const id of actorTiming.keys())if(!activeIds.has(id))actorTiming.delete(id);
 
       // Remove only the participant that actually left. Existing actors,
       // mixers, animation phase, and WebGL scene survive untouched.

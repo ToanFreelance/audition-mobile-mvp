@@ -196,6 +196,7 @@ type Stage3DProps = {
   previewActorCount?: number;
   fixedPresentationTimeSeconds?: number;
   performanceDiagnostics?: PerformanceDiagnostics | null;
+  remotePresentationDiagnosticScope?: string;
   /** Multiplayer entry: avoid the four-second solo cinematic shot sequence. */
   skipIntroCamera?: boolean;
   /** Frozen session identity; selects the same cinematic style on every device. */
@@ -226,6 +227,7 @@ export default function Stage3D({
   previewActorCount,
   fixedPresentationTimeSeconds,
   performanceDiagnostics,
+  remotePresentationDiagnosticScope,
   skipIntroCamera = false,
   cinematicMatchId,
   onPresentationReady,
@@ -262,9 +264,11 @@ export default function Stage3D({
   const getSongTimeMsRef = useRef(getSongTimeMs);
   const bpmRef = useRef(bpm);
   const diagnosticsRef = useRef(performanceDiagnostics);
+  const remotePresentationDiagnosticScopeRef = useRef(remotePresentationDiagnosticScope);
   const onPresentationReadyRef = useRef(onPresentationReady);
   const onPresentationFailureRef = useRef(onPresentationFailure);
   diagnosticsRef.current = performanceDiagnostics;
+  remotePresentationDiagnosticScopeRef.current = remotePresentationDiagnosticScope;
   onPresentationReadyRef.current = onPresentationReady;
   onPresentationFailureRef.current = onPresentationFailure;
   cameraPresetRef.current = cameraPreset;
@@ -339,6 +343,7 @@ export default function Stage3D({
     renderer.domElement.className = "stage-3d-canvas";
     host.appendChild(renderer.domElement);
     const diagnostics = diagnosticsRef.current;
+    const stageDiagnosticScope = remotePresentationDiagnosticScopeRef.current;
     diagnostics?.bindRenderer(renderer);
 
     const stage = new THREE.Group();
@@ -611,23 +616,33 @@ export default function Stage3D({
     };
     type PlateRect={x:number;y:number;w:number;h:number};
     type PlateAnchor={id:string;x:number;top:number;bottom:number;depth:number;pxPerWorld:number};
-    // Screen-space packing, deterministic from actual projected heads. Keep
-    // top HUD/sign band and lower command area clear; never cover a real head.
+    type PlateChoice={row:number;shift:number};
+    // Frozen participant identity, not animated head height/x, owns packing
+    // priority. Retain each valid relative slot while the real head moves;
+    // relocate only when its current candidate would violate a safety bound.
+    // This is per Stage3D instance (one frozen match), never persisted.
+    const plateChoices=new Map<string,PlateChoice>();
     const packHeadplates=(anchors:readonly PlateAnchor[],width:number,height:number,obstacles:readonly PlateRect[])=>{
       const portrait=height>width, w=Math.min(portrait?118:138,Math.max(72,Math.floor((width-16)/3))),h=Math.round(w*96/512);
       const top=Math.max(8,Math.round(height*(portrait?.13:.08))),bottom=Math.round(height*(portrait?.65:.84)),gap=4;
       const overlap=(a:PlateRect,b:PlateRect)=>a.x<b.x+b.w+gap&&a.x+a.w+gap>b.x&&a.y<b.y+b.h+gap&&a.y+a.h+gap>b.y;
       const occupied:PlateRect[]=[...obstacles];
       const result=new Map<string,PlateRect>();
-      for(const a of [...anchors].sort((a,b)=>a.top-b.top||a.x-b.x||a.id.localeCompare(b.id))){
-        let chosen:PlateRect|undefined;
-        for(let row=0;row<5&&!chosen;row++)for(const shift of [0,-.45,.45,-.85,.85]){
-          const x=Math.max(4,Math.min(width-w-4,a.x-w/2+shift*w));
-          const y=Math.min(a.top-h-5-row*(h+gap),bottom-h);
+      const candidates:PlateChoice[]=[];
+      for(let row=0;row<5;row++)for(const shift of [0,-.45,.45,-.85,.85])candidates.push({row,shift});
+      for(const a of [...anchors].sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0)){
+        let chosen:PlateRect|undefined, choice:PlateChoice|undefined;
+        const previous=plateChoices.get(a.id);
+        const ordered=previous?[previous,...candidates.filter(c=>c.row!==previous.row||c.shift!==previous.shift)]:candidates;
+        for(const candidate of ordered){
+          const x=Math.max(4,Math.min(width-w-4,a.x-w/2+candidate.shift*w));
+          const y=Math.min(a.top-h-5-candidate.row*(h+gap),bottom-h);
           const r={x,y,w,h};
-          if(y>=top&&x>=4&&x+w<=width-4&&!occupied.some(b=>overlap(r,b))){chosen=r;break;}
+          if(y>=top&&x>=4&&x+w<=width-4&&!occupied.some(b=>overlap(r,b))){chosen=r;choice=candidate;break;}
         }
-        if(chosen){result.set(a.id,chosen);occupied.push(chosen);}
+        if(chosen&&choice){result.set(a.id,chosen);occupied.push(chosen);plateChoices.set(a.id,choice);}
+        // If no safe placement exists, hide the plate for this frame as
+        // before. Keep only its relative preference, never a stale position.
       }
       return result;
     };
@@ -738,10 +753,22 @@ export default function Stage3D({
       return label;
     };
     const remoteLabelColors = { perfect: "#ffe68b", great: "#8ef05d", cool: "#65bfff", bad: "#cd7654", miss: "#ff303d" } as const;
-    const countRemoteLabel = (key: string) => {
+    const remoteLabelOutcomes = {
+      remotePresentationValidArrival: "valid-arrival",
+      remotePresentationActorUnavailable: "actor-unavailable",
+      remotePresentationActorRefused: "actor-refused",
+      remoteLabelDuplicate: "duplicate",
+      remoteLabelExpired: "expired",
+      remoteLabelNoHead: "no-head",
+      remoteLabelAnchored: "anchored",
+      remoteLabelAnchorFailed: "anchor-failed",
+      remoteLabelFrameVisible: "eligible-frame",
+    } as const;
+    const countRemoteLabel = (key: keyof typeof remoteLabelOutcomes) => {
       if (!diagnostics) return;
       const prior=Number(host.dataset[key]??0);
       host.dataset[key]=String(Math.min(9999, Number.isFinite(prior)?prior+1:1));
+      if (stageDiagnosticScope) diagnostics.recordRemotePresentation(stageDiagnosticScope, "stage", remoteLabelOutcomes[key]);
     };
     const dispatchRemotePresentation = (id: string, event: CharacterPresentationEvent) => {
       const now = getSongTimeMsRef.current?.();

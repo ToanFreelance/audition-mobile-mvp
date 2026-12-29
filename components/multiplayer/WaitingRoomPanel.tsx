@@ -31,7 +31,7 @@ import { latchLobbyPresence, projectRoomForPresence } from "../../multiplayer/lo
 import { SupabaseRealtimeRoomTransport } from "../../multiplayer/supabase-realtime-transport";
 import { scheduleMultiplayerAudioGameplay } from "../../multiplayer/audio-gameplay-start";
 import type { MultiplayerGameplayJudgementEvent, MultiplayerGameplayRuntime } from "../../multiplayer/gameplay-runtime";
-import { validatePresentationJudgement } from "../../multiplayer/remote-judgement";
+import { validatePresentationJudgement, type RemoteJudgementTraceReason } from "../../multiplayer/remote-judgement";
 import {
   freezeLobbyMatch,
   matchManifestMatchesRoom,
@@ -79,7 +79,8 @@ import { lobbyAudioWarmupIdentity, usableWarmClock, warmClockMatchesProbe } from
 import StageLaunchArtwork from "./StageLaunchArtwork";
 import PreparingStagePanel from "./PreparingStagePanel";
 import { recordC3StartCheckpoint } from "./c3-start-trace";
-import { PerformanceDiagnostics, performanceDiagnosticsEnabled } from "../diagnostics/performance-diagnostics";
+import { PerformanceDiagnostics } from "../diagnostics/performance-diagnostics";
+import { readPerformanceDiagnosticsOptIn } from "../diagnostics/performance-diagnostics-opt-in";
 import WaitingRoomStage3D, {
   qaM3StageRosterKey,
   type WaitingRoomCalibrationLayout,
@@ -662,7 +663,7 @@ function LegacyWaitingRoomPanel({
   const diagnosticsRef = useRef<PerformanceDiagnostics | null>(null);
   const [performanceDiagnostics, setPerformanceDiagnostics] = useState<PerformanceDiagnostics | null>(null);
   useEffect(() => {
-    if (!performanceDiagnosticsEnabled(window.location.search)) return;
+    if (!readPerformanceDiagnosticsOptIn()) return;
     const diagnostics = new PerformanceDiagnostics();
     diagnosticsRef.current = diagnostics;
     diagnostics.start();
@@ -2753,6 +2754,7 @@ function LegacyWaitingRoomPanel({
 
     const attempt = { key: attemptKey, cancelled: false };
     activeAudioScheduleAttemptRef.current = attempt;
+    diagnosticsRef.current?.startRemotePresentationScope(attemptKey);
     const abandoned = () => attempt.cancelled
       || mountedControl?.observationOnlyPlaying?.()===true
       || !audioScheduleMountedRef.current
@@ -2806,22 +2808,34 @@ function LegacyWaitingRoomPanel({
         const current = roomRef.current;
         const binding = current.matchStart;
         const wire = transportRef.current;
+        const diagnostics = diagnosticsRef.current;
+        diagnostics?.recordRemotePresentation(attemptKey, "send-callback", "observed");
         if (!scheduledRuntime || gameplayRuntimeRef.current !== scheduledRuntime ||
             !audioScheduleMountedRef.current || audioScheduleIdentityRef.current !== attemptKey ||
-            gameplayAudioRef.current !== prepared || !binding ||
-            (current.status !== "countdown" && current.status !== "playing") ||
+            gameplayAudioRef.current !== prepared) {
+          diagnostics?.recordRemotePresentation(attemptKey, "send-scope", "runtime"); return;
+        }
+        if (!binding || (current.status !== "countdown" && current.status !== "playing") ||
             current.roomId !== matchStartSession.manifest.roomId ||
             binding.matchId !== matchStartSession.matchId || binding.roomRevision !== matchStartSession.roomRevision ||
-            binding.startRevision !== matchStartSession.startRevision || binding.startAtServerMs !== matchStartSession.startAtServerMs ||
-            !wire || wire.status !== "connected" || wire.roomId !== current.roomId ||
-            wire.participantId !== syncOptions.participantId) return;
+            binding.startRevision !== matchStartSession.startRevision || binding.startAtServerMs !== matchStartSession.startAtServerMs) {
+          diagnostics?.recordRemotePresentation(attemptKey, "send-scope", "identity"); return;
+        }
+        if (!wire || wire.status !== "connected" || wire.roomId !== current.roomId ||
+            wire.participantId !== syncOptions.participantId) {
+          diagnostics?.recordRemotePresentation(attemptKey, "send-scope", "wire"); return;
+        }
         const accepted = validatePresentationJudgement({ manifest: matchStartSession.manifest,
           participantId: syncOptions.participantId, candidate: event,
-          nowSongTimeMs: prepared.transport.getCurrentTimeMs(), durationMs: prepared.transport.durationMs });
+          nowSongTimeMs: prepared.transport.getCurrentTimeMs(), durationMs: prepared.transport.durationMs,
+          ...(diagnostics ? { trace: (reason: RemoteJudgementTraceReason) => diagnostics.recordRemotePresentation(attemptKey, "send-validation", reason) } : {}) });
         if (!accepted) return;
-        void wire.send({ kind: "player-judgement", roomRevision: matchStartSession.manifest.roomRevision,
-          matchId: matchStartSession.matchId, startRevision: matchStartSession.startRevision,
-          event: accepted }).catch(() => { /* Never queue or replay an expired judgement. */ });
+        const flight = wire.send({ kind: "player-judgement", roomRevision: matchStartSession.manifest.roomRevision,
+          matchId: matchStartSession.matchId, startRevision: matchStartSession.startRevision, event: accepted });
+        if (diagnostics) void flight.then(
+          () => diagnostics.recordRemotePresentation(attemptKey, "send-ack", "ok"),
+          () => diagnostics.recordRemotePresentation(attemptKey, "send-ack", "rejected"));
+        else void flight.catch(() => { /* Never queue or replay an expired judgement. */ });
       } },
       });
     })().then(result => {
@@ -3956,6 +3970,7 @@ function LegacyWaitingRoomPanel({
         scoreTransport={transportRef.current}
         startRevision={matchStartSession.startRevision}
         performanceDiagnostics={performanceDiagnostics}
+        remotePresentationDiagnosticScope={`${gameplaySchedule.sessionKey}:${gameplaySchedule.startAtServerMs}`}
         launchObservation={launchObservationRef.current}
         diagnosticAudioContext={performanceDiagnostics ? gameplayAudioContextRef.current : null}
         loadedParticipantIds={matchStartSession.participants.filter(item => item.state === "loaded").map(item => item.participantId)}

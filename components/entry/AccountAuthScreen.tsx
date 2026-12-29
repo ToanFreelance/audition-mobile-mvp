@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import styles from "./AccountAuthScreen.module.css";
+import { readPerformanceDiagnosticsOptIn } from "../diagnostics/performance-diagnostics-opt-in";
 import { EntryField, EntryFrame, EntryGlyph } from "./AccountEntryPresentation";
 import { parseLandingAccount, resolveAccountLanding, resolveLoginAccount, type LandingAccount as Account } from "./account-landing";
 
@@ -45,6 +46,7 @@ export default function AccountAuthScreen({ recoveryEnabled = false }: { recover
   const actionPending = useRef(false);
   const mounted = useRef(false);
   useEffect(() => {
+    readPerformanceDiagnosticsOptIn();
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);

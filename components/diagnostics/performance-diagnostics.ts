@@ -1,5 +1,18 @@
 import type { WebGLRenderer } from "three";
 import type { MultiplayerGameplayJudgementEvent } from "../../multiplayer/gameplay-runtime";
+import type { RemoteJudgementTraceReason } from "../../multiplayer/remote-judgement";
+
+export type RemotePresentationPhase = "send-callback" | "send-scope" | "send-validation" | "send-ack" |
+  "receive-envelope" | "receive-scope" | "receive-validation" | "receive-dispatch" | "stage";
+export type RemotePresentationOutcome = RemoteJudgementTraceReason | "observed" | "runtime" | "identity" | "wire" |
+  "ok" | "rejected" | "unavailable" | "called" | "valid-arrival" | "actor-unavailable" | "actor-refused" | "duplicate" | "expired" | "no-head" | "anchored" | "anchor-failed" | "eligible-frame";
+
+const REMOTE_PHASES = new Set<RemotePresentationPhase>(["send-callback", "send-scope", "send-validation", "send-ack",
+  "receive-envelope", "receive-scope", "receive-validation", "receive-dispatch", "stage"]);
+const REMOTE_OUTCOMES = new Set<RemotePresentationOutcome>(["invalid-input", "invalid-event", "ahead", "cursor", "invalid-judgement",
+  "invalid-turn", "authored-mismatch", "outside-zone", "action-expired", "exception", "envelope-scope", "payload-scope",
+  "accepted-fresh", "accepted-label-expired", "observed", "runtime", "identity", "wire", "ok", "rejected", "unavailable", "called",
+  "valid-arrival", "actor-unavailable", "actor-refused", "duplicate", "expired", "no-head", "anchored", "anchor-failed", "eligible-frame"]);
 
 const HISTORY_LIMIT = 120;
 const EVENT_LIMIT = 200;
@@ -68,6 +81,20 @@ export class PerformanceDiagnostics {
   private longTasks: Record<string, unknown>[] = [];
   private visibility: { atMs: number; state: string }[] = [];
   private longTaskSupported = false;
+  private remoteScope: string | null = null;
+  private remoteCounters: Record<string, number> = {};
+
+  /** Scope token stays local; export only finite allowlisted aggregate counts. */
+  startRemotePresentationScope(scope: string) {
+    if (this.remoteScope === scope) return;
+    this.remoteScope = scope;
+    this.remoteCounters = {};
+  }
+  recordRemotePresentation(scope: string, phase: RemotePresentationPhase, outcome: RemotePresentationOutcome) {
+    if (scope !== this.remoteScope || !REMOTE_PHASES.has(phase) || !REMOTE_OUTCOMES.has(outcome)) return;
+    const key = phase + ":" + outcome;
+    this.remoteCounters[key] = Math.min(9999, (this.remoteCounters[key] ?? 0) + 1);
+  }
 
   start() {
     if (this.timer !== null) return;
@@ -238,6 +265,7 @@ export class PerformanceDiagnostics {
       webglMetadata: this.metadata,
       lifecycle: { rendererCreations: this.rendererCreations, rendererDisposals: this.rendererDisposals, actorCreations: this.actorCreations, actorDisposals: this.actorDisposals },
       longTaskSupported: this.longTaskSupported,
+      remotePresentation: { ...this.remoteCounters },
       limitations: ["FPS is render-callback cadence, not physical presented frames", "Submission duration is not GPU execution time", "HUD commit observations are passive effects, not a React profile", "No physical input/output-audio latency measurement", "No GPU memory byte estimate or native source interception"],
       samples: this.samples.slice(), inputs: this.inputs.slice(), judgements: this.judgements.slice(),
       longTasks: this.longTasks.slice(), visibilityChanges: this.visibility.slice(),

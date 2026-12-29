@@ -14,6 +14,7 @@ import styles from "./RoomBrowser.module.css";
 import RoomProfileAvatar from "./RoomProfileAvatar";
 import OwnProfileOverlay from "./OwnProfileOverlay";
 import EntryLoadingScreen from "./EntryLoadingScreen";
+import { readPerformanceDiagnosticsOptIn } from "../diagnostics/performance-diagnostics-opt-in";
 
 type RoomSummary = { roomId: string; roomName: string; modeId: string; playerCount: number; maxPlayers: number; openSlots: number };
 type RoomResponse = { ok: boolean; error?: string; conflict?: boolean; snapshot?: RoomState };
@@ -264,6 +265,7 @@ export default function RoomBrowser() {
     } finally { if (sequence === refreshSequence.current) setRefreshing(false); }
   }, [beginRefresh]);
   useEffect(() => {
+    readPerformanceDiagnosticsOptIn();
     let cancelled = false;
     if (QA_M3_PROFILE_CACHE_WITNESS) setQaM3Warmup(null);
     const params = new URLSearchParams(window.location.search);

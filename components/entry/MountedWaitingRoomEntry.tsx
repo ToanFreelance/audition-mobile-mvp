@@ -101,8 +101,6 @@ function MountedWaitingRoomLifetime({roomId}:{roomId:string}){
  const verifying=view.kind==="checking";
  return <main className={styles.gate} data-testid="mounted-waiting-gate" data-gate-kind={view.kind}>
    <section className={styles.card} aria-labelledby="mounted-gate-heading">
-     <div className={styles.brand} aria-hidden="true">DANCE<span>UP</span></div>
-     <div className={styles.brandSub} aria-hidden="true">DANCE TOGETHER</div>
      <div role="status" aria-live="polite" aria-atomic="true" className={styles.status}>
        <div className={verifying?styles.spinner:styles.symbol} aria-hidden="true">{verifying?"":view.kind==="closed"||view.kind==="left"?"✓":"!"}</div>
        <h1 id="mounted-gate-heading">{heading}</h1>
