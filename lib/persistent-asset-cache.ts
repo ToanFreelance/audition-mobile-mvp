@@ -179,6 +179,47 @@ export async function removePersistentAssetCached(cacheKey: string): Promise<boo
   } catch { return false; }
 }
 
+// Reviewed audio uses a separate optional cache budget. A timed-out native
+// CacheStorage lookup or stalled write still occupies its actual slot until it
+// settles. Neither optional persistence nor lookup can block decoded audio.
+const REVIEWED_CACHE_LOOKUP_LIMIT_MS = 750;
+const REVIEWED_CACHE_MAX_BYTES = 32 * 1024 * 1024;
+let pendingReviewedLookups = 0;
+let pendingReviewedWrites = 0;
+export type ReviewedAssetPhase = "cache-lookup" | "network-headers" | "cache-validation" | "network-validation" | "cache-write" | "cache-eviction" | "cache-retention";
+export type ReviewedAssetTiming = (phase: ReviewedAssetPhase, outcome: string, elapsedMs: number) => void;
+function reviewedAssetTiming(trace: ReviewedAssetTiming | undefined, phase: ReviewedAssetPhase, outcome: string, started: number) {
+  if (trace) try { trace(phase, outcome, Math.max(0, Math.min(600_000, Math.round(performance.now() - started)))); } catch {}
+}
+async function lookupReviewedCache(key: string, bypassCache: boolean, trace?: ReviewedAssetTiming) {
+  const started = performance.now();
+  if (!canUsePersistentCache() || pendingReviewedLookups >= 1) {
+    reviewedAssetTiming(trace, "cache-lookup", "skipped", started);
+    return null;
+  }
+  pendingReviewedLookups++;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let expired = false;
+  const work = (async () => {
+    const cache = await window.caches.open(CACHE_NAME);
+    const request = cacheRequest(key);
+    const cached = bypassCache ? undefined : await cache.match(request);
+    if (expired) {
+      if (cached?.body) try { await cached.body.cancel(); } catch {}
+      return null;
+    }
+    return { cache, request, cached };
+  })().catch(() => null).finally(() => { pendingReviewedLookups--; });
+  try {
+    const result = await Promise.race([work, new Promise<null>(resolve => {
+      timer = setTimeout(() => { expired = true; resolve(null); }, REVIEWED_CACHE_LOOKUP_LIMIT_MS);
+    })]);
+    reviewedAssetTiming(trace, "cache-lookup", expired ? "timeout" : !result ? "unavailable"
+      : result.cached ? "hit" : bypassCache ? "bypass" : "miss", started);
+    return result;
+  } finally { if (timer !== undefined) clearTimeout(timer); }
+}
+
 /**
  * The reviewed-audio caller owns integrity and decoded-duration validation.
  * This path never writes unvalidated encoded responses to Cache Storage and
@@ -188,22 +229,16 @@ export async function fetchValidatedReviewedAsset<T>(
   url: string,
   key: string,
   bypassCache: boolean,
-  validate: (response: Response) => Promise<T>,
+  validate: (readComplete: () => Promise<ArrayBuffer>) => Promise<T>,
   invalidCache: () => void,
   canPersist: () => boolean,
+  encodedByteLength?: () => number | null,
+  trace?: ReviewedAssetTiming,
 ): Promise<T> {
-  let cache: Cache | null = null;
-  let request: Request | null = null;
-  let cached: Response | undefined;
-  if (canUsePersistentCache()) {
-    try {
-      cache = await window.caches.open(CACHE_NAME);
-      request = cacheRequest(key);
-      if (!bypassCache) cached = await cache.match(request);
-    } catch {
-      // Cache access is best-effort; network integrity validation is mandatory.
-    }
-  }
+  const storage = await lookupReviewedCache(key, bypassCache, trace);
+  const cache = storage?.cache ?? null;
+  const request = storage?.request ?? null;
+  const cached = storage?.cached;
   const checkReceipt = (response: Response) => {
     // Whole, exact, non-redirected asset; never persist partial or opaque data.
     if (!response.ok || response.status !== 200 || response.redirected || response.url !== url) {
@@ -212,41 +247,134 @@ export async function fetchValidatedReviewedAsset<T>(
     }
   };
   if (cached) {
+    const started = performance.now();
     try {
       checkReceipt(cached);
-      return await validate(cached);
+      const result = await validate(() => cached.arrayBuffer());
+      reviewedAssetTiming(trace, "cache-validation", "ok", started);
+      return result;
     } catch (error) {
+      reviewedAssetTiming(trace, "cache-validation", "invalid", started);
       // The next explicitly initiated preparation bypasses a bad hit even if
       // eviction itself fails. No in-attempt re-fetch or repeated decode.
       invalidCache();
-      if (cache && request) {
-        try { await cache.delete(request); } catch { /* bypass remains armed */ }
-      }
+      // Do not start a possibly hung deletion that could race a later valid
+      // same-key put. The explicit next prepare bypasses this bad hit; a
+      // successful validated put may replace it. If put is skipped, future
+      // hits remain fail-closed and never become authority.
+      reviewedAssetTiming(trace, "cache-eviction", "skipped-bypass", performance.now());
       throw error;
     }
   }
-  const response = await fetch(url, {
-    method: "GET", credentials: "omit", redirect: "error", cache: "no-store",
-  });
-  checkReceipt(response);
-  // Retain one encoded response stream for persistence, not a second full
-  // ArrayBuffer. The validator digests and decodes the original body once.
-  let retained: Response | null = null;
-  if (cache && request) {
-    try { retained = response.clone(); } catch { /* still validate */ }
-  }
-  let result: T;
+  const networkStarted = performance.now();
+  let response: Response;
   try {
-    result = await validate(response);
+    response = await fetch(url, { method: "GET", credentials: "omit", redirect: "error", cache: "no-store" });
+    checkReceipt(response);
+    reviewedAssetTiming(trace, "network-headers", "ok", networkStarted);
   } catch (error) {
-    if (retained?.body) void retained.body.cancel().catch(() => undefined);
+    reviewedAssetTiming(trace, "network-headers", "failed", networkStarted);
     throw error;
   }
-  if (retained && cache && request && canPersist()) {
-    try { await cache.put(request, retained); }
-    catch { if (retained.body) void retained.body.cancel().catch(() => undefined); }
-  } else if (retained?.body) {
-    void retained.body.cancel().catch(() => undefined);
+  // Reserve the single actual persistence slot before cloning. A declared
+  // bounded body is required; the validator's measured complete byte length
+  // must agree before the retained native response can be persisted.
+  const declared = Number(response.headers.get("Content-Length") ?? "");
+  let retained: Response | null = null;
+  let reserved = false;
+  const release = () => {
+    if (reserved) { reserved = false; pendingReviewedWrites--; }
+  };
+  let retainedCancellation: Promise<void> | null = null;
+  const cancelRetained = () => {
+    if (retainedCancellation) return retainedCancellation;
+    const clone = retained;
+    retained = null;
+    retainedCancellation = (async () => {
+      if (clone?.body) try { await clone.body.cancel(); } catch {}
+    })();
+    return retainedCancellation;
+  };
+  const cancelAndRelease = () => { void cancelRetained().finally(release); };
+  const encoding = response.headers.get("Content-Encoding");
+  if (cache && request && response.body && pendingReviewedWrites < 1 && Number.isSafeInteger(declared)
+    && declared > 0 && declared <= REVIEWED_CACHE_MAX_BYTES && encodedByteLength
+    && (encoding === null || encoding.toLowerCase() === "identity")) {
+    pendingReviewedWrites++;
+    reserved = true;
+    try { retained = response.clone(); } catch { release(); /* still validate */ }
+  }
+  // Only clone for an eligible optional write. Read that original stream
+  // incrementally; on the first actual length overflow, cancel the native tee
+  // branch immediately without awaiting cancellation or retrying network.
+  // Continue the original complete read for mandatory digest/decode. A native
+  // browser can buffer a chunk internally, so this is not a JS-heap hard cap.
+  const readComplete = async (): Promise<ArrayBuffer> => {
+    if (!retained || !response.body) return response.arrayBuffer();
+    let bounded: Uint8Array<ArrayBuffer>;
+    try { bounded = new Uint8Array(declared); }
+    catch {
+      cancelAndRelease();
+      return response.arrayBuffer();
+    }
+    let total = 0;
+    let overflow: Uint8Array<ArrayBufferLike>[] | null = null;
+    const reader = response.body.getReader();
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        if (!overflow && total + value.byteLength <= declared) {
+          bounded.set(value, total);
+        } else {
+          if (!overflow) {
+            // Keep the mandatory original prefix; drop only the optional tee.
+            overflow = [bounded.subarray(0, total)];
+            reviewedAssetTiming(trace, "cache-retention", "overflow-cancelled", performance.now());
+            cancelAndRelease();
+          }
+          overflow.push(value);
+        }
+        total += value.byteLength;
+      }
+    } finally { reader.releaseLock(); }
+    if (!overflow) {
+      if (total !== declared) cancelAndRelease();
+      return total === declared ? bounded.buffer : bounded.slice(0, total).buffer;
+    }
+    const complete = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of overflow) { complete.set(chunk, offset); offset += chunk.byteLength; }
+    return complete.buffer;
+  };
+  let result: T;
+  const validationStarted = performance.now();
+  try {
+    result = await validate(readComplete);
+    reviewedAssetTiming(trace, "network-validation", "ok", validationStarted);
+  } catch (error) {
+    reviewedAssetTiming(trace, "network-validation", "invalid", validationStarted);
+    cancelAndRelease();
+    throw error;
+  }
+  let eligible = false;
+  try { eligible = Boolean(retained && cache && request && canPersist() && encodedByteLength?.() === declared); } catch { /* persistence optional */ }
+  if (retained && cache && request && eligible) {
+    const writeStarted = performance.now();
+    try {
+      // Call once, but do not await optional storage. Keep the reservation
+      // until the real write settles; no retry, no accumulating write queue.
+      void cache.put(request, retained).then(() => { reviewedAssetTiming(trace, "cache-write", "ok", writeStarted); },
+        async () => { reviewedAssetTiming(trace, "cache-write", "failed", writeStarted); await cancelRetained(); })
+        .finally(release);
+    } catch {
+      reviewedAssetTiming(trace, "cache-write", "failed", writeStarted);
+      cancelAndRelease();
+    }
+  } else {
+    cancelAndRelease();
+    reviewedAssetTiming(trace, "cache-write", "skipped", performance.now());
   }
   return result;
 }

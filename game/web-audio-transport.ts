@@ -1,4 +1,4 @@
-import { fetchPersistentAsset, fetchValidatedReviewedAsset } from "../lib/persistent-asset-cache";
+import { fetchPersistentAsset, fetchValidatedReviewedAsset, type ReviewedAssetTiming } from "../lib/persistent-asset-cache";
 import type { ReviewedAudioIdentity } from "../multiplayer/types";
 
 type ReviewedTransportIdentity = ReviewedAudioIdentity & { audioVersion: string };
@@ -357,21 +357,50 @@ export class WebAudioTransport {
         const identityKey = "audio:reviewed-anonymous-v2:" + JSON.stringify([
           this.url, reviewed.audioVersion, reviewed.sha256, reviewed.durationMs,
         ]);
+        let encodedBytes: number | null = null;
+        const trace: ReviewedAssetTiming | undefined = QA_REVIEWED_AUDIO_CLOCK_TRACE
+          ? (phase, outcome, elapsedMs) => {
+              try { console.info("[qa-reviewed-audio-assets] " + JSON.stringify({ phase, outcome, elapsedMs })); } catch {}
+            } : undefined;
+        const measure = async <T>(phase: "body-read" | "hash" | "decode", work: () => Promise<T>): Promise<T> => {
+          if (!QA_REVIEWED_AUDIO_CLOCK_TRACE) return work();
+          const started = performance.now();
+          const log = (outcome: string) => {
+            try { console.info("[qa-reviewed-audio-assets] " + JSON.stringify({ phase, outcome,
+              elapsedMs: Math.max(0, Math.min(600_000, Math.round(performance.now() - started))),
+              ...(phase === "body-read" && encodedBytes !== null ? { encodedBytes } : {}),
+            })); } catch {}
+          };
+          try { const value = await work(); log("ok"); return value; }
+          catch (error) { log("failed"); throw error; }
+        };
         decoded = await fetchValidatedReviewedAsset(this.url, identityKey,
           this.reviewedCacheBypass || this.fetchCache === "reload" || this.fetchCache === "no-cache",
-          async response => {
-            const bytes = await response.arrayBuffer();
-            const digest = await subtle.digest("SHA-256", bytes);
-            const observed = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
-            if (observed !== reviewed.sha256) throw new Error("Reviewed audio digest mismatch.");
-            const buffer = await context.decodeAudioData(bytes);
-            if (Math.round(buffer.duration * 1000) !== reviewed.durationMs)
-              throw new Error("Reviewed audio duration mismatch.");
+          async readComplete => {
+            const bytes = await measure("body-read", async () => {
+              const complete = await readComplete();
+              encodedBytes = complete.byteLength;
+              return complete;
+            });
+            const observed = await measure("hash", async () => {
+              const digest = await subtle.digest("SHA-256", bytes);
+              const actual = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+              if (actual !== reviewed.sha256) throw new Error("Reviewed audio digest mismatch.");
+              return actual;
+            });
+            const buffer = await measure("decode", async () => {
+              const complete = await context.decodeAudioData(bytes);
+              if (Math.round(complete.duration * 1000) !== reviewed.durationMs)
+                throw new Error("Reviewed audio duration mismatch.");
+              return complete;
+            });
             sha256 = observed;
             return buffer;
           },
           () => { this.reviewedCacheBypass = true; },
           () => !this.destroyed,
+          () => encodedBytes,
+          trace,
         );
         this.reviewedCacheBypass = false;
       } else {
