@@ -32,7 +32,7 @@ type ResultsScoreRowIdentity = Readonly<{
   participantId: string; displayName: string; local: boolean; returned: boolean;
 }>;
 export type UnrankedResultsScoreRow = ResultsScoreRowIdentity & Readonly<{
-  score: number | null; status: "local" | "provisional" | "pending"; rank: null;
+  score: number | null; status: "local" | "provisional" | "provisional-live" | "pending"; rank: null;
 }>;
 export type FinalResultsScoreRow = ResultsScoreRowIdentity & Readonly<{
   score: number; status: "final"; rank: number;
@@ -42,12 +42,15 @@ export type ResultsScoreRow = UnrankedResultsScoreRow | FinalResultsScoreRow;
 /** Actual frozen human roster only, shown in manifest order (NOT rank order).
  * No authority for rank or economy exists in the current data contract. */
 export function projectUnrankedResults(input: {
-  manifest: Pick<MatchManifest, "participants">;
+  manifest: Pick<MatchManifest, "participants"> & Partial<Pick<MatchManifest, "matchId">>;
   localParticipantId: string;
   localNaturalScore: number;
   scopeKey: string;
   terminal: TerminalResults;
   verifiedReturnedPeerIds: readonly string[];
+  /** Previously accepted, exact same-scope cumulative V1 peer data only.
+   * A nonterminal sample is a visibly provisional fallback, never latched as END. */
+  legacyV1Live?: Readonly<{ scopeKey: string; matchId: string; byParticipant: Readonly<Record<string, LiveScoreSnapshot>> }>;
 }): readonly UnrankedResultsScoreRow[] {
   const participants = input.manifest.participants.filter(participant => participant.kind === "human");
   if (!participants.some(p => p.participantId === input.localParticipantId) ||
@@ -59,12 +62,20 @@ export function projectUnrankedResults(input: {
     const id = participant.participantId;
     const local = id === input.localParticipantId;
     const peer = own(terminal, id) ? terminal[id] : null;
+    const live = input.manifest.matchId && input.legacyV1Live?.matchId === input.manifest.matchId
+      && input.legacyV1Live.scopeKey === input.scopeKey && own(input.legacyV1Live.byParticipant, id)
+      ? input.legacyV1Live.byParticipant[id] : null;
+    const liveScore = live && live.matchId === input.legacyV1Live?.matchId && live.participantId === id
+      && !("scoringVersion" in live) && live.audioEnded === false && validScore(live.stats.score)
+      ? live.stats.score : null;
+    const terminalScore = peer && validScore(peer.score) ? peer.score : null;
     const score = local
       ? validScore(input.localNaturalScore) ? input.localNaturalScore : null
-      : peer && validScore(peer.score) ? peer.score : null;
+      : terminalScore ?? liveScore;
     return Object.freeze({
       participantId: id, displayName: participant.displayName, local, score,
-      status: score === null ? "pending" as const : local ? "local" as const : "provisional" as const,
+      status: score === null ? "pending" as const : local ? "local" as const
+        : terminalScore !== null ? "provisional" as const : "provisional-live" as const,
       returned: !local && returned.has(id), rank: null,
     });
   }));

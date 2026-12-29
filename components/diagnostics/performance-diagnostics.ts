@@ -1,17 +1,18 @@
 import type { WebGLRenderer } from "three";
 import type { MultiplayerGameplayJudgementEvent } from "../../multiplayer/gameplay-runtime";
-import type { RemoteJudgementTraceReason } from "../../multiplayer/remote-judgement";
+import type { RemoteJudgementTraceReason, RemotePresentationClockHealth } from "../../multiplayer/remote-judgement";
 
 export type RemotePresentationPhase = "send-callback" | "send-scope" | "send-validation" | "send-ack" |
-  "receive-envelope" | "receive-scope" | "receive-validation" | "receive-dispatch" | "stage";
-export type RemotePresentationOutcome = RemoteJudgementTraceReason | "observed" | "runtime" | "identity" | "wire" |
+  "receive-envelope" | "receive-scope" | "receive-validation" | "receive-dispatch" | "receive-clock" | "stage";
+export type RemotePresentationOutcome = RemoteJudgementTraceReason | RemotePresentationClockHealth | "observed" | "runtime" | "identity" | "wire" |
   "ok" | "rejected" | "unavailable" | "called" | "valid-arrival" | "actor-unavailable" | "actor-refused" | "duplicate" | "expired" | "no-head" | "anchored" | "anchor-failed" | "eligible-frame";
 
 const REMOTE_PHASES = new Set<RemotePresentationPhase>(["send-callback", "send-scope", "send-validation", "send-ack",
-  "receive-envelope", "receive-scope", "receive-validation", "receive-dispatch", "stage"]);
+  "receive-envelope", "receive-scope", "receive-validation", "receive-dispatch", "receive-clock", "stage"]);
 const REMOTE_OUTCOMES = new Set<RemotePresentationOutcome>(["invalid-input", "invalid-event", "ahead", "cursor", "invalid-judgement",
   "invalid-turn", "authored-mismatch", "outside-zone", "action-expired", "exception", "envelope-scope", "payload-scope",
-  "accepted-fresh", "accepted-label-expired", "observed", "runtime", "identity", "wire", "ok", "rejected", "unavailable", "called",
+  "accepted-fresh", "accepted-label-expired", "queued-ahead", "queue-expired", "queue-cleared",
+  "clock-unavailable", "clock-aligned", "audio-behind-small", "audio-behind-1s", "audio-behind-3s", "audio-behind-over-3s", "audio-ahead", "observed", "runtime", "identity", "wire", "ok", "rejected", "unavailable", "called",
   "valid-arrival", "actor-unavailable", "actor-refused", "duplicate", "expired", "no-head", "anchored", "anchor-failed", "eligible-frame"]);
 
 const HISTORY_LIMIT = 120;

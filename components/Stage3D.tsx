@@ -618,31 +618,52 @@ export default function Stage3D({
     type PlateAnchor={id:string;x:number;top:number;bottom:number;depth:number;pxPerWorld:number};
     type PlateChoice={row:number;shift:number};
     // Frozen participant identity, not animated head height/x, owns packing
-    // priority. Retain each valid relative slot while the real head moves;
-    // relocate only when its current candidate would violate a safety bound.
+    // priority. Keep an attached (zero shift) lane while safe; try the other
+    // vertical lanes before allowing any horizontal shift. The bounded lateral
+    // fallback can never pull a nameplate away from its actual projected head.
     // This is per Stage3D instance (one frozen match), never persisted.
     const plateChoices=new Map<string,PlateChoice>();
+    const centeredChoices:PlateChoice[]=Array.from({length:5},(_,row)=>({row,shift:0}));
+    const sideChoices:PlateChoice[]=[];
+    for(const shift of [-.5,.5,-1,1])for(let row=0;row<5;row++)sideChoices.push({row,shift});
     const packHeadplates=(anchors:readonly PlateAnchor[],width:number,height:number,obstacles:readonly PlateRect[])=>{
       const portrait=height>width, w=Math.min(portrait?118:138,Math.max(72,Math.floor((width-16)/3))),h=Math.round(w*96/512);
       const top=Math.max(8,Math.round(height*(portrait?.13:.08))),bottom=Math.round(height*(portrait?.65:.84)),gap=4;
-      const overlap=(a:PlateRect,b:PlateRect)=>a.x<b.x+b.w+gap&&a.x+a.w+gap>b.x&&a.y<b.y+b.h+gap&&a.y+a.h+gap>b.y;
+      // CSS pixels, not world units or DPR. Edge clamping counts toward this
+      // same cap; when even a bounded shift cannot fit, hide rather than lie
+      // about which dancer the plate belongs to.
+      const sideLimit=Math.min(14,w*.12);
+      const overlap=(a:PlateRect,b:PlateRect,padding:number)=>a.x<b.x+b.w+padding&&a.x+a.w+padding>b.x&&a.y<b.y+b.h+padding&&a.y+a.h+padding>b.y;
       const occupied:PlateRect[]=[...obstacles];
       const result=new Map<string,PlateRect>();
-      const candidates:PlateChoice[]=[];
-      for(let row=0;row<5;row++)for(const shift of [0,-.45,.45,-.85,.85])candidates.push({row,shift});
       for(const a of [...anchors].sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0)){
         let chosen:PlateRect|undefined, choice:PlateChoice|undefined;
         const previous=plateChoices.get(a.id);
-        const ordered=previous?[previous,...candidates.filter(c=>c.row!==previous.row||c.shift!==previous.shift)]:candidates;
-        for(const candidate of ordered){
-          const x=Math.max(4,Math.min(width-w-4,a.x-w/2+candidate.shift*w));
-          const y=Math.min(a.top-h-5-candidate.row*(h+gap),bottom-h);
+        const tryChoice=(candidate:PlateChoice,padding=gap)=>{
+          if(chosen)return;
+          const intendedX=a.x-w/2+candidate.shift*sideLimit;
+          // Centered lanes are exact, never silently clamped sideways.
+          const x=candidate.shift===0?intendedX:Math.max(4,Math.min(width-w-4,intendedX));
+          // Spare four CSS pixels between nominal lanes so small changes
+          // in animated head heights don't force lane reassignment.
+          const y=Math.min(a.top-h-8-candidate.row*(h+gap+4),bottom-h);
           const r={x,y,w,h};
-          if(y>=top&&x>=4&&x+w<=width-4&&!occupied.some(b=>overlap(r,b))){chosen=r;choice=candidate;break;}
+          if(y>=top&&x>=4&&x+w<=width-4&&Math.abs(x+w/2-a.x)<=sideLimit+1e-6&&
+              !occupied.some(b=>overlap(r,b,padding))){chosen=r;choice=candidate;}
+        };
+        if(previous?.shift===0)tryChoice(previous);
+        // Do not permanently lock in an off-head fallback: reattach when a
+        // centered lane opens with a little extra clearance. This hysteresis
+        // avoids side/center oscillation at a marginal collision boundary.
+        if(previous?.shift){
+          for(const candidate of centeredChoices)tryChoice(candidate,gap+3);
+          tryChoice(previous);
         }
+        for(const candidate of centeredChoices)tryChoice(candidate);
+        for(const candidate of sideChoices)tryChoice(candidate);
         if(chosen&&choice){result.set(a.id,chosen);occupied.push(chosen);plateChoices.set(a.id,choice);}
-        // If no safe placement exists, hide the plate for this frame as
-        // before. Keep only its relative preference, never a stale position.
+        // If no safe placement exists, hide the plate for this frame.
+        // Keep only its relative preference, never a stale position.
       }
       return result;
     };

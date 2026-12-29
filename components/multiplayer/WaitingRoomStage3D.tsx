@@ -65,9 +65,8 @@ export type WaitingRoomCalibrationLayout = Record<string, WaitingRoomCalibration
 
 type Props = {
   participants: readonly RoomParticipant[];
-  /** Authenticated presentation labels while parent keeps room read-only.
-   * Absence preserves the ordinary Waiting Room readiness badges. */
-  resultsReturnLabels?: ReadonlyMap<string, string>;
+  /** Hide stale readiness decorations only while the exact return gate is held. */
+  hideReadinessStatus?: boolean;
   slots: readonly RoomSlot[];
   roomId: string;
   stageId: string;
@@ -786,7 +785,7 @@ function setScale(node: StageNode, actorMultiplier: number, ringMultiplier = act
 
 export default function WaitingRoomStage3D({
   participants,
-  resultsReturnLabels,
+  hideReadinessStatus = false,
   slots,
   roomId,
   stageId,
@@ -2581,9 +2580,7 @@ export default function WaitingRoomStage3D({
                 borderRadius: 8, textAlign: "left", overflowWrap: "anywhere",
               }}>
               <strong>{participant.displayName}</strong>
-              {" · "}{resultsReturnLabels
-                ? resultsReturnLabels.get(participant.participantId) ?? "Đang đồng bộ"
-                : statusLabel(participant)}
+              {!hideReadinessStatus && <> · {statusLabel(participant)}</>}
             </button>
           ))}
         </section>
@@ -2985,8 +2982,6 @@ export default function WaitingRoomStage3D({
         {participants.map(participant => {
           if (partialM3Scene && !stagePresentationReady && m3ActorState(participant) !== "ready") return null;
           const focused = participant.participantId === focusedParticipant?.participantId;
-          const resultLabel = resultsReturnLabels
-            ? resultsReturnLabels.get(participant.participantId) ?? "Đang đồng bộ" : undefined;
           return (
             <button
               className={`${styles.actorIdentity} ${focused ? styles.actorIdentityFocused : ""}`}
@@ -3005,7 +3000,7 @@ export default function WaitingRoomStage3D({
             >
               {participant.role === "host" ? <span className={styles.crown}>♛</span> : null}
               <strong>{participant.displayName}</strong>
-              {resultLabel ? <b className={styles.notReady}>{resultLabel}</b> : participant.role !== "host" ? (
+              {!hideReadinessStatus && participant.role !== "host" ? (
                 <b className={statusClass(participant)}>{statusLabel(participant)}</b>
               ) : null}
             </button>

@@ -461,6 +461,7 @@ type WaitingRoomPanelProps = {
    * Separate adapter must prove exact binding and replace legacy operations. */
   mountedLifecycleRequested?: boolean;
   mountedControl?: MountedPanelControlPort<RoomState>;
+  onMountedWaitingLeaveConfirmed?: (port: MountedPanelControlPort<RoomState>) => ((accepted:boolean)=>void)|null;
 };
 
 
@@ -486,6 +487,7 @@ function LegacyWaitingRoomPanel({
   visualPreset = "default",
   suppressLegacyAudioWarmup = false,
   mountedControl,
+  onMountedWaitingLeaveConfirmed,
 }: WaitingRoomPanelProps) {
   const goldenEntry = Boolean(initialSync?.entryFlow);
   const [roomArtworkReady, setRoomArtworkReady] = useState(false);
@@ -1546,30 +1548,9 @@ function LegacyWaitingRoomPanel({
       if (entryRemovalInFlightRef.current === operation) entryRemovalInFlightRef.current = null;
     }
   };
-  // The frozen playing snapshot still contains prior READY/LOADED values.
-  // Only a matching authenticated projection for this exact canonical revision
-  // may label who has returned. Do not alter participants, slots or room state.
-  const resultsReturnLabels = useMemo(() => {
-    if (!resultsReadOnly) return undefined;
-    const state = resultsReturn.current?.state;
-    const binding = room.matchStart;
-    const currentProjection = state && binding && room.status === "playing"
-      && state.roomStatus === "playing" && state.phase === "returned"
-      && state.roomId === room.roomId && state.actorParticipantId === syncOptions?.participantId
-      && state.snapshotRevision === room.revision
-      && state.matchId === binding.matchId && state.startRevision === binding.startRevision
-      && state.epochMs === binding.startAtServerMs
-      && state.reviewedAudio.sha256 === binding.reviewedAudio?.sha256
-      && state.reviewedAudio.durationMs === binding.reviewedAudio?.durationMs;
-    const confirmed = currentProjection && state ? new Set(state.returnedCurrentParticipantIds) : null;
-    return new Map(room.participants.map(member => [
-      member.participantId,
-      member.kind === "bot" ? "Đang chờ"
-        : !confirmed ? "Đang đồng bộ"
-        : confirmed.has(member.participantId) ? "Đã trở về" : "Chờ trở về",
-    ] as const));
-  }, [resultsReadOnly, resultsReturn.current?.state, room, syncOptions?.participantId]);
-  const resultsReadOnlyControlLabel = returnedWhilePeersResolve ? "CHỜ MỌI NGƯỜI TRỞ VỀ" : "ĐANG XÁC MINH";
+  // The frozen playing snapshot contains old READY/LOADED values. Do not
+  // present them as current readiness while the canonical return journey owns the gate.
+  const resultsReadOnlyControlLabel = "ĐANG ĐỒNG BỘ";
   const displayRoom = useMemo(
     () => resultsReadOnly ? room : syncOptions
       ? projectRoomForPresence(room, presentParticipantIds, syncOptions.participantId)
@@ -1734,7 +1715,7 @@ function LegacyWaitingRoomPanel({
   const startWaitStage = "Đang xác nhận sân khấu…";
   const assessStartGate = (snapshot: RoomState) => {
     if(mountedControl&&!mountedControl.persistentRequested())return {allowed:false,reason:"Chưa xác minh quyền bắt đầu trận."};
-    if (resultsReadOnly) return { allowed: false, reason: "Đang chờ mọi người trở về phòng chờ." };
+    if (resultsReadOnly) return { allowed: false, reason: "Đang đồng bộ phòng." };
     if (mountedControl && (songPending || songPendingRef.current)) return { allowed:false, reason:startWaitSong };
     if (mountedControl && (stagePending || stagePendingRef.current)) return { allowed:false, reason:startWaitStage };
     if (!canonicalVerified) return { allowed: false, reason: "Chưa xác minh trạng thái phòng. Hãy đồng bộ lại." };
@@ -3253,7 +3234,21 @@ function LegacyWaitingRoomPanel({
   ]);
 
   const leaveRoom = () => {
-    if(mountedControl){void mountedControl.leave();return;}
+    if(mountedControl){
+      const visible=()=>document.visibilityState==="visible"&&navigator.onLine!==false;
+      if(entryRemovedRef.current||entryManualLeaveRef.current||leaveIntentPending||leftRoom||resultsReadOnly||!visible())return;
+      const before=mountedControl.current();
+      if(!before||before.snapshot.status!=="waiting"||before.snapshot.matchStart!==null)return;
+      if(!window.confirm("Bạn có muốn rời phòng?")||!visible())return;
+      const after=mountedControl.current();
+      if(!after||after.snapshot!==before.snapshot||after.actorId!==before.actorId||after.role!==before.role)return;
+      const finish=onMountedWaitingLeaveConfirmed?.(mountedControl);
+      if(onMountedWaitingLeaveConfirmed&&!finish)return;
+      entryManualLeaveRef.current=true;
+      void mountedControl.leave().then(accepted=>finish?.(accepted),()=>finish?.(false))
+        .finally(()=>{entryManualLeaveRef.current=false;});
+      return;
+    }
     if (entryRemovedRef.current || leaveIntentPending || leftRoom) return;
 
     if (syncOptions) {
@@ -4073,6 +4068,7 @@ function LegacyWaitingRoomPanel({
         roomStatus={room.status}
         runtime={gameplaySchedule.runtime}
         startAtServerMs={gameplaySchedule.startAtServerMs}
+        remotePresentationLocalStartMonotonicMs={gameplaySchedule.plan.localStartMonotonicMs}
         estimatedServerOffsetMs={suppressLegacyAudioWarmup
           ? gameplaySchedule.plan.startAtServerMs - gameplaySchedule.plan.localStartMonotonicMs
           : (clockSyncEstimate?.offsetMs ?? 0)}
@@ -4098,9 +4094,7 @@ function LegacyWaitingRoomPanel({
         >
           {dockSlots.map((slot, displayIndex) => {
             const participant = slot.state === "occupied" ? participantById.get(slot.participantId) : null;
-            const resultLabel = participant && resultsReturnLabels
-              ? resultsReturnLabels.get(participant.participantId) ?? "Đang đồng bộ" : undefined;
-            const status = resultLabel ?? (goldenEntry
+            const status = participant && resultsReadOnly ? "" : (goldenEntry
               ? participant?.role === "host" ? "" : participant
                 ? participant.readyState === "ready" ? "Sẵn sàng" : "Chưa sẵn sàng"
                 : slot.state === "open" ? "Trống" : "Đóng"
@@ -4119,7 +4113,7 @@ function LegacyWaitingRoomPanel({
                 data-testid={`slot-${slot.slotIndex}`}
                 data-selected={selected ? "1" : "0"}
                 aria-label={goldenEntry ? participant
-                  ? `Vị trí ${slot.slotIndex + 1}, ${participant.displayName}${participant.role === "host" ? ", chủ phòng" : ""}${resultLabel || participant.role !== "host" ? `, ${status}` : ""}`
+                  ? `Vị trí ${slot.slotIndex + 1}, ${participant.displayName}${participant.role === "host" ? ", chủ phòng" : ""}${status && participant.role !== "host" ? `, ${status}` : ""}`
                   : `Vị trí ${slot.slotIndex + 1}, ${status}` : undefined}
                 aria-pressed={goldenEntry && participant ? selected : undefined}
                 data-ready={!resultsReadOnly && goldenEntry && participant ? participant.readyState : undefined}
@@ -4205,7 +4199,7 @@ function LegacyWaitingRoomPanel({
     </div>
   ) : null;
   const footerControls = (
-<footer className={`${styles.actions} ${viewer.kind === "human" && viewer.role === "guest" ? styles.actionsGuest : ""}`}>
+<footer className={`${styles.actions} ${!resultsReadOnly && viewer.kind === "human" && viewer.role === "guest" ? styles.actionsGuest : ""}`}>
           <button
             className={styles.leaveButton}
             data-testid="leave-button"
@@ -4271,18 +4265,18 @@ function LegacyWaitingRoomPanel({
                         : startGate.reason===startWaitAuthority ? "⏳ CHỜ XÁC MINH"
                           : "▶ Bắt đầu"}
             </button>
-          ) : (
+          ) : !resultsReadOnly ? (
             <button
               className={styles.startButtonDisabled}
               data-testid="guest-start-status"
               disabled
               type="button"
             >
-              {resultsReadOnly ? resultsReadOnlyControlLabel : matchStartSession
+              {matchStartSession
                 ? room.status === "countdown" ? "⏱ COUNTDOWN" : "⏳ PRELOADING"
                 : "⌛ CHỜ HOST BẮT ĐẦU"}
             </button>
-          )}
+          ) : null}
         </footer>
   );
   const renderPanel = () => (<>
@@ -4660,7 +4654,7 @@ function LegacyWaitingRoomPanel({
             calibrationResetToken={calibrationResetToken}
             onCalibrationLayoutChange={setCalibrationLayout}
             participants={orderedParticipants}
-            resultsReturnLabels={resultsReturnLabels}
+            hideReadinessStatus={resultsReadOnly}
             slots={visibleSlots}
             roomId={room.roomId}
             stageId={room.selectedStageId}
@@ -4930,18 +4924,6 @@ function LegacyWaitingRoomPanel({
 
         <div className={styles.safeBottom} />
       </section>
-      {resultsReadOnly && (
-        <aside className={styles.resultsReturnStatus} data-testid="results-return-waiting-status">
-          <div role="status" aria-live="polite" aria-atomic="true" className={styles.resultsReturnCopy}>
-            <strong>{returnedWhilePeersResolve ? "Đã trở về · Đang chờ mọi người" : "Đang xác minh trở về phòng"}</strong>
-            <span>{room.participants.length}/{room.maxPlayers} · {room.participants.map(member =>
-              `${member.displayName}: ${resultsReturnLabels?.get(member.participantId) ?? "Đang đồng bộ"}`).join(" · ")}</span>
-          </div>
-          {resultsReturn.current && <button type="button" className={styles.resultsReturnCheck}
-            data-testid="results-return-status-recheck"
-            onClick={() => resultsReturn.current && resultsReturn.recheckWaitingStatus(resultsReturn.current.witness)}>Kiểm tra lại</button>}
-        </aside>
-      )}
     </main>
     {performanceDiagnostics && hasVerifiedRoomOnce && canonicalVerified && !leftRoom
       && room.status === "waiting" && !matchStartSession && !resultsReadOnly

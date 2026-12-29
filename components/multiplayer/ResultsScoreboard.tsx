@@ -23,16 +23,18 @@ function ResultPortrait({ name, src }: { name: string; src: unknown }) {
   );
 }
 
-export default function ResultsScoreboard({ rows: unrankedRows, portraits, rankedDisplay }: {
+export default function ResultsScoreboard({ rows: unrankedRows, portraits, rankedDisplay, legacyUnranked = false }: {
   rows: readonly ResultsScoreRow[]; portraits?: Readonly<Record<string, string>>;
   rankedDisplay?: RankedResultsDisplay;
+  /** Caller has checked the frozen historical V1 marker; no final rank exists. */
+  legacyUnranked?: boolean;
 }) {
   const verified = authenticatedRankDisplay(rankedDisplay);
   const rows = verified?.rows ?? unrankedRows;
   // Do not render a partial/inadvertently supplied rank through ordinary row props.
   const visibleRanking: ResultsRankingStatus = verified?.rankingStatus === "final" && rows.length > 0
     && rows.every(row => row.status === "final" && row.rank !== null) ? "final"
-    : verified?.rankingStatus === "unranked" ? "unranked" : "pending";
+    : verified?.rankingStatus === "unranked" || legacyUnranked ? "unranked" : "pending";
   return (
     <div className={styles.resultsScoreboard} data-testid="results-scoreboard">
       <div className={styles.resultsBoardHeader}>
@@ -61,7 +63,8 @@ export default function ResultsScoreboard({ rows: unrankedRows, portraits, ranke
                 <span className={styles.resultsRowName}>
                   <strong>{row.displayName}{row.local && <span className={styles.resultsYou}> (Bạn)</span>}</strong>
                   <small>{visibleStatus === "final" ? "Điểm tính từ bản ghi đã gửi" : visibleStatus === "local" ? "Điểm trên máy này"
-                    : visibleStatus === "provisional" ? "Chưa xác minh" : "Chờ kết quả"}
+                    : visibleStatus === "provisional" ? "Chưa xác minh"
+                    : visibleStatus === "provisional-live" ? "Điểm tạm nhận được" : "Chờ kết quả"}
                     {row.returned && " · Đã về phòng chờ"}</small>
                 </span>
               </span>

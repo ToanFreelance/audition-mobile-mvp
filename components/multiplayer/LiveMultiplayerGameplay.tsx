@@ -18,7 +18,8 @@ import type { Direction } from "../../game/types";
 import { resolveGameplayEnsemble } from "../character/gameplay-ensemble";
 import { createMultiplayerCharacterPresentationEvent } from "../character/choreography";
 import type { CharacterPresentationEvent } from "../character/character-types";
-import { acceptRemoteJudgement, remoteActionUntilMs, type RemoteJudgementCursor, type RemoteJudgementTraceReason } from "../../multiplayer/remote-judgement";
+import { admitOrHoldRemoteJudgement, resolveHeldRemoteJudgement, observeRemotePresentationClock, remoteActionUntilMs,
+  type HeldRemoteJudgement, type RemoteJudgementCursor, type RemoteJudgementTraceReason } from "../../multiplayer/remote-judgement";
 import { describeSharedTurn } from "../../multiplayer/determinism";
 import { acceptLiveScoreSnapshot, type LiveScoreSnapshot } from "../../multiplayer/live-score";
 import { isHistoricalPeerScoreV1, verifiedPeerV2ScopeKey, ProvisionalV2ScoreInbox, V2_TERMINAL_REPAIR_GRACE_MS, type ProvisionalScorePin, type LiveScoreSnapshotV2 } from "../../multiplayer/live-score-v2";
@@ -26,7 +27,7 @@ import { emptyTerminalResults, latchFirstAcceptedTerminal, projectUnrankedResult
 import ResultsScoreboard from "./ResultsScoreboard";
 import { terminalRankClientReleased, stepTerminalRankDraft, type RankOwnerPort } from "../../multiplayer/terminal-rank-client";
 import { projectRankResultsDraft, type RankDisplayScope, type ValidatedRankProjection } from "../../multiplayer/rank-results-display";
-import type { MultiplayerRoomTransport } from "../../multiplayer/transport";
+import type { MultiplayerRoomTransport, AckProvenSocketOwner } from "../../multiplayer/transport";
 import type {
   MultiplayerGameplayJudgementEvent,
   MultiplayerGameplayRuntime,
@@ -67,6 +68,8 @@ export default function LiveMultiplayerGameplay(props: {
   runtime: MultiplayerGameplayRuntime;
   transport: WebAudioTransport;
   startAtServerMs: number;
+  /** Actual frozen scheduling plan, observation only (no alternate audio clock). */
+  remotePresentationLocalStartMonotonicMs?: number;
   /** Read-only epoch diagnostic, never the gameplay song clock. */
   estimatedServerOffsetMs: number;
   roomStatus: string;
@@ -320,10 +323,7 @@ export default function LiveMultiplayerGameplay(props: {
     v2ScopeKey?: string;
     terminal: TerminalResults;
   }>(() => ({ matchId: props.manifest.matchId, byParticipant: {}, terminal: emptyTerminalResults(resultsScoreScopeKey) }));
-  const lastResolvedScoreTurnRef = useRef<{ matchId: string; absoluteTurn: number }>({
-    matchId: props.manifest.matchId,
-    absoluteTurn: -1,
-  });
+  const v1TerminalSentRef = useRef<string | null>(null);
   const [audioClockStalled, setAudioClockStalled] = useState(false);
   const [activeDirection, setActiveDirection] = useState<Direction | null>(null);
   const [wrongDirection, setWrongDirection] = useState<Direction | null>(null);
@@ -447,22 +447,19 @@ export default function LiveMultiplayerGameplay(props: {
     }
     if (!legacyPeerScore || v1ScoreOwnerRef.current.scopeKey !== resultsScoreScopeKey
       || v1ScoreOwnerRef.current.wire !== transport) return; // never fall back from mismatched/unknown V2
-    const lastTurn = lastResolvedScoreTurnRef.current.matchId === props.manifest.matchId
-      ? lastResolvedScoreTurnRef.current.absoluteTurn : -1;
-    const update: LiveScoreSnapshot = {
-      matchId: props.manifest.matchId,
-      participantId: props.participantId,
-      lastResolvedTurn: lastTurn,
-      stats: props.runtime.stats,
-      audioEnded: props.runtime.isAudioEnded,
-    };
-    void transport.send({
+    const update = props.runtime.getLiveScoreV1Snapshot();
+    if (!update || update.matchId !== props.manifest.matchId || update.participantId !== props.participantId) return;
+    // A disconnected/no-op attempt does not consume the immediate END send.
+    // The existing cumulative repair interval still runs, including after END.
+    const send = transport.send({
       kind: "player-score-snapshot",
       roomRevision: props.manifest.roomRevision,
       matchId: props.manifest.matchId,
       startRevision: props.startRevision,
       update,
-    }).catch(() => {
+    });
+    if (update.audioEnded) v1TerminalSentRef.current = resultsScoreScopeKey;
+    void send.catch(() => {
       // Lossy score/presence telemetry. The next cumulative snapshot repairs
       // reception when Realtime reconnects; never halt local gameplay.
     });
@@ -573,15 +570,16 @@ export default function LiveMultiplayerGameplay(props: {
     const event = props.presentationJudgement;
     if (!event || event.matchId !== props.manifest.matchId
       || event.participantId !== props.participantId) return;
-    const previous = lastResolvedScoreTurnRef.current;
-    lastResolvedScoreTurnRef.current = {
-      matchId: props.manifest.matchId,
-      absoluteTurn: previous.matchId === props.manifest.matchId
-        ? Math.max(previous.absoluteTurn, event.absoluteTurn)
-        : event.absoluteTurn,
-    };
     publishLocalScore();
   }, [props.presentationJudgement, props.manifest.matchId, props.participantId, publishLocalScore]);
+
+  // Publish V1 terminal facts as soon as genuine local media ends, rather than
+  // waiting for the next 2.5s repair timer or a later presentation event.
+  useEffect(() => {
+    if (!legacyPeerScore || !naturalEndObserved || !props.transport.naturallyEnded
+      || !props.runtime.isAudioEnded || v1TerminalSentRef.current === resultsScoreScopeKey) return;
+    publishLocalScore();
+  }, [legacyPeerScore, naturalEndObserved, props.transport, props.runtime, resultsScoreScopeKey, publishLocalScore]);
 
   const currentRemoteScores = scoreReceipts.matchId === props.manifest.matchId
     && (v2ScoreScopeKey ? scoreReceipts.v2ScopeKey===v2ScoreScopeKey
@@ -645,60 +643,126 @@ export default function LiveMultiplayerGameplay(props: {
   const remoteCursors = useRef<{ key: string; peers: Map<string, RemoteJudgementCursor> }>({ key: "", peers: new Map() });
   const remoteScopeRef = useRef({ key: remoteScopeKey, manifest: props.manifest, wire: props.scoreTransport,
     runtime: props.runtime, audio: props.transport, roomStatus: props.roomStatus,
+    localStartMonotonicMs: props.remotePresentationLocalStartMonotonicMs,
     diagnostics: props.performanceDiagnostics, diagnosticScope: props.remotePresentationDiagnosticScope });
   remoteScopeRef.current = { key: remoteScopeKey, manifest: props.manifest, wire: props.scoreTransport,
     runtime: props.runtime, audio: props.transport, roomStatus: props.roomStatus,
+    localStartMonotonicMs: props.remotePresentationLocalStartMonotonicMs,
     diagnostics: props.performanceDiagnostics, diagnosticScope: props.remotePresentationDiagnosticScope };
   useEffect(() => {
     const wire = props.scoreTransport, revision = props.startRevision;
     if (remoteCursors.current.key !== remoteScopeKey) remoteCursors.current = { key: remoteScopeKey, peers: new Map() };
     if (!wire || revision === undefined || wire.roomId !== props.manifest.roomId || wire.participantId !== props.participantId) return;
     const { runtime, transport: audio, participantId } = props;
-    let active = true;
-    const unsubscribe = wire.onEvent(envelope => {
+    const localStartMonotonicMs = props.remotePresentationLocalStartMonotonicMs;
+    let active = true, raf = 0;
+    const pending = new Map<string,{ held: HeldRemoteJudgement; socketOwner: AckProvenSocketOwner }>();
+    const currentScope = () => {
       const scope = remoteScopeRef.current;
-      const cursor = remoteCursors.current;
-      const { diagnostics, diagnosticScope } = scope;
-      const trace = (phase: "receive-envelope" | "receive-scope" | "receive-dispatch", outcome: "observed" | "runtime" | "identity" | "wire" | "unavailable" | "called") => {
-        if (scope.key === remoteScopeKey && diagnosticScope) diagnostics?.recordRemotePresentation(diagnosticScope, phase, outcome);
-      };
-      const isJudgement = envelope?.payload?.kind === "player-judgement";
-      if (isJudgement) trace("receive-envelope", "observed");
-      if (!active || scope.key !== remoteScopeKey || cursor.key !== remoteScopeKey || scope.wire !== wire ||
-          scope.runtime !== runtime || scope.audio !== audio) {
-        if (isJudgement) trace("receive-scope", "identity"); return;
-      }
-      if (wire.status !== "connected") {
-        if (isJudgement) trace("receive-scope", "wire"); return;
-      }
-      if ((scope.roomStatus !== "countdown" && scope.roomStatus !== "playing") ||
-          !runtime.isStarted || runtime.isAudioEnded || !audio.playing || audio.naturallyEnded) {
-        if (isJudgement) trace("receive-scope", "runtime"); return;
-      }
-      const now = audio.getCurrentTimeMs();
-      const sender = envelope?.senderParticipantId;
-      const event = acceptRemoteJudgement({ manifest: scope.manifest, localParticipantId: participantId,
-        startRevision: revision, envelope, nowSongTimeMs: now, durationMs: audio.durationMs,
-        previous: typeof sender === "string" ? cursor.peers.get(sender) : undefined,
-        ...(isJudgement && diagnostics && diagnosticScope ? {
-          trace: (reason: RemoteJudgementTraceReason) => diagnostics.recordRemotePresentation(diagnosticScope, "receive-validation", reason)
-        } : {}) });
-      if (!event) return;
-      // Accepted cursor only. A temporarily unavailable actor is still lossy; no queued replay.
-      cursor.peers.set(event.participantId, { absoluteTurn: event.absoluteTurn, atSongTimeMs: event.atSongTimeMs, observedLocalSongTimeMs: now });
+      return active && scope.key === remoteScopeKey && remoteCursors.current.key === remoteScopeKey &&
+        scope.wire === wire && scope.runtime === runtime && scope.audio === audio &&
+        scope.localStartMonotonicMs === localStartMonotonicMs ? scope : null;
+    };
+    const runtimeCurrent = (scope: NonNullable<ReturnType<typeof currentScope>>) =>
+      (scope.roomStatus === "countdown" || scope.roomStatus === "playing") &&
+      runtime.isStarted && !runtime.isAudioEnded && audio.playing && !audio.naturallyEnded;
+    const visible = () => document.visibilityState === "visible";
+    const traceValidation = (reason: RemoteJudgementTraceReason) => {
+      const scope = currentScope();
+      if (scope?.diagnosticScope) scope.diagnostics?.recordRemotePresentation(scope.diagnosticScope, "receive-validation", reason);
+    };
+    const clearHeld = () => {
+      if (raf) cancelAnimationFrame(raf);
+      raf = 0;
+      const count = pending.size;
+      pending.clear();
+      for(let i=0;i<count;i++)traceValidation("queue-cleared");
+    };
+    const publish = (event: MultiplayerGameplayJudgementEvent, now: number) => {
+      const scope = currentScope();
+      if(!scope || wire.status !== "connected" || !runtimeCurrent(scope)) return;
+      // Only accepted events advance the real cursor. Held/unavailable actors never replay.
+      remoteCursors.current.peers.set(event.participantId, { absoluteTurn: event.absoluteTurn,
+        atSongTimeMs: event.atSongTimeMs, observedLocalSongTimeMs: now });
+      pending.delete(event.participantId);
       const presentation=createMultiplayerCharacterPresentationEvent(
         event.absoluteTurn + 1, event.judgement,
         { atMs: event.atSongTimeMs, absoluteTurn: event.absoluteTurn, level: event.level, isFinish: event.isFinish },
         scope.manifest.gameplay.seed,
       );
       const dispatch = remotePresentationDispatchRef.current;
-      trace("receive-dispatch", dispatch ? "called" : "unavailable");
+      if(scope.diagnosticScope)scope.diagnostics?.recordRemotePresentation(scope.diagnosticScope, "receive-dispatch", dispatch ? "called" : "unavailable");
       dispatch?.(event.participantId,{...presentation,
         remoteActionUntilSongTimeMs:remoteActionUntilMs(event.targetSpaceMs,scope.manifest.gameplay.bpmExact,audio.durationMs,
           event.isFinish ? scope.manifest.gameplay.finishRestTurns : 0)});
+    };
+    const scheduleHeld = () => { if (!raf && active && pending.size) raf = requestAnimationFrame(flushHeld); };
+    const flushHeld = () => {
+      raf = 0;
+      const scope = currentScope();
+      if (!scope || wire.status !== "connected" || !runtimeCurrent(scope) || !visible()) { clearHeld(); return; }
+      const now = audio.getCurrentTimeMs();
+      const observedMonotonicMs = performance.now();
+      const socketOwner = wire.getAckProvenSocketOwner?.();
+      for (const [sender, entry] of pending) {
+        if(entry.socketOwner !== socketOwner) { pending.delete(sender);traceValidation("queue-cleared");continue; }
+        const resolution = resolveHeldRemoteJudgement(entry.held, { manifest:scope.manifest,
+          localParticipantId:participantId, startRevision:revision!, nowSongTimeMs:now,
+          durationMs:audio.durationMs, previous:remoteCursors.current.peers.get(sender), trace:traceValidation },
+          { observedMonotonicMs, localStartMonotonicMs, visible:true });
+        if(resolution.kind==="waiting")continue;
+        pending.delete(sender);
+        if(resolution.kind==="ready")publish(resolution.event,now);
+      }
+      scheduleHeld();
+    };
+    const onVisibility = () => { if (!visible()) clearHeld(); };
+    document.addEventListener("visibilitychange",onVisibility);
+    window.addEventListener("pagehide",clearHeld);
+    const unsubscribeStatus = wire.onStatus(status=>{if(status!=="connected")clearHeld();});
+    const unsubscribe = wire.onEvent(envelope => {
+      if (envelope?.payload?.kind !== "player-judgement") return;
+      const scope = currentScope();
+      const diagnosticScope = scope?.diagnosticScope;
+      const diagnostics = scope?.diagnostics;
+      if (diagnosticScope) diagnostics?.recordRemotePresentation(diagnosticScope, "receive-envelope", "observed");
+      if (!scope) return;
+      if (wire.status !== "connected") {
+        if(diagnosticScope)diagnostics?.recordRemotePresentation(diagnosticScope,"receive-scope","wire");
+        clearHeld();return;
+      }
+      if (!runtimeCurrent(scope)) {
+        if(diagnosticScope)diagnostics?.recordRemotePresentation(diagnosticScope,"receive-scope","runtime");
+        clearHeld();return;
+      }
+      const now = audio.getCurrentTimeMs();
+      const observedMonotonicMs = performance.now();
+      const sender = envelope.senderParticipantId;
+      const socketOwner = wire.getAckProvenSocketOwner?.();
+      const old = pending.get(sender);
+      if (old && old.socketOwner !== socketOwner) { pending.delete(sender); traceValidation("queue-cleared"); }
+      if (diagnosticScope) diagnostics?.recordRemotePresentation(diagnosticScope,"receive-clock",
+        observeRemotePresentationClock(now,observedMonotonicMs,localStartMonotonicMs));
+      const admitted = admitOrHoldRemoteJudgement({ manifest:scope.manifest,
+        localParticipantId:participantId, startRevision:revision, envelope, nowSongTimeMs:now,
+        durationMs:audio.durationMs, previous:remoteCursors.current.peers.get(sender),
+        ...(diagnosticScope && diagnostics ? { trace:traceValidation } : {}) },
+        // Holding requires the exact currently ACK-proven socket owner. Legacy/unknown ownership
+        // retains strict immediate presentation only, never buffered replay.
+        { observedMonotonicMs, localStartMonotonicMs, visible: visible() && Boolean(socketOwner) },
+        pending.get(sender)?.held);
+      if (!admitted) return;
+      if (admitted.kind === "ready") { publish(admitted.event,now); return; }
+      if(!socketOwner)return;
+      pending.set(sender,{held:admitted.pending,socketOwner});
+      scheduleHeld();
     });
-    return () => { active = false; unsubscribe(); };
-  }, [remoteScopeKey, props.scoreTransport, props.runtime, props.transport]);
+    return () => {
+      clearHeld();active=false;unsubscribe();unsubscribeStatus();
+      document.removeEventListener("visibilitychange",onVisibility);
+      window.removeEventListener("pagehide",clearHeld);
+    };
+  }, [remoteScopeKey, props.scoreTransport, props.runtime, props.transport, props.remotePresentationLocalStartMonotonicMs]);
   const judgementEvent = props.presentationJudgement?.matchId === props.manifest.matchId
     && props.presentationJudgement.participantId === props.participantId
     ? props.presentationJudgement : null;
@@ -1086,7 +1150,10 @@ export default function LiveMultiplayerGameplay(props: {
               <ResultsScoreboard
                 rows={projectUnrankedResults({ manifest: props.manifest, localParticipantId: props.participantId,
                   localNaturalScore: visibleResults.stats.score, scopeKey: resultsScoreScopeKey,
-                  terminal: scoreReceipts.terminal, verifiedReturnedPeerIds: [...returnedPeerProofRef.current.ids] })}
+                  terminal: scoreReceipts.terminal, verifiedReturnedPeerIds: [...returnedPeerProofRef.current.ids],
+                  legacyV1Live: legacyPeerScore ? { scopeKey: resultsScoreScopeKey,
+                    matchId: props.manifest.matchId, byParticipant: currentRemoteScores } : undefined })}
+                legacyUnranked={legacyPeerScore}
                 portraits={resultPortraits}
                 rankedDisplay={terminalRank&&terminalRank.key===terminalRankKey&&terminalRank.runtime===props.runtime
                   &&terminalRank.owner===props.rankOwner?projectRankResultsDraft({manifest:props.manifest,

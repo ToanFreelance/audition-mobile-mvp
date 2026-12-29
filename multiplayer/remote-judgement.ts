@@ -1,6 +1,7 @@
 import { describeSharedTurn, isSharedPreFinishRestTurn } from "./determinism";
 import { turnDurationMs, zoneEntryMs, zoneExitMs } from "../game/solo-easy";
-import { isRoomTransportEnvelope } from "./transport";
+import { isRoomTransportEnvelope, type RoomTransportEnvelope } from "./transport";
+import { P42_QA_DRIFT_WARNING_MS } from "./shared-clock";
 import type { MatchManifest } from "./types";
 import type { MultiplayerGameplayJudgementEvent } from "./gameplay-runtime";
 
@@ -13,7 +14,8 @@ export function remoteActionUntilMs(targetSpaceMs:number,bpm:number,durationMs:n
 const MAX_ABSOLUTE_TURN = 10_000;
 export type RemoteJudgementTraceReason = "invalid-input" | "invalid-event" | "ahead" | "cursor" |
   "invalid-judgement" | "invalid-turn" | "authored-mismatch" | "outside-zone" | "action-expired" |
-  "exception" | "envelope-scope" | "payload-scope" | "accepted-fresh" | "accepted-label-expired";
+  "exception" | "envelope-scope" | "payload-scope" | "accepted-fresh" | "accepted-label-expired" |
+  "queued-ahead" | "queue-expired" | "queue-cleared";
 type RemoteJudgementTrace = (reason: RemoteJudgementTraceReason) => void;
 function emitTrace(trace: RemoteJudgementTrace | undefined, reason: RemoteJudgementTraceReason) {
   try { trace?.(reason); } catch { /* Read-only diagnostic must never affect judgement validation. */ }
@@ -64,10 +66,11 @@ export function validatePresentationJudgement(input: JudgementValidation): Multi
   } catch { return reject("exception"); }
 }
 
-export function acceptRemoteJudgement(input: {
+export type RemoteJudgementReceiveInput = {
   manifest: MatchManifest; localParticipantId: string; startRevision: number; envelope: unknown;
   nowSongTimeMs: number; durationMs: number; previous?: RemoteJudgementCursor; trace?: RemoteJudgementTrace;
-}): MultiplayerGameplayJudgementEvent | null {
+};
+export function acceptRemoteJudgement(input: RemoteJudgementReceiveInput): MultiplayerGameplayJudgementEvent | null {
   const { manifest, localParticipantId, startRevision, envelope, trace } = input;
   const reject = (reason: RemoteJudgementTraceReason): null => { emitTrace(trace, reason); return null; };
   if (!isRoomTransportEnvelope(envelope) || !Number.isSafeInteger(startRevision) || startRevision < 1 ||
@@ -78,4 +81,105 @@ export function acceptRemoteJudgement(input: {
       payload.matchId !== manifest.matchId || payload.startRevision !== startRevision) return reject("payload-scope");
   return validatePresentationJudgement({ manifest, participantId: envelope.senderParticipantId,
     candidate: payload.event, nowSongTimeMs: input.nowSongTimeMs, durationMs: input.durationMs, previous: input.previous, trace });
+}
+
+/** A small transport/presentation grace, not a change to the authored action/label windows. */
+export const REMOTE_JUDGEMENT_EARLY_HOLD_MS = 250;
+export type RemotePresentationClockHealth = "clock-unavailable" | "clock-aligned" |
+  "audio-behind-small" | "audio-behind-1s" | "audio-behind-3s" | "audio-behind-over-3s" | "audio-ahead";
+/** Observation only: signed scheduled plan's LOCAL monotonic epoch, never Date.now or a replacement clock.
+ * Healthy local phase is the existing P4.2 warning band (50ms), not evidence of peer synchronization. */
+export function observeRemotePresentationClock(nowSongTimeMs: number, observedMonotonicMs: number,
+  localStartMonotonicMs: number | undefined): RemotePresentationClockHealth {
+  if (localStartMonotonicMs === undefined || !Number.isFinite(localStartMonotonicMs) || localStartMonotonicMs < 0 ||
+      !Number.isFinite(observedMonotonicMs) || observedMonotonicMs < localStartMonotonicMs ||
+      !Number.isFinite(nowSongTimeMs) || nowSongTimeMs < 0) return "clock-unavailable";
+  const drift = nowSongTimeMs - (observedMonotonicMs - localStartMonotonicMs);
+  if (Math.abs(drift) <= P42_QA_DRIFT_WARNING_MS) return "clock-aligned";
+  if (drift > 0) return "audio-ahead";
+  if (drift >= -REMOTE_JUDGEMENT_EARLY_HOLD_MS) return "audio-behind-small";
+  if (drift >= -1000) return "audio-behind-1s";
+  if (drift >= -3000) return "audio-behind-3s";
+  return "audio-behind-over-3s";
+}
+
+export type HeldRemoteJudgement = Readonly<{
+  event: MultiplayerGameplayJudgementEvent;
+  envelope: RoomTransportEnvelope;
+  observedLocalSongTimeMs: number;
+  expiresMonotonicMs: number;
+  receivedMonotonicMs: number;
+}>;
+type RemoteJudgementObservation = {
+  observedMonotonicMs: number;
+  localStartMonotonicMs: number | undefined;
+  visible: boolean;
+};
+type RemoteJudgementAdmission = { kind: "ready"; event: MultiplayerGameplayJudgementEvent } |
+  { kind: "held"; pending: HeldRemoteJudgement };
+
+/** STRICT admission first, then bounded holding of a fully validated, slightly early event.
+ * The held event is NOT accepted, rendered, scored or entered in the accepted cursor yet.
+ * At its original authored timestamp the existing validator is run again with actual local WebAudio. */
+export function admitOrHoldRemoteJudgement(input: RemoteJudgementReceiveInput,
+  observation: RemoteJudgementObservation, held?: HeldRemoteJudgement): RemoteJudgementAdmission | null {
+  const { envelope, nowSongTimeMs: now, previous, trace } = input;
+  const reject = (reason: RemoteJudgementTraceReason): null => { emitTrace(trace, reason); return null; };
+  if (!isRoomTransportEnvelope(envelope) || envelope.payload.kind !== "player-judgement") {
+    // Preserve the existing validator's exact scope/error semantics.
+    acceptRemoteJudgement(input);
+    return null;
+  }
+  const at = envelope.payload.event?.atSongTimeMs;
+  const turn = envelope.payload.event?.absoluteTurn;
+  // A pending event is not an accepted cursor. It nevertheless prevents a delayed duplicate
+  // or old turn from jumping ahead of that peer's newer already-received cue.
+  if (held && (typeof turn === "number" && turn <= held.event.absoluteTurn ||
+      typeof at === "number" && at < held.event.atSongTimeMs)) return reject("cursor");
+  if (typeof at === "number" && Number.isFinite(at) && at > now &&
+      at-now <= REMOTE_JUDGEMENT_EARLY_HOLD_MS && observation.visible &&
+      observeRemotePresentationClock(now, observation.observedMonotonicMs,
+        observation.localStartMonotonicMs) === "clock-aligned") {
+    // A projected timestamp is used ONLY to validate the event shape/authored zone for holding,
+    // never for cursor or rendering. Prior cursor monotonicity must be true at actual receipt.
+    if (previous && now < previous.observedLocalSongTimeMs) return reject("cursor");
+    const event = acceptRemoteJudgement({ ...input, nowSongTimeMs: at,
+      trace: reason => { if (reason !== "accepted-fresh" && reason !== "accepted-label-expired") emitTrace(trace, reason); } });
+    if (!event) return null;
+    // Retain a copied envelope containing only strictly validated immutable scope and event metadata.
+    const copy: RoomTransportEnvelope = { transportVersion: envelope.transportVersion, roomId: envelope.roomId,
+      senderParticipantId: envelope.senderParticipantId, messageId: envelope.messageId,
+      payload: { kind: "player-judgement", roomRevision: envelope.payload.roomRevision,
+        matchId: envelope.payload.matchId, startRevision: envelope.payload.startRevision, event } };
+    emitTrace(trace, "queued-ahead");
+    return { kind: "held", pending: { event, envelope: copy, observedLocalSongTimeMs: now,
+      receivedMonotonicMs: observation.observedMonotonicMs,
+      expiresMonotonicMs: observation.observedMonotonicMs + REMOTE_JUDGEMENT_EARLY_HOLD_MS } };
+  }
+  const event = acceptRemoteJudgement(input);
+  return event ? { kind: "ready", event } : null;
+}
+
+export type HeldRemoteJudgementResolution = { kind: "waiting" } | { kind: "drop" } |
+  { kind: "ready"; event: MultiplayerGameplayJudgementEvent };
+/** No replay, re-time, or deadline extension. A peer slot is evaluated only while scope,
+ * visibility, clock health and the original wall-monotonic holding deadline stay valid. */
+export function resolveHeldRemoteJudgement(pending: HeldRemoteJudgement,
+  input: Omit<RemoteJudgementReceiveInput, "envelope">,
+  observation: RemoteJudgementObservation): HeldRemoteJudgementResolution {
+  const { nowSongTimeMs: now, previous, trace } = input;
+  const drop = (reason: RemoteJudgementTraceReason): HeldRemoteJudgementResolution => {
+    emitTrace(trace, reason); return { kind: "drop" };
+  };
+  if (!observation.visible || observation.observedMonotonicMs < pending.receivedMonotonicMs ||
+      !Number.isFinite(observation.observedMonotonicMs) ||
+      observeRemotePresentationClock(now, observation.observedMonotonicMs,
+        observation.localStartMonotonicMs) !== "clock-aligned") return drop("queue-cleared");
+  if (observation.observedMonotonicMs > pending.expiresMonotonicMs) return drop("queue-expired");
+  if (now < pending.observedLocalSongTimeMs || (previous &&
+    (pending.event.absoluteTurn <= previous.absoluteTurn || pending.event.atSongTimeMs < previous.atSongTimeMs ||
+      now < previous.observedLocalSongTimeMs))) return drop("cursor");
+  if (now < pending.event.atSongTimeMs) return { kind: "waiting" };
+  const event = acceptRemoteJudgement({ ...input, envelope: pending.envelope });
+  return event ? { kind: "ready", event } : { kind: "drop" };
 }

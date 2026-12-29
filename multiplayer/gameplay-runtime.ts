@@ -4,6 +4,7 @@ import {MultiplayerScoringV2Engine} from "../game/multiplayer-scoring-v2-engine"
 import {selectFrozenScoringVersion,sealedScoringPin,type ScoringVersion,type FrozenScoringCapability} from "./scoring-version";
 import { ResolvedV2ScoreLedger } from "./live-score-v2-ledger";
 import type { LiveScoreSnapshotV2 } from "./live-score-v2";
+import type { LiveScoreSnapshot } from "./live-score";
 import {
   missPenaltyTurns,
   successHiddenTurns,
@@ -82,6 +83,7 @@ export class MultiplayerGameplayRuntime {
   private timeSource: (() => number) | null = null;
   private started = false;
   private audioEnded = false;
+  private lastResolvedV1Turn = -1;
   private activeCommandTurn = 0;
   private commandIndex = 0;
   private awaitingSpace = false;
@@ -141,6 +143,13 @@ export class MultiplayerGameplayRuntime {
   get perfectStreak():number{return this.consecutivePerfect;}
 
   getScoringCapability():FrozenScoringCapability|null{return this.scoringCapability??null;}
+  /** Client-reported cumulative V1 facts only. Read synchronously after the final advance,
+   * never infer a resolved turn from presentation state or the shared/global turn. */
+  getLiveScoreV1Snapshot(): LiveScoreSnapshot | null {
+    if (this.scoringVersion !== "danceup-scoring-v1") return null;
+    return { matchId: this.manifest.matchId, participantId: this.participantId,
+      lastResolvedTurn: this.lastResolvedV1Turn, stats: this.stats, audioEnded: this.audioEnded };
+  }
   getLiveScoreV2Snapshot():LiveScoreSnapshotV2|null{
     return this.v2ScoreLedger?.snapshot(this.stats,this.perfectStreak,this.maxPerfectStreak)??null;
   }
@@ -158,6 +167,7 @@ export class MultiplayerGameplayRuntime {
     this.peakPerfectStreak = 0;
     this.started = true;
     this.audioEnded = false;
+    this.lastResolvedV1Turn = -1;
     this.hiddenThroughTurn = -1;
     this.lastJudgement = null;
     this.judgementAtSongTimeMs = null;
@@ -309,6 +319,7 @@ export class MultiplayerGameplayRuntime {
       isFinish: active.isFinish,
       commandHash: active.commandHash,
     };
+    if (this.scoringVersion === "danceup-scoring-v1") this.lastResolvedV1Turn = resolvedEvent.absoluteTurn;
     this.v2ScoreLedger?.append(resolvedEvent);
     this.callbacks.onJudgement?.(resolvedEvent);
 
