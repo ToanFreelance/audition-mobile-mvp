@@ -96,25 +96,89 @@ async function verifySharedAudioClockProgress(context: AudioContext, isCurrent: 
     throw new Error("Reviewed WebAudio clock is not advancing in sync before scheduling." + diagnostic);
   }
 }
+// The Web Audio resume promise can resolve before its queued statechange.
+// Arm before the silent prime for a reviewed waiting gesture. A newly created
+// or initially non-running context can have one expected startup transition,
+// but only before the proof begins. No later statechange is ignored.
+const REVIEWED_STARTUP_SETTLE_MS = 120;
+type ReviewedGestureStartupObserver = {
+  beginProof(isCurrent: () => boolean): Promise<() => boolean>;
+  trace(isCurrent: () => boolean): void;
+  dispose(): void;
+};
+const reviewedGestureStartups = new WeakMap<AudioContext, ReviewedGestureStartupObserver>();
+function armReviewedGestureStartup(context: AudioContext, freshContext: boolean): ReviewedGestureStartupObserver {
+  reviewedGestureStartups.get(context)?.dispose();
+  const initialState = context.state;
+  const mayExpectRunning = freshContext || initialState !== "running";
+  let startup = true, runningSeen = false, disposed = false;
+  let interrupted: "visibility" | "state" | "disposed" | null = null;
+  let wake: (() => void) | undefined;
+  const invalidate = (reason: "visibility" | "state" | "disposed") => {
+    interrupted ??= reason; wake?.();
+  };
+  const onVisibility = () => invalidate("visibility");
+  const onState = () => {
+    if (!startup || !mayExpectRunning || runningSeen || context.state !== "running") invalidate("state");
+    else { runningSeen = true; wake?.(); }
+  };
+  if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility);
+  context.addEventListener("statechange", onState);
+  const guard = (isCurrent: () => boolean) => !interrupted && !disposed && isCurrent()
+    && context.state === "running" && (typeof document === "undefined" || document.visibilityState === "visible");
+  const observer: ReviewedGestureStartupObserver = {
+    async beginProof(isCurrent: () => boolean) {
+      if (!guard(isCurrent)) throw new Error("Reviewed audio startup was interrupted.");
+      if (mayExpectRunning && !runningSeen) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await new Promise<void>(resolve => { wake = resolve; timer = setTimeout(resolve, REVIEWED_STARTUP_SETTLE_MS); });
+        } finally { wake = undefined; if (timer !== undefined) clearTimeout(timer); }
+      }
+      startup = false;
+      if (!guard(isCurrent)) throw new Error("Reviewed audio startup was interrupted.");
+      if (initialState !== "running" && !runningSeen) throw new Error("Reviewed audio startup transition was not verified.");
+      return () => guard(isCurrent);
+    },
+    trace(isCurrent: () => boolean) {
+      if (QA_REVIEWED_AUDIO_CLOCK_TRACE) {
+        try { console.info("[qa-reviewed-audio-startup] " + JSON.stringify({ freshContext, initialState,
+          runningSeen, interrupted, scopeCurrent: isCurrent(), state: context.state })); } catch {}
+      }
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true; invalidate("disposed");
+      context.removeEventListener("statechange", onState);
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility);
+      if (reviewedGestureStartups.get(context) === observer) reviewedGestureStartups.delete(context);
+    },
+  };
+  reviewedGestureStartups.set(context, observer);
+  return observer;
+}
 /** One explicitly requested, silent render prime. No media, score, or epoch.
  * The document must be foreground; expire even if a room never starts. */
-export function primeReviewedAudioContext(context: AudioContext): () => void {
+export function primeReviewedAudioContext(context: AudioContext, gestureStartup?: { freshContext: boolean }): () => void {
   const source = context.createBufferSource();
   source.buffer = context.createBuffer(1, 128, context.sampleRate);
   source.loop = true;
   let disposed = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let startupObserver: ReviewedGestureStartupObserver | undefined;
   const stop = () => {
     if (disposed) return;
     disposed = true;
     if (timer !== undefined) clearTimeout(timer);
     document.removeEventListener("visibilitychange", onVisibility);
+    startupObserver?.dispose();
     try { source.stop(); } catch {}
     try { source.disconnect(); } catch {}
   };
   const onVisibility = () => { if (document.visibilityState !== "visible") stop(); };
   if (document.visibilityState !== "visible") throw new Error("Audio activation requires the foreground.");
   try {
+    if (gestureStartup) startupObserver = armReviewedGestureStartup(context, gestureStartup.freshContext);
     source.connect(context.destination);
     source.start();
     document.addEventListener("visibilitychange", onVisibility);
@@ -123,20 +187,15 @@ export function primeReviewedAudioContext(context: AudioContext): () => void {
   } catch (error) { stop(); throw error; }
 }
 export async function verifyReviewedAudioGestureClock(context: AudioContext, isCurrent: () => boolean) {
-  // Call resume in the real trusted handler even if Safari reports running.
-  await resumeSharedAudioContext(context, true);
-  // A transition delivered during either sample invalidates this attempt,
-  // even if the endpoint later returns to visible/running.
-  let interrupted = false;
-  const onInterrupt = () => { interrupted = true; };
-  const gestureCurrent = () => !interrupted && isCurrent();
-  if (typeof document !== "undefined") document.addEventListener("visibilitychange", onInterrupt);
-  context.addEventListener("statechange", onInterrupt);
+  // Arm before forced resume, using any observer installed before the prime.
+  const observer = reviewedGestureStartups.get(context) ?? armReviewedGestureStartup(context, false);
   try {
+    await resumeSharedAudioContext(context, true);
+    const gestureCurrent = await observer.beginProof(isCurrent);
     await verifySharedAudioClockProgress(context, gestureCurrent, "gesture", true);
   } finally {
-    context.removeEventListener("statechange", onInterrupt);
-    if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onInterrupt);
+    observer.trace(isCurrent);
+    observer.dispose();
   }
 }
 

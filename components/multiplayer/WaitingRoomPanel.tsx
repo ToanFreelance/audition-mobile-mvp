@@ -2011,14 +2011,17 @@ function LegacyWaitingRoomPanel({
           context = null;
         }
       }
+      let freshContext = false;
       if (!context || context.state === "closed") {
         context = createWebAudioContext();
         gameplayAudioContextRef.current = context;
+        freshContext = true;
       }
       if (reviewedGesture && beforeOwnLoaded) {
         reviewedPrimeRef.current?.stop();
         reviewedPrimeRef.current = null;
-        reviewedPrimeRef.current = { context, stop: primeReviewedAudioContext(context) };
+        reviewedPrimeRef.current = { context, stop: primeReviewedAudioContext(context,
+          current.status === "waiting" ? { freshContext } : undefined) };
       }
       setGameplayHandoffError(null);
       setAudioActivationNonce(current => current + 1);
