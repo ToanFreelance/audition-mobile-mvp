@@ -57,7 +57,7 @@ const QA_REVIEWED_AUDIO_CLOCK_TRACE = process.env.NEXT_PUBLIC_VERCEL_ENV === "pr
   && process.env.NEXT_PUBLIC_VERCEL_GIT_COMMIT_REF === "pc1-preview/dm37-qa-b920bc8"
   && process.env.NEXT_PUBLIC_VERCEL_GIT_REPO_ID === "1346275720";
 type ReviewedClockPhase = "gesture" | "preload" | "schedule";
-async function verifySharedAudioClockProgress(context: AudioContext, isCurrent: () => boolean, phase: ReviewedClockPhase = "schedule") {
+async function verifySharedAudioClockProgress(context: AudioContext, isCurrent: () => boolean, phase: ReviewedClockPhase = "schedule", allowGestureConfirmation = false, confirmationStartedAt?: number): Promise<void> {
   const foreground = () => typeof document === "undefined" || document.visibilityState === "visible";
   if (!isCurrent() || !foreground() || context.state !== "running") throw new Error("Reviewed audio clock is unavailable.");
   const monoBefore = performance.now(), audioBefore = context.currentTime;
@@ -71,10 +71,26 @@ async function verifySharedAudioClockProgress(context: AudioContext, isCurrent: 
       playback: getAudioSession()?.type === "playback" })); } catch {}
   }
   if (!isCurrent() || !foreground() || context.state !== "running") throw new Error("Reviewed audio clock was interrupted.");
+  if (confirmationStartedAt !== undefined) {
+    const totalElapsed = monoBefore + monoElapsed - confirmationStartedAt;
+    if (!Number.isFinite(totalElapsed) || totalElapsed > 650 || totalElapsed < monoElapsed) {
+      throw new Error("Reviewed audio gesture confirmation expired.");
+    }
+  }
   // A running state alone is not proof of an advancing Safari audio clock.
   if (!Number.isFinite(monoElapsed) || !Number.isFinite(audioElapsed) || monoElapsed < 60
       || (phase !== "schedule" && monoElapsed > 650)
       || audioElapsed <= 0 || Math.abs(monoElapsed - audioElapsed) > Math.max(80, monoElapsed * 0.15)) {
+    // A finite, already advancing gesture with marginal drift may receive
+    // one fresh confirmation window in the same user action. The original
+    // predicate still applies to the second sample and the total window is bounded.
+    if (phase === "gesture" && allowGestureConfirmation
+        && Number.isFinite(monoElapsed) && Number.isFinite(audioElapsed)
+        && monoElapsed >= 60 && monoElapsed <= 650 && audioElapsed > 0
+        && audioElapsed >= monoElapsed * 0.70 && audioElapsed <= monoElapsed * 1.30
+        && Math.abs(monoElapsed - audioElapsed) <= 120) {
+      return verifySharedAudioClockProgress(context, isCurrent, phase, false, monoBefore);
+    }
     const diagnostic = QA_REVIEWED_AUDIO_CLOCK_TRACE && Number.isFinite(monoElapsed) && Number.isFinite(audioElapsed)
       ? ` (${phase}: ${Math.round(monoElapsed)}ms / ${Math.round(audioElapsed)}ms)` : "";
     throw new Error("Reviewed WebAudio clock is not advancing in sync before scheduling." + diagnostic);
@@ -109,7 +125,19 @@ export function primeReviewedAudioContext(context: AudioContext): () => void {
 export async function verifyReviewedAudioGestureClock(context: AudioContext, isCurrent: () => boolean) {
   // Call resume in the real trusted handler even if Safari reports running.
   await resumeSharedAudioContext(context, true);
-  await verifySharedAudioClockProgress(context, isCurrent, "gesture");
+  // A transition delivered during either sample invalidates this attempt,
+  // even if the endpoint later returns to visible/running.
+  let interrupted = false;
+  const onInterrupt = () => { interrupted = true; };
+  const gestureCurrent = () => !interrupted && isCurrent();
+  if (typeof document !== "undefined") document.addEventListener("visibilitychange", onInterrupt);
+  context.addEventListener("statechange", onInterrupt);
+  try {
+    await verifySharedAudioClockProgress(context, gestureCurrent, "gesture", true);
+  } finally {
+    context.removeEventListener("statechange", onInterrupt);
+    if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onInterrupt);
+  }
 }
 
 function mapCurrentReviewedAudioDeadline(context: AudioContext, localDeadlineMs: number): number {
