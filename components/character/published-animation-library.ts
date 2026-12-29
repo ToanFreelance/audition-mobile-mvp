@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { loadRuntimeAnimationBundle } from "./runtime-animation-bundle";
+import { fetchPinnedPublishedJson, type PinnedReleasePayload } from "./pinned-published-cache";
 import { fetchPersistentAsset } from "../../lib/persistent-asset-cache";
 import { fetchPublishedAnimationJson, PublishedAnimationTransportError } from "./published-animation-transport";
 import { P37_DANCE_POOL_ID, P37_DANCE_POOL_VERSION, P37_DANCE_POOL_SOURCE_VERSION } from "./animation-pool";
@@ -147,6 +148,7 @@ async function fetchVersionedDanceBundle(releaseVersion: number, forceRefresh: b
 export async function loadPublishedDanceRelease(
   forceRefresh = false,
   frozenReleaseVersion?: number,
+  reviewedFrozenHash?: string,
 ): Promise<LoadedPublishedDanceRelease | null> {
   if (frozenReleaseVersion !== undefined
     && (!Number.isInteger(frozenReleaseVersion) || frozenReleaseVersion <= 0)) {
@@ -164,7 +166,7 @@ export async function loadPublishedDanceRelease(
     if (pending) return pending;
 
     const task: Promise<LoadedPublishedDanceRelease | null> = loadPublishedDanceReleaseUncached(
-      forceRefresh, frozenReleaseVersion,
+      forceRefresh, frozenReleaseVersion, reviewedFrozenHash,
     ).finally(() => {
       if (pendingPublishedDanceReleases.get(frozenReleaseVersion) === task) {
         pendingPublishedDanceReleases.delete(frozenReleaseVersion);
@@ -174,16 +176,21 @@ export async function loadPublishedDanceRelease(
     return task;
   }
 
-  return loadPublishedDanceReleaseUncached(forceRefresh, frozenReleaseVersion);
+  return loadPublishedDanceReleaseUncached(forceRefresh, frozenReleaseVersion, reviewedFrozenHash);
 }
 
 async function loadPublishedDanceReleaseUncached(
   forceRefresh: boolean,
   frozenReleaseVersion?: number,
+  reviewedFrozenHash?: string,
 ): Promise<LoadedPublishedDanceRelease | null> {
   try {
     let expectedReleaseVersion: number | null = frozenReleaseVersion ?? null;
     let bundleJson: unknown;
+    let reviewedPayload: PinnedReleasePayload | null = null;
+    const releaseTrace = USE_QA_ANIMATION_PROJECTION ? (phase: string, outcome: string, elapsedMs: number, bytes?: number) => {
+      try { console.info("[qa-pinned-release] " + JSON.stringify({ phase, outcome, elapsedMs, bytes })); } catch {}
+    } : undefined;
 
     if (expectedReleaseVersion === null) {
       // Non-match presentation calls can resolve the latest manifest. Frozen
@@ -225,9 +232,15 @@ async function loadPublishedDanceReleaseUncached(
     }
 
     if (bundleJson === undefined && expectedReleaseVersion !== null) {
-      bundleJson = await fetchVersionedDanceBundle(expectedReleaseVersion, forceRefresh);
+      if (reviewedFrozenHash !== undefined && frozenReleaseVersion !== undefined) {
+        reviewedPayload = await fetchPinnedPublishedJson(PUBLISHED_DANCE_BUNDLE_URL + "?release=" + expectedReleaseVersion,
+          publishedDanceReleaseCacheKey(expectedReleaseVersion), forceRefresh, PUBLISHED_DANCE_BUNDLE_TIMEOUT_MS, releaseTrace);
+        bundleJson = reviewedPayload.json;
+      } else bundleJson = await fetchVersionedDanceBundle(expectedReleaseVersion, forceRefresh);
     }
+    const clipStarted = performance.now();
     const bundle = loadRuntimeAnimationBundle(bundleJson);
+    if (reviewedPayload) releaseTrace?.("clip-parse", "ok", Math.round(performance.now()-clipStarted));
     if (bundle.manifest.status !== "published") {
       throw new Error("latest animation bundle is not published");
     }
@@ -273,6 +286,15 @@ async function loadPublishedDanceReleaseUncached(
         idleSourceAssetIds,
       },
     };
+    if (reviewedPayload) {
+      // The JSON representation may be persisted only after full clip parse
+      // and the exact ordered frozen release identity have been verified.
+      const identity = new TextEncoder().encode(JSON.stringify({releaseVersion,sourceAssetIds}));
+      const digest = await crypto.subtle.digest("SHA-256", identity);
+      const hash = "sha256:" + Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2,"0")).join("");
+      if (hash !== reviewedFrozenHash) throw new Error("Frozen animation release no longer matches the MatchManifest.");
+      reviewedPayload.persistValidated();
+    }
     cachedPublishedDanceRelease = loaded;
     return loaded;
   } catch (error) {

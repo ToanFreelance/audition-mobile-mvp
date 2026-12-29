@@ -18,6 +18,16 @@ export async function fetchPublishedAnimationJson(
   timeoutMs: number,
   maxAttempts = 2,
 ): Promise<unknown> {
+  return fetchPublishedAnimationPayload(fetchResponse,resource,timeoutMs,response=>response.json(),maxAttempts);
+}
+
+export async function fetchPublishedAnimationPayload<T>(
+  fetchResponse: (signal: AbortSignal, attempt: number) => Promise<Response>,
+  resource: string,
+  timeoutMs: number,
+  consume: (response: Response, signal: AbortSignal) => Promise<T>,
+  maxAttempts = 2,
+): Promise<T> {
   let lastError: unknown = new Error("No request attempted");
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     const controller = new AbortController();
@@ -34,7 +44,7 @@ export async function fetchPublishedAnimationJson(
         }
         throw failure;
       }
-      return await response.json();
+      return await consume(response,controller.signal);
     } catch (error) {
       if (error instanceof PublishedAnimationTransportError) throw error;
       lastError = error;

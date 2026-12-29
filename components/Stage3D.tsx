@@ -582,7 +582,7 @@ export default function Stage3D({
       });
     };
 
-    type RemoteLabel = { sprite: THREE.Sprite; texture: THREE.CanvasTexture; ctx: CanvasRenderingContext2D; atMs: number };
+    type RemoteLabel = { sprite: THREE.Sprite; texture: THREE.CanvasTexture; ctx: CanvasRenderingContext2D; atMs: number; eventId: number; frameVisibleEventId?: number };
     type EnsembleEntry = { actor: CharacterPresentation; ready: boolean; label: THREE.Sprite | null; head: THREE.Bone | null; returned: boolean; remoteLabel?: RemoteLabel };
     const ensembleEntries = new Map<string, EnsembleEntry>();
     let ensembleOrder: readonly string[] = frozenEnsemble ? initialEnsembleOrder(frozenEnsemble.actors.map(a => a.participantId), frozenEnsemble.seed) : [];
@@ -738,16 +738,33 @@ export default function Stage3D({
       return label;
     };
     const remoteLabelColors = { perfect: "#ffe68b", great: "#8ef05d", cool: "#65bfff", bad: "#cd7654", miss: "#ff303d" } as const;
+    const countRemoteLabel = (key: string) => {
+      if (!diagnostics) return;
+      const prior=Number(host.dataset[key]??0);
+      host.dataset[key]=String(Math.min(9999, Number.isFinite(prior)?prior+1:1));
+    };
     const dispatchRemotePresentation = (id: string, event: CharacterPresentationEvent) => {
       const now = getSongTimeMsRef.current?.();
       if (disposed || !frozenEnsemble || ensembleFailed || id === frozenEnsemble.localParticipantId || !isPlayingRef.current ||
-          now === undefined || !Number.isFinite(now) || now < event.actionStartSongTimeMs ||
+          now === undefined || !Number.isFinite(now) || !Number.isFinite(event.actionStartSongTimeMs) || !Number.isSafeInteger(event.eventId) || now < event.actionStartSongTimeMs ||
           !Number.isFinite(event.remoteActionUntilSongTimeMs) || now >= (event.remoteActionUntilSongTimeMs ?? 0)) return;
+      countRemoteLabel("remotePresentationValidArrival");
       const entry = ensembleEntries.get(id);
-      if (!entry?.ready || entry.returned) return; // no deferred/pending event, ever
+      if (!entry?.ready || entry.returned) { countRemoteLabel("remotePresentationActorUnavailable"); return; } // no deferred event
+      if (entry.remoteLabel && event.eventId<=entry.remoteLabel.eventId) {
+        countRemoteLabel("remoteLabelDuplicate"); return;
+      }
+      // The parent has already accepted this genuine peer judgement with its
+      // exact frozen scope, original song time and monotonic cursor. An
+      // optional animation/clip refusal (e.g. no MISS clip) is not a
+      // judgement refusal. Keep the head label independent of choreography.
       try {
-        if (!entry.actor.handlePresentationEvent(event, now)) return;
-        if (!entry.head || now-event.actionStartSongTimeMs >= REMOTE_JUDGEMENT_WINDOW_MS) {
+        if (!entry.actor.handlePresentationEvent(event, now)) countRemoteLabel("remotePresentationActorRefused");
+      } catch { countRemoteLabel("remotePresentationActorRefused"); }
+      try {
+        if (!entry.head || !Number.isFinite(event.actionStartSongTimeMs) ||
+            now-event.actionStartSongTimeMs >= REMOTE_JUDGEMENT_WINDOW_MS) {
+          countRemoteLabel(entry.head?"remoteLabelExpired":"remoteLabelNoHead");
           if (entry.remoteLabel) entry.remoteLabel.sprite.visible=false;
           return;
         }
@@ -756,10 +773,11 @@ export default function Stage3D({
           const ctx = canvas.getContext("2d");
           if (!ctx) return;
           const texture = new THREE.CanvasTexture(canvas);
-          const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, transparent:true, depthWrite:false }));
+          const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, transparent:true, depthTest:false, depthWrite:false }));
+          sprite.renderOrder=101;
           sprite.scale.set(1.9,.475,1); sprite.visible=false;
           stage.add(sprite);
-          entry.remoteLabel = { sprite, texture, ctx, atMs: event.actionStartSongTimeMs };
+          entry.remoteLabel = { sprite, texture, ctx, atMs: event.actionStartSongTimeMs, eventId:event.eventId };
         }
         const label = entry.remoteLabel;
         const ctx = label.ctx;
@@ -769,9 +787,11 @@ export default function Stage3D({
         ctx.fillStyle=remoteLabelColors[event.judgement];
         ctx.fillText(event.judgement.toUpperCase(),192,48,360);
         label.atMs=event.actionStartSongTimeMs;
+        label.eventId=event.eventId;
         label.texture.needsUpdate=true;
         label.sprite.visible=positionHeadLabels(entry);
         label.sprite.material.opacity=0;
+        countRemoteLabel(label.sprite.visible?"remoteLabelAnchored":"remoteLabelAnchorFailed");
       } catch { /* Remote presentation is optional/lossy and never blocks the match. */ }
     };
     if (frozenEnsemble && remotePresentationDispatchRef) remotePresentationDispatchRef.current = dispatchRemotePresentation;
@@ -1124,6 +1144,10 @@ export default function Stage3D({
             const age = songTimeMs-label.atMs;
             label.sprite.visible = anchored && isPlayingRef.current && age >= 0 && age < REMOTE_JUDGEMENT_WINDOW_MS;
             label.sprite.material.opacity=Math.max(0,Math.min(1,age/100,(REMOTE_JUDGEMENT_WINDOW_MS-age)/180));
+            if(diagnostics&&label.sprite.visible&&label.sprite.material.opacity>0&&label.frameVisibleEventId!==label.eventId){
+              label.frameVisibleEventId=label.eventId;
+              countRemoteLabel("remoteLabelFrameVisible");
+            }
           }
         }
         placeEnsembleNameplates();

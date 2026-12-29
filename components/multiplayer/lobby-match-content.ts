@@ -378,7 +378,8 @@ export async function preloadFrozenLobbyMatch(
   const [music, published] = await Promise.all([
     traceFrozenQa("music", () => resolveFrozenLobbyMusic(manifest)),
     manifest.content.animationReleaseVersion > 0
-      ? traceFrozenQa("published-release", () => loadPublishedDanceRelease(false, manifest.content.animationReleaseVersion))
+      ? traceFrozenQa("published-release", () => loadPublishedDanceRelease(false, manifest.content.animationReleaseVersion,
+        audioPreloadMode === "reviewed-mounted" ? manifest.content.animationReleaseHash : undefined))
       : Promise.resolve(null),
   ]);
   await traceFrozenQa("identity", async () => {
