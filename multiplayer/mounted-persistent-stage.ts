@@ -50,7 +50,7 @@ export function allowedMountedPhaseTransition(a:ActiveAdmissionProof,b:ActiveAdm
  if(a.phase==="preloading"&&b.phase==="playing")return a.match!.epochMs===null&&Number.isSafeInteger(b.match!.epochMs)&&b.match!.epochMs!>0&&b.allLoaded&&b.revision>=a.revision+2;
  return a.phase==="countdown"&&b.phase==="playing"&&a.match!.epochMs===b.match!.epochMs&&b.allLoaded;
 }
-export function createMountedPersistentStage<S extends MountedStageSnapshot>(ports:{currentOwner:()=>boolean;read:()=>Promise<Verified<S>|null>;requestWaitingRebind?:(fence:WaitingRebindFence)=>boolean}){
+export function createMountedPersistentStage<S extends MountedStageSnapshot>(ports:{currentOwner:()=>boolean;read:()=>Promise<Verified<S>|null>;readProof?:()=>Promise<Verified<S>|null>;requestWaitingRebind?:(fence:WaitingRebindFence)=>boolean}){
  let healthy=false,observationOnlyPlaying=false,generation=0,consumer:MountedStageConsumer<S>|null=null,last:Verified<S>|null=null,pending:Promise<Verified<S>|null>|null=null;
  function invalidate(){
   const old=consumer;healthy=false;observationOnlyPlaying=false;consumer=null;last=null;pending=null;generation++;
@@ -65,7 +65,9 @@ export function createMountedPersistentStage<S extends MountedStageSnapshot>(por
   if(consumer||!ports.currentOwner()||c.current()!==initial||!waiting(initial,origin))return null;
   consumer=c;const n=++generation;
   const current=()=>ports.currentOwner()&&consumer===c&&generation===n;
-  const accept=(v:Verified<S>,natural?:NaturalReturnWitness)=>{
+  let needsSocketProof=false;
+  const matchesCurrentSnapshot=()=>Boolean(current()&&last&&c.current()===last.snapshot);
+  const accept=(v:Verified<S>,natural?:NaturalReturnWitness,readOptions?:{detached?:true;proofSocket?:object|null})=>{
    if(!current())return false;
    // A newer verified episode requires a new owner lifetime, never adoption.
    const rebind=detectWaitingRebind(actorId,last??{snapshot:initial,proof:origin},v);
@@ -95,28 +97,41 @@ export function createMountedPersistentStage<S extends MountedStageSnapshot>(por
    // Retain truthful Playing render only; never turn a subsequent Playing
    // read into a fabricated observed transition. Server pulse verifies its
    // own eligibility independently; fresh real countdown path is unchanged.
-   if(last?.proof.phase==="preloading"&&v.proof.phase==="playing")observationOnlyPlaying=true;
+   if(v.proof.phase==="playing"&&(last?.proof.phase==="preloading"||(needsSocketProof&&last?.proof.phase==="countdown")))observationOnlyPlaying=true;
    else if(v.proof.phase!=="playing")observationOnlyPlaying=false;
+   // A detached positive receipt is canonical observation only; even if
+   // an ACK token returns during the read/adoption, it must not mint authority.
+   if(readOptions?.detached){needsSocketProof=true;healthy=false;}
    last=v;c.adopt(v.snapshot);
    if(!current()||c.current()!==v.snapshot){if(current())invalidate();return false;}
-   healthy=!observationOnlyPlaying;return true;
+   if(needsSocketProof&&readOptions?.proofSocket&&!readOptions.detached
+     &&connectedSocketOwner()===readOptions.proofSocket)needsSocketProof=false;
+   healthy=!observationOnlyPlaying&&!needsSocketProof;return true;
   };
   const refresh=()=>{
    if(!current())return Promise.resolve(null);
    if(pending)return pending;
+   const proofSocket=connectedSocketOwner();
+   // A pre-existing coalesced read may predate the replacement socket. The
+   // detached health latch needs an explicitly new scoped signed read.
+   const readProof=needsSocketProof&&proofSocket?ports.readProof:null;
+   const capturedProofSocket=needsSocketProof&&!readProof?null:proofSocket;
    const run=async()=>{
-    const v=await ports.read();
+    const v=await (readProof?readProof():ports.read());
     if(!current())return null;
     if(!v){healthy=false;return null;}
     // Same consumer adopts canonical revision, no React key/scene remount.
-    return accept(v)?v:null;
+    return accept(v,undefined,{proofSocket:capturedProofSocket})?v:null;
    };
    const promise=run().catch(()=>null).finally(()=>{if(pending===promise)pending=null});
    pending=promise;return promise;
   };
-  return {refresh,accept,release:()=>{if(current())invalidate()},current,verifiedSocket:()=>{
-    const s=c.socket();return current()&&healthy&&last&&c.current()===last.snapshot&&s?.connected?s.owner:null;
-  }};
+  // Liveness-only opaque token. A connected ACK-proven transport is not
+   // canonical health and does not authorize any mutation or audio action.
+   const connectedSocketOwner=()=>{
+    const s=c.socket();return matchesCurrentSnapshot()&&s?.connected?s.owner:null;
+   };
+   return {refresh,accept,release:()=>{if(current())invalidate()},current,matchesCurrentSnapshot,connectedSocketOwner,verifiedSocket:()=>healthy?connectedSocketOwner():null};
  }
  const state=()=>ports.currentOwner()?last:null;
  // Read-only, exact current observation; never a verified socket or capability.

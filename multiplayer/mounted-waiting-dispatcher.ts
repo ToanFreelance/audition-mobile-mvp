@@ -35,8 +35,8 @@ export type MountedPanelControlPort<S extends Snapshot>={
  renderCurrent:()=>{snapshot:S;actorId:string;role:"host"|"guest"}|null;
  observationOnlyPlaying:()=>boolean;
  persistentRequested:()=>boolean;
- registerStage:(consumer:MountedStageConsumer<S>)=>(Omit<StageLease<S>,"accept">&{observeLoss:()=>void;refreshHint:StageLease<S>["refresh"]})|null;
- control:(payload:Record<string,unknown>)=>Promise<S|null>;
+ registerStage:(consumer:MountedStageConsumer<S>)=>(Omit<StageLease<S>,"accept">&{observeLoss:()=>void;refreshHint:()=>Promise<Awaited<ReturnType<StageLease<S>["refresh"]>>|"deferred">})|null;
+ control:(payload:Record<string,unknown>,onLoadedNotSent?:()=>void)=>Promise<S|null>;
  canRecoverLoaded:(scope:LoadedRecoveryScope,validate:(snapshot:S)=>boolean)=>boolean;
  recoverLoaded:(scope:LoadedRecoveryScope,signal:AbortSignal,validate:(snapshot:S)=>boolean,positiveOnly?:boolean,onLookupStart?:()=>boolean)=>Promise<"loaded"|"retry"|"unneeded"|null>;
  playingRecoveryPending:()=>boolean;
@@ -324,6 +324,11 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
  const persistentStage=createMountedPersistentStage<S>({
    currentOwner:()=>bindingCurrent(seeded,seeded),
    read:phaseReader.read,
+   readProof:async()=>{
+     const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),12_000);
+     try{return await phaseReader.readScoped(controller.signal);}
+     finally{controller.abort();clearTimeout(timer);}
+   },
    requestWaitingRebind:fence=>{
      // Only the tracked read path, never a mutation's accept continuation.
      if(!input.onWaitingRebind||!stageRegistration?.current()||!stageBusy||!stageRead||persistentRevoked
@@ -347,6 +352,7 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
    readVerified:signal=>signal?phaseReader.readScoped(signal):phaseReader.read(),
    send:postMountedActive,
    ready:()=>Boolean(MOUNTED_ACTIVE_STAGE_OWNER_READY&&mountedActiveClientReleased()&&stageRegistration?.verifiedSocket()),
+   readyForPositiveLoadedRecovery:()=>Boolean(MOUNTED_ACTIVE_STAGE_OWNER_READY&&mountedActiveClientReleased()&&stageRegistration?.matchesCurrentSnapshot()),
    // START manifest freezing remains existing Panel callback. Do not
    // claim its canonical validator until actual persistent owner is wired.
    validateManifest:(manifest,snapshot)=>parseUnmarkedStartManifestDraft(manifest)&&ownObject(manifest)
@@ -449,6 +455,7 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
  const boundedHintRefresh=(registered:StageLease<S>)=>{
    if(!sameRegistered(registered)||!available()||document.visibilityState!=="visible")return Promise.resolve(null);
    const origin=persistentStage.state();if(!origin)return Promise.resolve(null);
+   const proofSocket=registered.connectedSocketOwner();
    const controller=new AbortController(),signal=controller.signal;
    const cancelled=new Promise<null>(resolve=>signal.addEventListener("abort",()=>resolve(null),{once:true}));
    const deadline=setTimeout(()=>controller.abort(),12_000);
@@ -458,7 +465,7 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
      &&persistentStage.state()===origin&&authorityAvailable()&&!readyAwaiting&&!playingAwaiting;
    const run=async()=>{
      const fresh=await phaseReader.readScoped(signal);
-     return fresh&&current()&&registered.accept(fresh)?fresh:null;
+     return fresh&&current()&&registered.accept(fresh,undefined,{proofSocket})?fresh:null;
    };
    return trackStageRead(registered,()=>Promise.race([run(),cancelled])).finally(()=>{
      controller.abort();clearTimeout(deadline);
@@ -466,12 +473,12 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
    });
  };
  const acquireCountdown=async(signal:AbortSignal):Promise<S|null>=>{
-   const registered=stageRegistration,origin=persistentStage.state(),socket=registered?.verifiedSocket();
+   const registered=stageRegistration,origin=persistentStage.state(),socket=registered?.connectedSocketOwner();
    if(!registered||!origin||!socket||!available()||signal.aborted||document.visibilityState!=="visible"
      ||origin.proof.phase!=="preloading"||origin.proof.match?.epochMs!==null
      ||!origin.snapshot.participants.some(p=>p.participantId===seeded.actorId&&p.kind==="human"&&p.role===origin.proof.role&&(p as {loadState?:unknown}).loadState==="loaded"))return null;
    const current=()=>!signal.aborted&&document.visibilityState==="visible"&&sameRegistered(registered)
-     &&registered.verifiedSocket()===socket&&persistentStage.state()===origin&&authorityAvailable()&&!readyAwaiting&&!playingAwaiting;
+     &&registered.connectedSocketOwner()===socket&&persistentStage.state()===origin&&authorityAvailable()&&!readyAwaiting&&!playingAwaiting;
    let cancel:()=>void=()=>{};
    const cancelled=new Promise<null>(resolve=>{cancel=()=>resolve(null);signal.addEventListener("abort",cancel,{once:true});});
    const run=async()=>{
@@ -482,7 +489,7 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
      if(b.revision<a.revision||!sameMountedPhase({...a,revision:b.revision,phase:b.phase,match:b.match,allLoaded:b.allLoaded},b)
        ||!a.match||!b.match||a.match.matchId!==b.match.matchId||a.match.roomRevision!==b.match.roomRevision||a.match.startRevision!==b.match.startRevision
        ||(b.phase!=="preloading"&&b.phase!=="countdown"&&b.phase!=="playing"))return null;
-     return registered.accept(fresh)?fresh:null;
+     return registered.accept(fresh,undefined,{proofSocket:socket})?fresh:null;
    };
    try{const fresh=await trackStageRead(registered,()=>Promise.race([run(),cancelled]));return fresh?.snapshot??null;}
    finally{signal.removeEventListener("abort",cancel);}
@@ -671,13 +678,14 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
    finally{controller.abort();clearTimeout(timer);playingAwaiting=false;
      if(activeMutation.unknown()&&bindingCurrent(seeded,seeded))input.publish({kind:"unknown"});}
  };
- const loadedRecoveryOrigin=(scope:LoadedRecoveryScope,validate:(snapshot:S)=>boolean)=>{
-   const registered=stageRegistration,origin=persistentStage.state(),socket=registered?.verifiedSocket();
-   if(!MOUNTED_ACTIVE_STAGE_OWNER_READY||!mountedActiveClientReleased()||!registered||!origin||!socket||stageBusy||readyAwaiting||playingAwaiting||waitingOriginal||core.controlsBlocked()
-     ||!bindingCurrent(seeded,seeded)||!registered.current()||!activeMutation.canRecoverLoaded(scope)||origin.proof.phase!=="preloading"||!origin.proof.match||origin.proof.match.matchId!==scope.matchId
+ const loadedRecoveryOrigin=(scope:LoadedRecoveryScope,validate:(snapshot:S)=>boolean,positiveOnly=false)=>{
+   const registered=stageRegistration,origin=persistentStage.state(),socket=positiveOnly?registered?.connectedSocketOwner():registered?.verifiedSocket();
+   const detached=positiveOnly&&!socket;
+   if(!MOUNTED_ACTIVE_STAGE_OWNER_READY||!mountedActiveClientReleased()||!registered||!origin||(!socket&&!detached)||!registered.matchesCurrentSnapshot()||stageBusy||readyAwaiting||playingAwaiting||waitingOriginal||core.controlsBlocked()
+     ||(positiveOnly&&(document.visibilityState!=="visible"||navigator.onLine===false))||!bindingCurrent(seeded,seeded)||!registered.current()||!activeMutation.canRecoverLoaded(scope)||origin.proof.phase!=="preloading"||!origin.proof.match||origin.proof.match.matchId!==scope.matchId
      ||origin.proof.match.roomRevision!==scope.roomRevision||origin.proof.match.startRevision!==scope.startRevision||scope.actorId!==seeded.actorId
      ||!validate(origin.snapshot))return null;
-   return {registered,origin,socket};
+   return {registered,origin,socket,detached};
  };
  const panelControl:MountedPanelControlPort<S>={
    rankOwner,
@@ -727,16 +735,18 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
      if(!observer){stageRegistration=null;registered.release();return null;}
      // Refresh coalesced by the stage, but sharing the mutation fence. No
      // concurrent waiting/active write or externally supplied adoption.
-     const lease:Omit<StageLease<S>,"accept">&{observeLoss:()=>void;refreshHint:StageLease<S>["refresh"]}={current:registered.current,verifiedSocket:registered.verifiedSocket,observeLoss:()=>observer.observeLoss(),refresh:()=>refreshRegistered(registered),refreshHint:()=>refreshRegistered(registered,true),release:()=>{if(stageRegistration===registered){stageRegistration=null;dirtyStageHint=null;observer.invalidate();if(playingObserver===observer)playingObserver=null;registered.release();stopEligibilityPulse();}}};
+     const lease:Omit<StageLease<S>,"accept">&{observeLoss:()=>void;refreshHint:()=>Promise<Awaited<ReturnType<StageLease<S>["refresh"]>>|"deferred">}={current:registered.current,matchesCurrentSnapshot:registered.matchesCurrentSnapshot,connectedSocketOwner:registered.connectedSocketOwner,verifiedSocket:registered.verifiedSocket,observeLoss:()=>observer.observeLoss(),refresh:()=>refreshRegistered(registered),refreshHint:()=>sameRegistered(registered)&&!stageRead&&!available()?Promise.resolve("deferred" as const):refreshRegistered(registered,true),release:()=>{if(stageRegistration===registered){stageRegistration=null;dirtyStageHint=null;observer.invalidate();if(playingObserver===observer)playingObserver=null;registered.release();stopEligibilityPulse();}}};
      return lease;
    },
-   canRecoverLoaded:(scope,validate)=>loadedRecoveryOrigin(scope,validate)!==null,
+   canRecoverLoaded:(scope,validate)=>loadedRecoveryOrigin(scope,validate,true)!==null,
    recoverLoaded:async(scope,signal,validate,positiveOnly=false,onLookupStart)=>{
      if(signal.aborted)return null;
      if(!activeMutation.unknown())return activeMutation.blocked()||positiveOnly?null:"unneeded";
-     const ready=loadedRecoveryOrigin(scope,validate);if(!ready)return null;
-     const {registered,origin,socket}=ready;
-     const current=()=>!signal.aborted&&bindingCurrent(seeded,seeded)&&stageRegistration===registered&&registered.current()&&registered.verifiedSocket()===socket&&!waitingOriginal&&!core.controlsBlocked();
+     const ready=loadedRecoveryOrigin(scope,validate,positiveOnly);if(!ready)return null;
+     const {registered,origin,socket,detached}=ready;
+     const current=()=>!signal.aborted&&(!positiveOnly||(document.visibilityState==="visible"&&navigator.onLine!==false))
+       &&bindingCurrent(seeded,seeded)&&stageRegistration===registered&&registered.current()&&registered.matchesCurrentSnapshot()
+       &&(detached||(positiveOnly?registered.connectedSocketOwner():registered.verifiedSocket())===socket)&&!waitingOriginal&&!core.controlsBlocked();
      if(!current()||!validate(origin.snapshot))return null;
      stageBusy=true;
      try{
@@ -744,14 +754,14 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
          const live=persistentStage.state();
          if(!current()||!live||live.proof.phase!=="preloading"||live.proof.match?.matchId!==scope.matchId
            ||live.proof.revision>verified.proof.revision||!validate(verified.snapshot))return false;
-         return registered.accept(verified);
+         return registered.accept(verified,undefined,detached?{detached:true}:undefined);
        },verified=>{
          const installed=persistentStage.state();
-         return !signal.aborted&&bindingCurrent(seeded,seeded)&&stageRegistration===registered
-           &&registered.current()&&!waitingOriginal&&!core.controlsBlocked()
+         return !signal.aborted&&(!positiveOnly||(document.visibilityState==="visible"&&navigator.onLine!==false))&&bindingCurrent(seeded,seeded)&&stageRegistration===registered
+           &&registered.current()&&registered.matchesCurrentSnapshot()&&!waitingOriginal&&!core.controlsBlocked()
            &&!!installed&&installed.snapshot===verified.snapshot&&sameMountedPhase(installed.proof,verified.proof)
-           &&(registered.verifiedSocket()===socket||
-             (verified.proof.phase==="playing"&&persistentStage.observationOnlyPlaying()));
+           &&(detached?registered.verifiedSocket()===null:positiveOnly?registered.connectedSocketOwner()===socket:(registered.verifiedSocket()===socket||
+             (verified.proof.phase==="playing"&&persistentStage.observationOnlyPlaying())));
        },positiveOnly,onLookupStart);
      }finally{if(stageRegistration===registered)stageBusy=false;}
    },
@@ -762,11 +772,12 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
      nextPlayingRecoveryAt=Date.now()+4_000;
      return enterPlayingControl(payload,true);
    },
-   control:async payload=>{
+   control:async (payload,onLoadedNotSent)=>{
      if(payload.action==="enter-playing")return enterPlayingControl(payload);
      if(["start-preload","preload-loading","loaded","preload-failed","issue-countdown"].includes(String(payload.action))){
-       if(!MOUNTED_ACTIVE_STAGE_OWNER_READY||!available()||!stageRegistration?.verifiedSocket())return null;
-       const result=await activeMutation.mutate(payload,crypto.randomUUID(),value=>stageRegistration?.accept({snapshot:value.snapshot,proof:value.proof})??false);
+       const unsent=payload.action==="loaded"?onLoadedNotSent:undefined;
+       if(!MOUNTED_ACTIVE_STAGE_OWNER_READY||!available()||!stageRegistration?.verifiedSocket()){unsent?.();return null;}
+       const result=await activeMutation.mutate(payload,crypto.randomUUID(),value=>stageRegistration?.accept({snapshot:value.snapshot,proof:value.proof})??false,undefined,unsent);
        if(!result){if(activeMutation.unknown()&&bindingCurrent(seeded,seeded))input.publish({kind:"unknown"});return null;}
        return result.snapshot;
      }

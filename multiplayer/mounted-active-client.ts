@@ -235,6 +235,8 @@ type ActiveMutationPorts<S extends ActiveSnapshot>={
  // Only real active-stage owner can enable this. It is false in current
  // mounted WAITING-only Entry, so START cannot strand a frozen match.
  ready:()=>boolean;
+ // Read-only positive original LOADED reconciliation, never missing-original retry.
+ readyForPositiveLoadedRecovery?:()=>boolean;
  validateManifest:(manifest:unknown,snapshot:S)=>boolean;
  validateNatural?:(request:MountedActiveRequest,receipt:MountedActiveReceipt,results:unknown)=>boolean;
 };
@@ -242,17 +244,17 @@ export function createMountedActiveMutation<S extends ActiveSnapshot>(ports:Acti
  let generation=0,busy=false,original:MountedActiveRequest|null=null,owner:OwnPin|null=null;
  const invalidate=()=>{generation++;busy=false;original=null;owner=null};
  const current=(n:number,pin:OwnPin)=>n===generation&&ports.current(pin);
- async function mutate(payload:Record<string,unknown>,requestId:string,commit?:(result:{snapshot:S;proof:ActiveAdmissionProof;receipt:MountedActiveReceipt;results?:unknown})=>boolean,signal?:AbortSignal){
+ async function mutate(payload:Record<string,unknown>,requestId:string,commit?:(result:{snapshot:S;proof:ActiveAdmissionProof;receipt:MountedActiveReceipt;results?:unknown})=>boolean,signal?:AbortSignal,onNotSent?:()=>void){
   if(signal?.aborted||!ports.ready()||busy||original||payload.action==="leave-preload")return null;
   const pin=ports.pin();if(!pin||!ports.current(pin))return null;
-  const n=++generation;busy=true;
+  const n=++generation;busy=true;let retainedForSend=false;
   try{
    const before=await ports.readVerified(signal);
    if(signal?.aborted||!current(n,pin)||!ports.ready()||!before)return null;
    const request=makeMountedActiveRequest(payload,before.proof,pin,requestId,m=>ports.validateManifest(m,before.snapshot));
    if(!request)return null;
    // Save immutable original before any potentially committing request.
-   const retained=structuredClone(request);original=retained;owner=pin;
+   const retained=structuredClone(request);original=retained;owner=pin;retainedForSend=true;
    const raw=await ports.send(retained,signal);
    if(signal?.aborted||!current(n,pin)||original!==retained||!ports.ready())return null;
    const receipt=parseMountedActiveReceipt(raw,retained);
@@ -265,7 +267,9 @@ export function createMountedActiveMutation<S extends ActiveSnapshot>(ports:Acti
    if(!current(n,pin)||original!==retained)return null;
    original=null;owner=null;
    return result;
-  }catch{return null;}finally{if(n===generation)busy=false;}
+  }catch{return null;}finally{
+   if(n===generation){busy=false;if(!retainedForSend&&payload.action==="loaded"&&current(n,pin)){try{onNotSent?.()}catch{}}}
+  }
  }
  /** Exact confirmed guest exit is the only active operation that must not
   * demand a subsequent active-member read: its successful write removes
@@ -351,9 +355,10 @@ export function createMountedActiveMutation<S extends ActiveSnapshot>(ports:Acti
  }
  async function recoverLoaded(scope:LoadedRecoveryScope,signal:AbortSignal,stillOwner:()=>boolean,accept:(v:Verified<S>)=>boolean,installed:(v:Verified<S>)=>boolean,positiveOnly=false,onLookupStart?:()=>boolean){
   const retained=loadedOriginal(scope);
-  if(!retained||signal.aborted||!ports.ready()||!stillOwner())return null;
+  const recoveryReady=()=>ports.ready()||(positiveOnly&&ports.readyForPositiveLoadedRecovery?.()===true);
+  if(!retained||signal.aborted||!recoveryReady()||!stillOwner())return null;
   const {q,pin}=retained,n=++generation;busy=true;
-  const valid=()=>!signal.aborted&&current(n,pin)&&original===q&&owner===pin&&ports.ready()&&stillOwner();
+  const valid=()=>!signal.aborted&&current(n,pin)&&original===q&&owner===pin&&recoveryReady()&&stillOwner();
   try{
    const lookup={...q,mode:"reconcile" as const};
    // Only acknowledge an automatic one-shot at the actual retained lookup.

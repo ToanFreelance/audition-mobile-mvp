@@ -623,7 +623,7 @@ function LegacyWaitingRoomPanel({
   } | null>(null);
   const [clockRetryNonce, setClockRetryNonce] = useState(0);
   const [preloadRetryNonce, setPreloadRetryNonce] = useState(0);
-  const [preloadCasFailure, setPreloadCasFailure] = useState<{ sessionKey: string; message: string } | null>(null);
+  const [preloadCasFailure, setPreloadCasFailure] = useState<{ sessionKey: string; message: string; unsent?: boolean } | null>(null);
   // An actual frozen-content error must survive RoomState CAS conflict notices.
   const [preloadContentFailure, setPreloadContentFailure] = useState<{ sessionKey: string; message: string } | null>(null);
   const [countdownNowMonotonicMs, setCountdownNowMonotonicMs] = useState<number | null>(null);
@@ -642,6 +642,8 @@ function LegacyWaitingRoomPanel({
   const preloadAttemptRef = useRef<string | null>(null);
   const loadedRecoveryRef = useRef<AbortController | null>(null);
   const automaticLoadedRecoveryKeyRef = useRef<string | null>(null);
+  const automaticUnsentLoadedKeyRef = useRef<string | null>(null);
+  const automaticUnsentSyncKeyRef = useRef<string | null>(null);
   const [loadedRecoveryPending, setLoadedRecoveryPending] = useState(false);
   const preloadExitInFlightRef = useRef<object | null>(null);
   const preloadExitMountedRef = useRef(false);
@@ -878,6 +880,8 @@ function LegacyWaitingRoomPanel({
     let canonicalRefreshPromise: Promise<RoomState> | null = null;
     let retryTimer: number | null = null;
     let retryAttempt = 0;
+    let preparationRetryKey: string | null = null;
+    let preparationRetryCount = 0;
     let recoveryTerminal = false;
     let waitingRecoveryUnverified = false;
     let waitingRecoveryGeneration = 0;
@@ -941,6 +945,29 @@ function LegacyWaitingRoomPanel({
         )) void recoverRoomSyncRef.current?.();
       }, delay);
     };
+    // Automatic PREPARING recovery is scoped to one frozen attempt. It may
+    // only run the existing authenticated read/ACK reconnect flow, twice.
+    const preparationRecoveryScope = () => {
+      const room = roomRef.current, match = room.matchStart;
+      if (!mountedStage?.current() || !match || (room.status !== "preloading" && room.status !== "countdown")
+        || !room.participants.some(p=>p.participantId===syncOptions.participantId&&p.kind==="human"&&p.role===syncOptions.role)) return null;
+      return JSON.stringify([room.roomId,match.matchId,match.roomRevision,match.startRevision,syncOptions.participantId,syncOptions.role]);
+    };
+    const preparationRecoveryEligible = () => !disposed && !entryRemovedRef.current && !recoveryTerminal
+      && allowRoomRecoveryRef.current && navigator.onLine !== false && document.visibilityState === "visible";
+    const schedulePreparationRecovery = (error: unknown) => {
+      const scope = preparationRecoveryScope(), failedSnapshot=roomRef.current;
+      if (!scope || retryTimer || !preparationRecoveryEligible() || isWaitingRoomSyncTerminalError(error)) return;
+      if (preparationRetryKey !== scope) { preparationRetryKey = scope; preparationRetryCount = 0; }
+      if (preparationRetryCount >= 2) return;
+      retryTimer = window.setTimeout(() => {
+        retryTimer = null;
+        if (!preparationRecoveryEligible() || preparationRecoveryScope() !== scope || (roomRef.current!==failedSnapshot&&mountedStage?.verifiedSocket())
+          || resumePromise || preparationRetryCount >= 2) return;
+        preparationRetryCount++;
+        void resumeFromServer(scope);
+      }, preparationRetryCount === 0 ? 500 : 1500);
+    };
     const syncError = (error: unknown) => {
       if (disposed || entryRemovedRef.current) return;
       if (isWaitingRoomSyncTerminalError(error)) {
@@ -953,6 +980,7 @@ function LegacyWaitingRoomPanel({
       setSyncStatus(transport?.status === "connected" ? "connected" : "error");
       setSyncDetail(message);
       scheduleWaitingRecovery(error);
+      schedulePreparationRecovery(error);
     };
     readyAttemptRef.current = null;
     setReadyIntentPending(false);
@@ -1100,7 +1128,7 @@ function LegacyWaitingRoomPanel({
       if (!transport || disposed) return;
       // Preserve established non-Waiting preparation behavior. Waiting resume
       // uses the transport's coalesced ACK probe, not its optimistic status.
-      if (transport.status === "connected" && roomRef.current.status !== "waiting") return;
+      if (mountedStage ? transport.getAckProvenSocketOwner() !== null && roomRef.current.status !== "waiting" : transport.status === "connected" && roomRef.current.status !== "waiting") return;
       await transport.connect();
     };
 
@@ -1217,7 +1245,10 @@ function LegacyWaitingRoomPanel({
     const refreshCanonicalRoom = (hint=false) => {
       if (canonicalRefreshPromise) return canonicalRefreshPromise;
       if(mountedStage)return (hint?mountedStage.refreshHint():mountedStage.refresh()).then(result=>{
+        // The dispatcher explicitly distinguishes a busy, deferred advisory
+        // hint from a genuine unavailable/failed signed phase read.
         if(!result||disposed)throw Error("Mounted phase not verified.");
+        if(result==="deferred")return roomRef.current;
         return result.snapshot;
       });
       if (waitingRecoveryUnverified || recoveryTerminal) return Promise.resolve(roomRef.current);
@@ -1242,13 +1273,17 @@ function LegacyWaitingRoomPanel({
       return canonicalRefreshPromise;
     };
 
-    const connect = async () => {
+    const connect = async (preparationScope?:string) => {
         if (transport) {
           if(mountedStage){
             // Never enter legacy waiting recovery/guest bootstrap for this owner.
             if(inPlayingOrResults())throw Error("Playing replacement requires verified I29 owner.");
             const pre=await mountedStage.refresh();if(!pre||disposed)throw Error("Mounted phase not verified.");
-            await ensureTransportConnected();if(disposed)return;
+            // A signed late observation must never authorize a replacement
+            // socket or a new audio onset in the already-playing phase.
+            if(inPlayingOrResults()||(preparationScope&&preparationRecoveryScope()!==preparationScope))return;
+            if(navigator.onLine===false||document.visibilityState!=="visible"||!mountedStage.current()||(preparationScope&&!preparationRecoveryEligible()))throw Error("Mounted preparation paused.");
+            await ensureTransportConnected();if(disposed||inPlayingOrResults()||(preparationScope&&preparationRecoveryScope()!==preparationScope))return;
             const post=await mountedStage.refresh();if(!post||disposed)throw Error("Mounted phase not verified.");
             return;
           }
@@ -1390,7 +1425,7 @@ function LegacyWaitingRoomPanel({
 
     };
 
-    const resumeFromServer = () => {
+    const resumeFromServer = (preparationScope?:string) => {
       if (disposed || recoveryTerminal || !allowRoomRecoveryRef.current || inPlayingOrResults()) return Promise.resolve();
       if (transport && roomRef.current.status === "waiting"
         && (navigator.onLine === false || document.visibilityState !== "visible")) return Promise.resolve();
@@ -1399,10 +1434,10 @@ function LegacyWaitingRoomPanel({
       health("checking", "Đang xác minh trạng thái phòng…");
       resumePromise = (async () => {
         try {
-          await connect();
-          if (disposed || entryRemovedRef.current) return;
-          if (transport?.status !== "connected") throw new Error("Realtime is not connected.");
+          await connect(preparationScope);
+          if (disposed || entryRemovedRef.current || (preparationScope&&preparationRecoveryScope()!==preparationScope)) return;
           if (inPlayingOrResults()) return;
+          if (transport?.status !== "connected" || (mountedStage&&!mountedStage.verifiedSocket())) throw new Error("Realtime is not connected.");
           health("verified");
           setSyncStatus("connected");
           setSyncDetail("Server-authoritative room synced.");
@@ -1861,11 +1896,14 @@ function LegacyWaitingRoomPanel({
     }
   };
 
-  const runServerMutation = async (payload: Record<string, unknown>, successDetail?: string, timeoutMs = 8000) => {
+  const runServerMutation = async (payload: Record<string, unknown>, successDetail?: string, timeoutMs = 8000, onLoadedNotSent?:()=>void) => {
     if (!syncOptions) throw new Error("Realtime room sync is not enabled.");
     if(mountedControl){
-      if(!mountedControl.current())throw new Error("Phiên phòng chưa được xác minh.");
-      const snapshot=await mountedControl.control(payload);
+      if(!mountedControl.current()){
+        if(payload.action==="loaded")onLoadedNotSent?.();
+        throw new Error("Phiên phòng chưa được xác minh.");
+      }
+      const snapshot=await mountedControl.control(payload,onLoadedNotSent);
       // Parent mounted owner rechecks and publishes canonical state. This
       // old panel can have unmounted during control; no local stale adoption.
       if(!snapshot)throw new Error("Chưa xác minh kết quả. Kiểm tra biên nhận gốc.");
@@ -2186,6 +2224,7 @@ function LegacyWaitingRoomPanel({
     };
 
     let cancelled = false;
+    let unsentLoaded = false;
     const submitPreloadMutation = (
       action: PreloadCasAction,
       ack?: ReturnType<typeof createLoadedAckForSession>,
@@ -2194,6 +2233,7 @@ function LegacyWaitingRoomPanel({
       if(mountedControl)return (async()=>{
         if(cancelled)throw Error("Mounted preload canceled.");
         const current=verifiedLoadedSnapshot??await mountedControl.refreshStage();
+        if(action==="loaded"&&!current&&!cancelled)unsentLoaded=true;
         if(!current||cancelled||current.status!=="preloading"||current.matchStart?.matchId!==identity.matchId
           ||current.matchStart.roomRevision!==identity.roomRevision||current.matchStart.startRevision!==identity.startRevision)throw Error("Mounted preload phase not verified.");
         if(action==="loaded"&&(!ack||!reviewedPreloadMatches(current)||current!==roomRef.current))
@@ -2226,7 +2266,8 @@ function LegacyWaitingRoomPanel({
           if (reviewedClockFailureRef.current === audioContext) reviewedClockFailureRef.current = null;
         }
         const result=await runServerMutation({action,expectedRevision:current.revision,actorParticipantId:localParticipant.participantId,
-          matchId:identity.matchId,roomRevision:identity.roomRevision,startRevision:identity.startRevision,...(ack?{ack}:{})});
+          matchId:identity.matchId,roomRevision:identity.roomRevision,startRevision:identity.startRevision,...(ack?{ack}:{})},
+          undefined,8000,action==="loaded"?()=>{unsentLoaded=true;}:undefined);
         return result.snapshot;
       })();
       return retryPreloadCas({
@@ -2324,6 +2365,7 @@ function LegacyWaitingRoomPanel({
       if(cancelled)return;
       const current = roomRef.current;
       if (!current.matchStart || current.status !== "preloading") return;
+      if(offered&&mountedControl&&!freshScoring)unsentLoaded=true;
       if(offered&&(!freshScoring||freshScoring.snapshot!==current
         ||current.matchStart.matchId!==identity.matchId||current.matchStart.roomRevision!==identity.roomRevision
         ||current.matchStart.startRevision!==identity.startRevision))throw new Error("PRELOAD · Chưa xác minh được quyền và cấu hình điểm của trận.");
@@ -2375,7 +2417,7 @@ function LegacyWaitingRoomPanel({
       const message = error instanceof Error ? error.message : "Preload ACK synchronization failed.";
       if (reviewedClockFailureRef.current && reviewedClockFailureRef.current === gameplayAudioContextRef.current) {
         setPreloadCasFailure(previous => previous?.sessionKey === identityKey ? null : previous);
-      } else setPreloadCasFailure({ sessionKey: identityKey, message });
+      } else setPreloadCasFailure({ sessionKey: identityKey, message, ...(unsentLoaded?{unsent:true}:{}) });
       setSyncDetail(message);
     });
 
@@ -4003,6 +4045,13 @@ function LegacyWaitingRoomPanel({
         if(controller.signal.aborted||loadedRecoveryRef.current!==controller||!outcome||!validate(roomRef.current))return;
         setPreloadCasFailure(previous=>previous?.sessionKey===key?null:previous);
         if(!positiveOnly&&outcome!=="loaded")setPreloadRetryNonce(value=>value+1);
+        // A genuine detached positive receipt may advance canonical state but
+        // it grants no control authority. Fresh normal read/ACK/read only;
+        // never late-start if the signed phase is already PLAYING.
+        if(positiveOnly&&outcome==="loaded"&&!mountedControl.verifiedForRender()
+          &&(roomRef.current.status==="preloading"||roomRef.current.status==="countdown")
+          &&navigator.onLine!==false&&document.visibilityState==="visible"&&allowRoomRecoveryRef.current)
+          void recoverRoomSyncRef.current?.();
       }).catch(()=>{}).finally(()=>{
         window.clearTimeout(timeout);
         if(loadedRecoveryRef.current===controller){loadedRecoveryRef.current=null;setLoadedRecoveryPending(false);}
@@ -4011,7 +4060,33 @@ function LegacyWaitingRoomPanel({
   // One read-only positive-receipt lookup per eligible frozen attempt. An
   // absent receipt never clears the original or triggers a retry here.
   useEffect(() => {
-    if(mountedControl&&activePreloadCasFailure&&matchStartSessionKey)recoverPreloadAck(true);
+    if(mountedControl&&activePreloadCasFailure&&matchStartSessionKey) {
+      recoverPreloadAck(true);
+      // Never retry an ambiguous or potentially dispatched LOADED. Only the
+      // explicit zero-send marker, exact verified frozen actor and retained
+      // local assets permit one ordinary fresh attempt, with all normal gates.
+      const key=matchStartSessionKey, current=roomRef.current;
+      if(!activePreloadCasFailure.unsent||automaticUnsentLoadedKeyRef.current===key
+        ||loadedRecoveryRef.current||preloadAttemptRef.current===key
+        ||!syncOptions||current.status!=="preloading"||current.matchStart?.startAtServerMs!=null
+        ||document.visibilityState!=="visible"||navigator.onLine===false||!allowRoomRecoveryRef.current
+        ||preloadReadinessRef.current?.sessionKey!==key||!reviewedAudioReady
+        ||(reviewedClockFailureRef.current!==null&&reviewedClockFailureRef.current===gameplayAudioContextRef.current)
+        ||!current.participants.some(p=>p.participantId===syncOptions.participantId&&p.kind==="human"&&p.role===syncOptions.role&&p.loadState!=="loaded"))return;
+      const match=current.matchStart;
+      if(!match||key!==`${match.matchId}:${match.roomRevision}:${match.startRevision}:${syncOptions.participantId}`)return;
+      const ready=mountedControl.current();
+      if(!ready||ready.snapshot!==current||ready.actorId!==syncOptions.participantId||ready.role!==syncOptions.role){
+        if(automaticUnsentSyncKeyRef.current!==key&&!mountedControl.verifiedForRender()){
+          automaticUnsentSyncKeyRef.current=key;
+          void recoverRoomSyncRef.current?.();
+        }
+        return;
+      }
+      automaticUnsentLoadedKeyRef.current=key;
+      setPreloadCasFailure(previous=>previous?.sessionKey===key?null:previous);
+      setPreloadRetryNonce(value=>value+1);
+    }
     // Recheck only on an existing render, including when pending occupancy
     // clears. The synchronous local guard coalesces calls; no timer/poll.
   });
