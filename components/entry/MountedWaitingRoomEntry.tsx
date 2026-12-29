@@ -8,6 +8,7 @@ import type {WaitingRebindFence} from "../../multiplayer/mounted-persistent-stag
 import {isCanonicalRoomSnapshot} from "../../multiplayer/room-sync";
 import {resolveWaitingRoomIdentity,roomAvatarMatchesSavedIdentity} from "./entry-room-identity";
 import WaitingRoomPanel from "../multiplayer/WaitingRoomPanel";
+import styles from "./MountedWaitingRoomEntry.module.css";
 
 export default function MountedWaitingRoomEntry({roomId}:{roomId:string}){
  return <MountedWaitingRoomLifetime key={roomId} roomId={roomId}/>;
@@ -97,12 +98,22 @@ function MountedWaitingRoomLifetime({roomId}:{roomId:string}){
  // Pending recovery-only, closed/unknown hidden. No auto writes.
  const heading=view.kind==="pending-host"?"CHỜ KHÔI PHỤC HOST":view.kind==="closed"?"PHÒNG ĐÃ ĐÓNG":
   view.kind==="left"?"ĐÃ RỜI PHÒNG":view.kind==="checking"?"ĐANG XÁC MINH PHÒNG":"CHƯA THỂ MỞ PHÒNG";
- return <main data-testid="mounted-waiting-gate" role="status">
-   <strong>{heading}</strong>
-   <p>Không hiển thị trạng thái phòng cũ.</p>
-   {view.kind==="pending-host"&&<><button onClick={()=>act("recover")}>Khôi phục Host</button><button onClick={()=>act("leave")}>Rời phòng</button></>}
-   {view.kind==="unknown"&&<button onClick={()=>void dispatcherRef.current?.reconcileUnknown()}>Kiểm tra biên nhận cũ</button>}
-   {lookupNotice&&<p>{lookupNotice}</p>}
-   <a href="/rooms">← Quay lại sảnh phòng</a>
+ const verifying=view.kind==="checking";
+ return <main className={styles.gate} data-testid="mounted-waiting-gate" data-gate-kind={view.kind}>
+   <section className={styles.card} aria-labelledby="mounted-gate-heading">
+     <div className={styles.brand} aria-hidden="true">DANCE<span>UP</span></div>
+     <div className={styles.brandSub} aria-hidden="true">DANCE TOGETHER</div>
+     <div role="status" aria-live="polite" aria-atomic="true" className={styles.status}>
+       <div className={verifying?styles.spinner:styles.symbol} aria-hidden="true">{verifying?"":view.kind==="closed"||view.kind==="left"?"✓":"!"}</div>
+       <h1 id="mounted-gate-heading">{heading}</h1>
+       <p>{verifying?"Đang xác nhận thành viên và trạng thái phòng…":"Không hiển thị trạng thái phòng cũ."}</p>
+       {lookupNotice&&<p className={styles.notice}>{lookupNotice}</p>}
+     </div>
+     <div className={styles.actions}>
+       {view.kind==="pending-host"&&<><button onClick={()=>act("recover")} type="button">Khôi phục Host</button><button onClick={()=>act("leave")} type="button">Rời phòng</button></>}
+       {view.kind==="unknown"&&<button onClick={()=>void dispatcherRef.current?.reconcileUnknown()} type="button">Kiểm tra biên nhận cũ</button>}
+       <a href="/rooms">← Quay lại sảnh phòng</a>
+     </div>
+   </section>
  </main>;
 }

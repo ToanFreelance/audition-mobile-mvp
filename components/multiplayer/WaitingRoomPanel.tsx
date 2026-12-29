@@ -1677,15 +1677,43 @@ function LegacyWaitingRoomPanel({
   const hostView = syncOptions
     ? syncOptions.participantId === room.hostParticipantId
     : viewer.participantId === room.hostParticipantId;
-  const startGate = useMemo(() => {
+  const startWaitAuthority = "Đang xác nhận trạng thái phòng…";
+  const startWaitSong = "Đang xác nhận bài nhạc…";
+  const startWaitStage = "Đang xác nhận sân khấu…";
+  const assessStartGate = (snapshot: RoomState) => {
     if(mountedControl&&!mountedControl.persistentRequested())return {allowed:false,reason:"Chưa xác minh quyền bắt đầu trận."};
     if (resultsReadOnly) return { allowed: false, reason: "Đang chờ mọi người trở về phòng chờ." };
+    if (mountedControl && (songPending || songPendingRef.current)) return { allowed:false, reason:startWaitSong };
+    if (mountedControl && (stagePending || stagePendingRef.current)) return { allowed:false, reason:startWaitStage };
     if (!canonicalVerified) return { allowed: false, reason: "Chưa xác minh trạng thái phòng. Hãy đồng bộ lại." };
-    if (roomContainsNonPlayableCharacter(room.participants.map(item => item.avatar))) {
+    if (mountedControl && syncOptions) {
+      const live=mountedControl.current();
+      if (!live || live.snapshot!==snapshot || snapshot!==roomRef.current
+        || live.actorId!==syncOptions.participantId || live.role!=="host")
+        return {allowed:false,reason:startWaitAuthority};
+    }
+    if (roomContainsNonPlayableCharacter(snapshot.participants.map(item => item.avatar))) {
       return { allowed: false, reason: "Nhân vật hoặc trang phục chưa hợp lệ để bắt đầu." };
     }
-    return canStartRoom(room);
-  }, [room, canonicalVerified, resultsReadOnly,mountedControl]);
+    return canStartRoom(snapshot);
+  };
+  const startGate = assessStartGate(room);
+  const [, updateStartAvailability] = useState(0);
+  // current() is a synchronous view of the already-mounted owner. Background
+  // read occupancy can clear without a React render; only recheck this local
+  // flag while the START button is visibly waiting (no network or warmup).
+  useEffect(() => {
+    if (!mountedControl || !syncOptions || !hostView || room.status!=="waiting"
+      || !canonicalVerified || resultsReadOnly || startGate.reason!==startWaitAuthority) return;
+    const tick = () => {
+      if (document.visibilityState!=="visible") return;
+      const live=mountedControl.current();
+      if(live?.snapshot===roomRef.current && live.actorId===syncOptions.participantId && live.role==="host")
+        updateStartAvailability(value=>value+1);
+    };
+    const timer=window.setInterval(tick,500);
+    return()=>window.clearInterval(timer);
+  },[mountedControl,syncOptions,hostView,room.status,canonicalVerified,resultsReadOnly,startGate.reason]);
   const participantById = useMemo(
     () => new Map(displayRoom.participants.map(item => [item.participantId, item])),
     [displayRoom.participants],
@@ -3278,9 +3306,19 @@ function LegacyWaitingRoomPanel({
   };
 
   const freezeMatchForStart = () => {
-    if ((mountedControl&&!mountedControl.persistentRequested())||!hostView || startIntentPending || startGestureAttemptRef.current || frozenMatchManifest || !startGate.allowed) return;
+    if ((mountedControl&&!mountedControl.persistentRequested())||!hostView || startIntentPending || startGestureAttemptRef.current || frozenMatchManifest) return;
+    const liveGate=assessStartGate(roomRef.current);
+    if(!liveGate.allowed){
+      if(mountedControl){setSyncDetail(liveGate.reason);updateStartAvailability(value=>value+1);}
+      return;
+    }
+    // Preserve the original live guard as defense in depth; no audio unlock
+    // or mutation while the mounted authority is temporarily unavailable.
     if (syncOptions && (mountedControl?!mountedControl.current():canonicalSyncRef.current?.key !== syncKey
-      || canonicalSyncRef.current?.state !== "verified" || transportRef.current?.status !== "connected")) return;
+      || canonicalSyncRef.current?.state !== "verified" || transportRef.current?.status !== "connected")) {
+      if(mountedControl){setSyncDetail(startWaitAuthority);updateStartAvailability(value=>value+1);}
+      return;
+    }
     const audioActivated = activateGameplayAudioFromGesture();
     const startAudioContext = gameplayAudioContextRef.current;
     if (mountedControl && suppressLegacyAudioWarmup && (!audioActivated || !startAudioContext)) return;
@@ -4092,6 +4130,7 @@ function LegacyWaitingRoomPanel({
                 || frozenMatchManifest
                 || matchStartSession
               )}
+              title={!startGate.allowed ? startGate.reason ?? undefined : undefined}
               onClick={freezeMatchForStart}
               type="button"
             >
@@ -4101,7 +4140,10 @@ function LegacyWaitingRoomPanel({
                   ? room.status === "countdown" ? "⏱ COUNTDOWN" : "⏳ PRELOADING"
                   : frozenMatchManifest
                     ? "✓ MATCH ĐÃ KHÓA"
-                    : "▶ Bắt đầu"}
+                    : startGate.reason===startWaitSong ? "⏳ ĐANG ĐỔI NHẠC"
+                      : startGate.reason===startWaitStage ? "⏳ ĐANG ĐỔI SÂN KHẤU"
+                        : startGate.reason===startWaitAuthority ? "⏳ CHỜ XÁC MINH"
+                          : "▶ Bắt đầu"}
             </button>
           ) : (
             <button
@@ -4341,7 +4383,7 @@ function LegacyWaitingRoomPanel({
               <span className={styles.syncIndicator}
                 data-testid="room-sync-indicator" data-sync-state={roomSyncVisual}
                 role="status" aria-live="polite"
-                title={canonicalSync?.message ?? "Trạng thái đồng bộ phòng"}
+                title={canonicalVerified ? "Trạng thái đồng bộ phòng đã xác minh" : canonicalSync?.message ?? "Trạng thái đồng bộ phòng"}
               >{roomSyncVisualText}{assetWarmup && (
                 <span data-testid="room-asset-warmup" data-warmup-state={assetWarmup.phase}
                   className={styles.assetWarmupIndicator}
@@ -4790,13 +4832,15 @@ function LegacyWaitingRoomPanel({
         <div className={styles.safeBottom} />
       </section>
       {resultsReadOnly && (
-        <aside role="status" data-testid="results-return-waiting-status"
-          style={{ position: "absolute", zIndex: 20, bottom: "1rem", left: "1rem", right: "1rem",
-            padding: "0.8rem", borderRadius: "0.5rem", background: "#18102b", color: "#fff" }}>
-          <strong>{returnedWhilePeersResolve ? "Đã trở về cùng phòng chờ. Đang chờ mọi người…" : "Đang xác minh trở về phòng…"}</strong>
-          <span> · {room.participants.length}/{room.maxPlayers}</span>
-          <span style={{ display: "block" }}>{room.participants.map(member =>
-            `${member.displayName}: ${resultsReturnLabels?.get(member.participantId) ?? "Đang đồng bộ"}`).join(" · ")}</span>
+        <aside className={styles.resultsReturnStatus} data-testid="results-return-waiting-status">
+          <div role="status" aria-live="polite" aria-atomic="true" className={styles.resultsReturnCopy}>
+            <strong>{returnedWhilePeersResolve ? "Đã trở về · Đang chờ mọi người" : "Đang xác minh trở về phòng"}</strong>
+            <span>{room.participants.length}/{room.maxPlayers} · {room.participants.map(member =>
+              `${member.displayName}: ${resultsReturnLabels?.get(member.participantId) ?? "Đang đồng bộ"}`).join(" · ")}</span>
+          </div>
+          {resultsReturn.current && <button type="button" className={styles.resultsReturnCheck}
+            data-testid="results-return-status-recheck"
+            onClick={() => resultsReturn.current && resultsReturn.recheckWaitingStatus(resultsReturn.current.witness)}>Kiểm tra lại</button>}
         </aside>
       )}
     </main>

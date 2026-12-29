@@ -74,6 +74,7 @@ export function useResultsReturn(roomRef: RefObject<RoomState>, room: RoomState,
   const [view, setView] = useState<View | null>(null);
   const [generation, setGeneration] = useState(0);
   const wakeRef = useRef<(() => void) | null>(null);
+  const statusReadRef = useRef<(() => void) | null>(null);
   const acceptsActor = useRef(actorId);
   acceptsActor.current = actorId;
 
@@ -116,6 +117,18 @@ export function useResultsReturn(roomRef: RefObject<RoomState>, room: RoomState,
     wakeRef.current?.();
   }, [roomRef]);
 
+  const recheckWaitingStatus = useCallback((witness: Witness) => {
+    const journey = journeyRef.current;
+    if (!journey || !sameTuple(journey.witness,witness) || acceptsActor.current !== witness.actorParticipantId
+      || (!activeBinding(roomRef.current,witness) && !retiredReadback(roomRef.current,witness))) return;
+    const now=performance.now();
+    if (journey.lastManualRecheckMs !== undefined && now - journey.lastManualRecheckMs < 2_000) return;
+    journey.lastManualRecheckMs=now;
+    // Existing journey only: signed projection and original-receipt readback.
+    // Do not create a return/report/reconcile mutation from this button.
+    statusReadRef.current?.();
+  }, [roomRef]);
+
   useEffect(() => {
     const journey = journeyRef.current;
     if (!journey) return;
@@ -152,9 +165,15 @@ export function useResultsReturn(roomRef: RefObject<RoomState>, room: RoomState,
       }
       if ((lastPhase === "reported" && state.phase === "pending")
         || (lastPhase === "returned" && state.phase !== "returned")) return null;
+      // Do not advance the local phase latch if the mounted owner rejects
+      // adoption (e.g. another verified revision arrived while reading).
+      adoptRef.current(response.snapshot);
+      // A void adopter may decline (removed owner or stale revision).
+      // Only the exact authenticated snapshot actually installed in the
+      // live owner may advance this journey or mark it finished.
+      if (!valid() || roomRef.current !== response.snapshot) return null;
       journey.incarnation = state.incarnation;
       lastPhase = state.phase;
-      adoptRef.current(response.snapshot);
       setView({ witness, state, intent: journey.intent });
       if (retiredReadback(response.snapshot, witness) && state.phase === "returned") finished = true;
       return state;
@@ -180,7 +199,7 @@ export function useResultsReturn(roomRef: RefObject<RoomState>, room: RoomState,
         if (controller === operation) controller = null;
       }
     };
-    const cycle = async () => {
+    const cycle = async (readOnly = false) => {
       if (busy || finished || !valid() || !eligible()) return;
       if (timer !== undefined) window.clearTimeout(timer);
       busy = true;
@@ -203,6 +222,7 @@ export function useResultsReturn(roomRef: RefObject<RoomState>, room: RoomState,
         let state = apply(response);
         if (!state || !valid()) return;
         healthy = true;
+        if (readOnly) return;
         if (finished || !activeBinding(roomRef.current, witness) || roomRef.current.status !== "playing"
           || state.snapshotRevision !== roomRef.current.revision || !eligible()) return;
         if (state.phase === "pending") {
@@ -234,7 +254,9 @@ export function useResultsReturn(roomRef: RefObject<RoomState>, room: RoomState,
       }
     };
     const wake = () => { if (eligible()) void cycle(); };
+    const statusRead = () => { if (eligible()) void cycle(true); };
     wakeRef.current = wake;
+    statusReadRef.current = statusRead;
     document.addEventListener("visibilitychange", wake);
     for (const event of ["online", "focus", "pageshow"]) window.addEventListener(event, wake);
     wake();
@@ -243,6 +265,7 @@ export function useResultsReturn(roomRef: RefObject<RoomState>, room: RoomState,
       controller?.abort();
       if (timer !== undefined) window.clearTimeout(timer);
       if (wakeRef.current === wake) wakeRef.current = null;
+      if (statusReadRef.current === statusRead) statusReadRef.current = null;
       document.removeEventListener("visibilitychange", wake);
       for (const event of ["online", "focus", "pageshow"]) window.removeEventListener(event, wake);
     };
@@ -252,5 +275,5 @@ export function useResultsReturn(roomRef: RefObject<RoomState>, room: RoomState,
   useEffect(() => { wakeRef.current?.(); }, [room.revision, room.status]);
   const current = view && actorId === view.witness.actorParticipantId
     && (activeBinding(room, view.witness) || retiredReadback(room, view.witness)) ? view : null;
-  return { current, observeNaturalEnd, requestReturn, recheckReturn };
+  return { current, observeNaturalEnd, requestReturn, recheckReturn, recheckWaitingStatus };
 }

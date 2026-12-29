@@ -1995,3 +1995,34 @@ button.goldenCard:disabled{opacity:.65}
 }
 
 .preloadAudioButton.preparingExitButton { min-height: 44px; max-width: 100%; }
+/* Returned actor retains a truthful locked state while peers resolve.
+   Compact top status leaves the player roster and footer visible. */
+.resultsReturnStatus {
+  position:absolute;
+  top:calc(env(safe-area-inset-top,0px) + 76px);
+  left:50%;
+  transform:translateX(-50%);
+  z-index:20;
+  width:min(calc(100vw - 24px),398px);
+  box-sizing:border-box;
+  padding:8px 10px;
+  border:1px solid #938cfb;
+  border-radius:14px;
+  background:linear-gradient(145deg,#272051f5,#1e2b58f5);
+  box-shadow:0 0 16px #6f5cff70;
+  color:#f5f4ff;
+  display:flex;
+  align-items:center;
+  gap:8px;
+}
+.resultsReturnCopy { min-width:0; flex:1; display:grid; gap:3px; font-size:11px; line-height:1.3; overflow-wrap:anywhere; }
+.resultsReturnCopy strong { color:#d4f8ff;font-size:13px; }
+.resultsReturnCopy span { color:#e0dcff; }
+.resultsReturnCheck {
+  flex:none;min-height:44px;max-width:100px;
+  border:1px solid #a1d4ff;border-radius:10px;
+  background:#2d4d91;color:#fff;font:inherit;font-size:11px;font-weight:750;
+  padding:6px 9px;cursor:pointer;
+}
+.resultsReturnCheck:focus-visible { outline:2px solid #a8f6ff;outline-offset:2px; }
+@media (max-height:500px) { .resultsReturnStatus { top:calc(env(safe-area-inset-top,0px) + 58px); } }
