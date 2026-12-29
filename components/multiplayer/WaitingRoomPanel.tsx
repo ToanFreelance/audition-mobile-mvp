@@ -73,6 +73,12 @@ import LiveMultiplayerGameplay from "./LiveMultiplayerGameplay";
 import type { MountedPanelControlPort } from "../../multiplayer/mounted-waiting-dispatcher";
 import { useResultsReturn } from "./useResultsReturn";
 import { useLobbyAssetWarmup } from "./useLobbyAssetWarmup";
+import { useMountedWaitingPreparation } from "./useMountedWaitingPreparation";
+import { useWaitingReviewedAudio } from "./useWaitingReviewedAudio";
+import { WAITING_REVIEWED_AUDIO_CLIENT_ENABLED } from "../../multiplayer/waiting-reviewed-audio-contract";
+import type { WaitingAudioProof } from "../../multiplayer/waiting-reviewed-audio";
+import { isUniqueFreshFrozenLobbyMusic } from "./lobby-match-content";
+import type { WaitingPresentation } from "../../multiplayer/waiting-preparation-coordinator";
 import { useLobbyAudioWarmup } from "./useLobbyAudioWarmup";
 import { useLobbyClockWarmup } from "./useLobbyClockWarmup";
 import { lobbyAudioWarmupIdentity, usableWarmClock, warmClockMatchesProbe } from "../../multiplayer/lobby-media-warmup";
@@ -707,6 +713,7 @@ function LegacyWaitingRoomPanel({
   const waitingWarmupEnabled = Boolean(!mountedControl&&syncOptions && canonicalVerified
     && browserOnline && room.status === "waiting" && !leftRoom && !leaveIntentPending && !startIntentPending);
   const [qaWarmupRosterKey, setQaWarmupRosterKey] = useState<string | null>(null);
+  const [qaPreparationStage, setQaPreparationStage] = useState<WaitingPresentation | null>(null);
   const currentQaRosterKey = QA_PINNED_RELEASE_WARMUP
     ? qaM3StageRosterKey(room.roomId, visualPreset, room.participants) : null;
   const avatarStageReady = !QA_PINNED_RELEASE_WARMUP || !room.participants.some(participant => isM3CatalogAvatar(participant.avatar))
@@ -715,18 +722,60 @@ function LegacyWaitingRoomPanel({
   // resurrect legacy audio fetch/decode or compete with the first avatar render.
   const mountedWarmupScope = Boolean(QA_PINNED_RELEASE_WARMUP && mountedControl && syncOptions && canonicalVerified && browserOnline
     && !leftRoom && !leaveIntentPending && !startIntentPending);
-  const mountedVisualWarmup = mountedWarmupScope && room.status === "waiting" && avatarStageReady;
-  const assetWarmup = useLobbyAssetWarmup(room, (waitingWarmupEnabled && avatarStageReady) || mountedVisualWarmup,
-    mountedControl ? "mounted-visual" : "legacy");
-  // One provisional sample in WAITING and, if still needed, one during the
-  // same frozen PRELOADING before all humans LOADED. No recurring mounted poll.
+  const legacyAssetWarmup = useLobbyAssetWarmup(room, waitingWarmupEnabled && avatarStageReady, "legacy");
   const mountedPreloadClock = mountedWarmupScope && room.status === "preloading" && !!room.matchStart
     && room.participants.some(p => p.kind === "human" && p.loadState !== "loaded");
   const clockWarmupTrigger = mountedPreloadClock && room.matchStart
     ? JSON.stringify([room.matchStart.matchId, room.matchStart.roomRevision, room.matchStart.startRevision])
     : null;
-  const warmClock = useLobbyClockWarmup(syncKey, waitingWarmupEnabled || mountedVisualWarmup || mountedPreloadClock,
-    sampleLobbyServerClock, mountedControl ? "once" : "periodic", clockWarmupTrigger);
+  const preparationEvidence = mountedWarmupScope ? mountedControl?.scoringEvidence() : null;
+  const preparationFence = preparationEvidence && preparationEvidence.snapshot===roomRef.current
+    && preparationEvidence.actorId===syncOptions?.participantId && preparationEvidence.proof.role===syncOptions?.role
+    && preparationEvidence.proof.phase===room.status
+    ? JSON.stringify([preparationEvidence.proof.roomId,preparationEvidence.proof.incarnation,
+        preparationEvidence.proof.entryOperationId,preparationEvidence.actorId,preparationEvidence.proof.role,
+        preparationEvidence.proof.version])
+    : null;
+  const mountedVisualPreparation = useMountedWaitingPreparation({
+    room, fence: preparationFence, generation: preparationEvidence?.proof.generation??null, enabled: mountedWarmupScope,
+    presentation: qaPreparationStage?.rosterKey===currentQaRosterKey ? qaPreparationStage : null,
+  });
+  const assetWarmup = mountedControl ? mountedVisualPreparation : legacyAssetWarmup;
+  // One provisional clock flight, independent of optional visual/cache work.
+  // The original mandatory fresh clock and safe epoch guards remain unchanged.
+  const mountedClockEnabled = Boolean(preparationFence && (mountedPreloadClock ||
+    (mountedWarmupScope && room.status==="waiting" && qaPreparationStage?.rosterKey===currentQaRosterKey)));
+  const warmClock = useLobbyClockWarmup(syncKey, waitingWarmupEnabled || mountedClockEnabled,
+    sampleLobbyServerClock, mountedControl ? "once" : "periodic", clockWarmupTrigger,
+    mountedControl ? preparationFence : undefined);
+  const readReviewedAudioProof = (waiting:boolean):WaitingAudioProof|null => {
+    if(!WAITING_REVIEWED_AUDIO_CLIENT_ENABLED||!mountedControl||!syncOptions)return null;
+    const actual=roomRef.current,evidence=mountedControl.scoringEvidence(),p=evidence?.proof;
+    if(!evidence||!p||evidence.snapshot!==actual||evidence.actorId!==syncOptions.participantId
+      ||p.role!==syncOptions.role||p.phase!==actual.status||p.roomId!==actual.roomId||!actual.selectedSongId)return null;
+    if(waiting){
+      if(actual.status!=="waiting"||actual.matchStart!=null||p.match!==null)return null;
+    }else{
+      const m=actual.matchStart;
+      if((actual.status!=="preloading"&&actual.status!=="countdown")||!m||!p.match
+        ||p.match.matchId!==m.matchId||p.match.roomRevision!==m.roomRevision||p.match.startRevision!==m.startRevision
+        ||p.generation!==m.startRevision||m.manifest.roomId!==actual.roomId
+        ||m.manifest.content.songId!==actual.selectedSongId)return null;
+    }
+    return {actorId:evidence.actorId,songId:actual.selectedSongId,
+      match:!waiting&&p.match?{matchId:p.match.matchId,roomRevision:p.match.roomRevision,startRevision:p.match.startRevision}:undefined,
+      wire:{action:"waiting-reviewed-audio",
+      roomId:p.roomId,incarnation:p.incarnation,entryOperationId:p.entryOperationId,sessionScope:p.sessionScope,
+      role:p.role,revision:p.revision,generation:p.generation,version:p.version}};
+  };
+  const reviewedWaitingProof = readReviewedAudioProof(room.status==="waiting");
+  const reviewedWaitingAudio = useWaitingReviewedAudio({room,proof:reviewedWaitingProof,
+    enabled:WAITING_REVIEWED_AUDIO_CLIENT_ENABLED&&mountedWarmupScope&&room.status==="waiting"
+      &&qaPreparationStage?.rosterKey===currentQaRosterKey
+      &&Boolean(qaPreparationStage?.allActorsReady||qaPreparationStage?.mode==="fallback"),
+    allowRetain:Boolean(mountedControl&&browserOnline&&!leftRoom&&!leaveIntentPending
+      &&(room.status==="waiting"||room.status==="preloading"||room.status==="countdown")),
+    readWaiting:()=>readReviewedAudioProof(true),readFrozen:()=>readReviewedAudioProof(false)});
   const audioWarmup = useLobbyAudioWarmup(leftRoom ? null : syncKey, room.selectedSongId,
     gameplayAudioContextRef.current, waitingWarmupEnabled && !suppressLegacyAudioWarmup, audioActivationNonce);
   const roomSyncVisual = waitingRoomSyncIndicatorState(
@@ -2671,7 +2720,13 @@ function LegacyWaitingRoomPanel({
         if (warmed) await warmed.destroy();
         return;
       }
-      const transport = warmed ?? new WebAudioTransport(music.audioUrl, activeContext, "force-cache", reviewedIdentity);
+      // Optional candidate is taken synchronously after the existing fresh
+      // frozen resolver; no waiting on a possibly hung native optional tail.
+      const encodedCandidate=reviewedIdentity&&suppressLegacyAudioWarmup
+        ? reviewedWaitingAudio.take(matchStartSession.manifest,music,reviewedIdentity,
+          isUniqueFreshFrozenLobbyMusic(music,matchStartSession.manifest.content.songId))
+        : null;
+      const transport = warmed ?? new WebAudioTransport(music.audioUrl, activeContext, "force-cache", reviewedIdentity,encodedCandidate);
       if (warmed) recordC3StartCheckpoint("gameplay-audio-warmup-reused");
       try {
         await transport.prepare();
@@ -3335,6 +3390,7 @@ function LegacyWaitingRoomPanel({
       if(mountedControl){setSyncDetail(startWaitAuthority);updateStartAvailability(value=>value+1);}
       return;
     }
+    reviewedWaitingAudio.pause();
     const audioActivated = activateGameplayAudioFromGesture();
     const startAudioContext = gameplayAudioContextRef.current;
     if (mountedControl && suppressLegacyAudioWarmup && (!audioActivated || !startAudioContext)) return;
@@ -4459,7 +4515,10 @@ function LegacyWaitingRoomPanel({
                 <span data-testid="room-asset-warmup" data-warmup-state={assetWarmup.phase}
                   className={styles.assetWarmupIndicator}
                   title="Chuẩn bị tài nguyên trước trận trên thiết bị này; START vẫn kiểm tra chính thức."
-                >{" · "}{assetWarmup.phase === "ready" ? "✓ ASSETS"
+                >{" · "}{mountedControl ? (assetWarmup.phase === "ready" ? "CACHE CHECKED"
+                  : assetWarmup.phase === "partial" ? "CACHE PARTIAL"
+                  : assetWarmup.total ? `CACHE ${assetWarmup.completed}/${assetWarmup.total}` : "↻ CACHE")
+                  : assetWarmup.phase === "ready" ? "✓ ASSETS"
                   : assetWarmup.phase === "partial" ? "ASSET CHECK"
                   : assetWarmup.total ? `ASSETS ${assetWarmup.completed}/${assetWarmup.total}` : "↻ ASSETS"}</span>
               )}{audioWarmup.status && (
@@ -4482,7 +4541,9 @@ function LegacyWaitingRoomPanel({
                     <span>Kết nối · {syncStatus === "connected" ? "Đã kết nối" : "Đang đồng bộ"}</span>
                     {room.status === "waiting" && (
                       <>
-                        <span data-testid="warmup-settings-assets">Tài nguyên máy này · {assetWarmup?.phase === "ready"
+                        <span data-testid="warmup-settings-assets">{mountedControl ? "Kiểm tra đệm cục bộ" : "Tài nguyên máy này"} · {mountedControl ? (assetWarmup?.phase === "ready"
+                          ? "Đã kiểm tra" : assetWarmup?.phase === "partial" ? "Kiểm tra một phần" : "Đang kiểm tra")
+                          : assetWarmup?.phase === "ready"
                           ? "Đã chuẩn bị" : assetWarmup?.phase === "partial" ? "Kiểm tra khi START"
                           : assetWarmup?.total ? `${assetWarmup.completed}/${assetWarmup.total}` : "Đang chuẩn bị"}</span>
                         <span data-testid="warmup-settings-audio">Nhạc · {audioWarmup.status === "ready"
@@ -4590,6 +4651,7 @@ function LegacyWaitingRoomPanel({
               then releases it before manifest resolution/asset preload. */}
           {hasVerifiedRoomOnce && (!startIntentPending || startGestureProofPending) && (!matchStartSession || returnedWhilePeersResolve) && <WaitingRoomStage3D
             onQaStageReady={QA_PINNED_RELEASE_WARMUP ? setQaWarmupRosterKey : undefined}
+            onQaPreparationStage={QA_PINNED_RELEASE_WARMUP && mountedControl ? setQaPreparationStage : undefined}
             roomArtworkReady={showRoomArtwork ? roomArtworkReady : undefined}
             canReloadRoom={!resultsReadOnly && !startIntentPending && room.status === "waiting" && !room.matchStart && !frozenMatchManifest
               && !leftRoom && !leaveIntentPending && !manualHostTransferPending && !readyIntentPending && !stagePending}

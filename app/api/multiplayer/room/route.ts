@@ -1,10 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
+import { WAITING_REVIEWED_AUDIO_TEST_PREVIEW, parseWaitingReviewedAudioRead, waitingReviewedAudioRpcArgs, parseWaitingReviewedAudioResponse } from "../../../../multiplayer/waiting-reviewed-audio-contract";
 import {assertUnmarkedScoringStartDraft} from "../../../../multiplayer/scoring-pin";
 import {SCORING_V2_SERVER_IMPLEMENTATION_RELEASED,stampReviewedScoringAtStart,scoringLoadedFence,readExactAlohaScoringMetadata} from "./scoring-server-policy";
 import { activeBindingDraftEnabled, parseActiveBindingQuery, parseOwnActiveBindingServerProjection } from "../../../../multiplayer/active-binding-draft";
 import { verifiedWaitingSession } from "../../../../lib/verified-waiting-session";
 import {P2_ELIGIBILITY_HEARTBEAT_RELEASED,parseEligibilityHeartbeat,eligibilityHeartbeatRPC,parseHeartbeatDisposition} from "../../../../multiplayer/eligibility-heartbeat";
-import { isSameOrigin, propagateSession, supabaseRequest } from "../../../../lib/account-auth";
+import { isSameOrigin, propagateSession, supabaseRequest, resolveCurrentAccountSession } from "../../../../lib/account-auth";
 import { claimedRoomActor, resolveRoomActor, type RoomActor } from "../../../../lib/room-actor-session";
 import { getServerStorageConfig, serverStorageRequest, storageHeaders } from "../../../../lib/server-storage";
 import {parseRoomEntryMode} from "../../../../multiplayer/room-entry-mode";
@@ -1212,12 +1213,42 @@ async function performMountedEligibilityHeartbeat(request:NextRequest,raw:unknow
  }catch{return respond(jsonError("Eligibility outcome unknown.",503,{code:"storage-unavailable"}))}
 }
 
+// P1b optional read, default OFF; no general authority or mutation fallback.
+async function performWaitingReviewedAudio(request:NextRequest,raw:unknown){
+ const unavailable=()=>jsonError("Waiting preparation unavailable.",404);
+ if(!WAITING_REVIEWED_AUDIO_TEST_PREVIEW||process.env.DANCEUP_WAITING_REVIEWED_AUDIO_ENABLED!=="1"||!mountedControlEnabled())return unavailable();
+ const w=parseWaitingReviewedAudioRead(raw);if(!w||request.signal.aborted)return unavailable();
+ const controller=new AbortController();
+ const cancel=()=>controller.abort();
+ request.signal.addEventListener("abort",cancel,{once:true});
+ const timer=setTimeout(cancel,750);
+ try{
+  // Access-only verification: optional preparation never refreshes tokens,
+  // writes cookies, or falls back to an anonymous actor.
+  const account=await resolveCurrentAccountSession(request,controller.signal);
+  if(!account||controller.signal.aborted)return unavailable();
+  const actor:RoomActor={participantId:"player-"+account.user.id,account};
+  const scope=verifiedWaitingSession(actor);
+  const payload=scope&&waitingReviewedAudioRpcArgs(w,{actorId:actor.participantId,...scope});
+  const config=getServerStorageConfig();
+  if(!payload||!scope||!config||controller.signal.aborted)return unavailable();
+  const response=await fetch(config.url+"/rest/v1/rpc/qg36_waiting_reviewed_audio_v1",{method:"POST",cache:"no-store",
+   headers:storageHeaders(config.key),body:JSON.stringify(payload),signal:controller.signal});
+  if(!response.ok||controller.signal.aborted){if(response.body)try{await response.body.cancel();}catch{}return unavailable();}
+  const parsed=parseWaitingReviewedAudioResponse(await response.json(),w,actor.participantId);
+  if(!parsed||controller.signal.aborted)return unavailable();
+  return NextResponse.json({...parsed,sessionScope:scope.sessionScope},{headers:{"Cache-Control":"no-store, max-age=0"}});
+ }catch{return unavailable();}
+ finally{clearTimeout(timer);request.signal.removeEventListener("abort",cancel);}
+}
+
 export async function POST(request: NextRequest) {
   if (!isSameOrigin(request)) return jsonError("Invalid request origin.", 403);
 
   let body: RoomMutationBody | null = null;
   try {
     const raw: unknown = await request.json();
+    if (admissionObject(raw) && raw.action === "waiting-reviewed-audio") return performWaitingReviewedAudio(request,raw);
     if (admissionObject(raw) && raw.action === "mounted-eligibility-heartbeat") return performMountedEligibilityHeartbeat(request,raw);
     if (admissionObject(raw) && raw.action === "waiting-admission-scope") return performWaitingAdmissionScope(request,raw);
     if (admissionObject(raw) && raw.action === "waiting-admission") return performWaitingAdmission(request, raw);

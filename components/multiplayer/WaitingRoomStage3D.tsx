@@ -85,6 +85,7 @@ type Props = {
   onSelectParticipant?: (participant: RoomParticipant) => void;
   onAppearancePortrait?: (roomId: string, appearanceKey: string, src: string) => void;
   onQaStageReady?: (rosterKey: string | null) => void;
+  onQaPreparationStage?: (state: import("../../multiplayer/waiting-preparation-coordinator").WaitingPresentation | null) => void;
 };
 
 type StageNode = {
@@ -803,6 +804,7 @@ export default function WaitingRoomStage3D({
   onSelectParticipant,
   onAppearancePortrait,
   onQaStageReady,
+  onQaPreparationStage,
 }: Props) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [danceUpDecorReady, setDanceUpDecorReady] = useState(false);
@@ -2535,6 +2537,23 @@ export default function WaitingRoomStage3D({
     // A sole Host can warm visual assets without waiting for a Guest.
     onQaStageReady?.(participants.length >= 1 && participants.length <= WAITING_ROOM_MAX_PLAYERS ? qaRosterKey : null);
   }, [sceneGeneration, hasM3Participant, stagePresentationReady, renderedActorCount, m3IdleCount, participants, qaRosterKey, onQaStageReady]);
+
+  const qaActualActor = !webglUnavailable && (hasM3Participant
+    ? participants.some(p=>m3ActorState(p)==="ready")
+    : loadState==="ready" && renderedActorCount>0);
+  const qaAllActualActors = qaActualActor && loadState==="ready" && stagePresentationReady
+    && (!hasM3Participant || (m3IdleCount===participants.length
+      && participants.every(p=>m3ActorState(p)==="ready")
+      && qaPhaseRef.current?.generation===sceneGeneration
+      && Boolean(qaPhaseRef.current?.isReady(participants))));
+  const qaExplicitFallback = webglUnavailable || loadState==="fallback";
+  useLayoutEffect(()=>{
+    if (!QA_STAGE_PHASE_TRACE || !onQaPreparationStage) return;
+    onQaPreparationStage(qaActualActor
+      ? {rosterKey:qaRosterKey,mode:"real-actor",allActorsReady:qaAllActualActors}
+      : qaExplicitFallback ? {rosterKey:qaRosterKey,mode:"fallback",allActorsReady:false} : null);
+    return ()=>onQaPreparationStage(null);
+  },[qaRosterKey,sceneGeneration,qaActualActor,qaAllActualActors,qaExplicitFallback,onQaPreparationStage]);
 
   if (webglUnavailable) {
     // Keep a usable roster even in Golden layout, where the slot dock only

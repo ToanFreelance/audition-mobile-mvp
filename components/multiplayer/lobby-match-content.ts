@@ -26,6 +26,7 @@ import { generateLobbyMatchSeed, type LobbyMatchFreezeInput } from "../../multip
 import type { MatchManifest, RoomState } from "../../multiplayer/types";
 import type { PresentationResourceReadiness } from "../../multiplayer/match-start-protocol";
 import { selectLobbyMusicConfig } from "../../multiplayer/lobby-song-config";
+import { WAITING_REVIEWED_AUDIO_CLIENT_ENABLED } from "../../multiplayer/waiting-reviewed-audio-contract";
 
 const GAMEPLAY_CONFIG_VERSION = "solo-easy-locked-v1";
 const QA_PINNED_RELEASE_WARMUP = process.env.NEXT_PUBLIC_VERCEL_ENV === "preview"
@@ -82,7 +83,11 @@ async function sha256(value: unknown) {
   return `sha256:${hex}`;
 }
 
-export async function fetchPlayableMusicConfig(songId: string, signal?: AbortSignal) {
+const frozenUniqueLobbyMusic = new WeakMap<MusicConfig,string>();
+export function isUniqueFreshFrozenLobbyMusic(music:MusicConfig,songId:string):boolean {
+  return frozenUniqueLobbyMusic.get(music)===songId;
+}
+export async function fetchPlayableMusicConfig(songId: string, signal?: AbortSignal, observeUnique?: (unique:boolean)=>void) {
   // Lobby song IDs are product-facing stable slugs. music_charts rows currently
   // use generated UUID primary keys, so resolve against both id and authored title.
   const response = await fetch("/api/music-config", { cache: "no-store", signal });
@@ -95,6 +100,11 @@ export async function fetchPlayableMusicConfig(songId: string, signal?: AbortSig
   if (!config) throw new Error(`Music config ${songId} is unavailable.`);
   if (!isPlayableMusicConfig(config)) {
     throw new Error(`Music config ${songId} has no playable authored timing.`);
+  }
+  if (observeUnique) {
+    // Same existing normalizer and approved aliases; count all matches in
+    // the already fetched list, never launch another metadata request.
+    observeUnique(data.configs.filter(candidate=>selectLobbyMusicConfig([candidate],songId)===candidate).length===1);
   }
   return config;
 }
@@ -309,7 +319,9 @@ export function resolveFrozenLobbyMusic(manifest: MatchManifest): Promise<MusicC
 }
 
 async function verifyFrozenLobbyMusic(manifest: MatchManifest) {
-  const music = await fetchPlayableMusicConfig(manifest.content.songId);
+  let unique=false;
+  const music = await fetchPlayableMusicConfig(manifest.content.songId,undefined,
+    WAITING_REVIEWED_AUDIO_CLIENT_ENABLED?(value=>{unique=value;}):undefined);
   const audioIdentity = {
     songId: music.id,
     audioUrl: music.audioUrl,
@@ -340,6 +352,7 @@ async function verifyFrozenLobbyMusic(manifest: MatchManifest) {
     || music.spaceStartMs !== manifest.gameplay.spaceStartMs) {
     throw new Error("Frozen gameplay timing no longer matches the MatchManifest.");
   }
+  if (unique) frozenUniqueLobbyMusic.set(music,manifest.content.songId);
   return music;
 }
 
@@ -546,4 +559,65 @@ export async function warmWaitingRoomAssets(
   if (QA_PINNED_RELEASE_WARMUP && mode === "legacy") tasks.unshift(tasks.pop()!);
   // Keep every generation serial and deduplicated; no large parallel reads.
   return runLobbyWarmupTasks(tasks, signal, onProgress);
+}
+
+/** Mounted-only P1a. Optional cache hints, not frozen resource validation.
+ * The actual waiting renderer owns wardrobe loading; never duplicate it. */
+export function mountedWaitingPreparationTasks(
+  room: RoomState, allActorsReady: boolean, stageGeneration: number,
+): import("../../multiplayer/waiting-preparation-coordinator").WaitingPreparationTask[] {
+  const tasks: import("../../multiplayer/waiting-preparation-coordinator").WaitingPreparationTask[] = [];
+  const consumeOptional=async(response:Response,label:string,signal:AbortSignal)=>{
+    if(signal.aborted || !response.ok){
+      if(response.body) try{await response.body.cancel();}catch{}
+      return false;
+    }
+    await consumeAssetResponse(response,label);
+    return !signal.aborted;
+  };
+  if (!allActorsReady) return tasks;
+  const url=(path:string,label:string)=>tasks.push({key:"static:"+path,remember:true,run:async signal=>{
+    const response=await fetch(path,{cache:"force-cache",signal});
+    return consumeOptional(response,label,signal);
+  }});
+  const stageId=resolveRuntimeStageCatalogEntry(room.selectedStageId).runtimeAssetId;
+  if (stageId==="bright-stage-v1" || stageId==="neon-stage-v1") {
+    tasks.push({key:"stage-selection:"+stageGeneration,remember:true,run:async signal=>{
+      const response=await fetch("/api/stage-runtime?stageId="+stageId,{cache:"no-store",signal});
+      if (!response.ok || signal.aborted) {
+        if(response.body) try{await response.body.cancel();}catch{}
+        return false;
+      }
+      const runtime=await response.json() as {stageId?:string;sha256?:string;url?:string};
+      if (signal.aborted || runtime.stageId!==stageId || !runtime.sha256 || !runtime.url) return false;
+      const key="stage:"+stageId+":"+runtime.sha256;
+      if (await isPersistentAssetCached(key)) return !signal.aborted;
+      if (signal.aborted) return false;
+      const asset=await fetchPersistentAsset(runtime.url,{cacheKey:key,request:{signal,headers:{Accept:"model/gltf-binary,application/octet-stream,*/*"}}});
+      return consumeOptional(asset,"Warmup stage",signal);
+    }});
+  }
+  if (stageId==="neon-stage-v1") url("/stages/neon-stage-v1/concept-led-artwork-e28.svg","Neon LED artwork");
+  const hasM3=room.participants.some(p=>isM3CatalogAvatar(p.avatar));
+  for (const p of room.participants) {
+    if (!isM3CatalogAvatar(p.avatar)) {
+      url(resolveCharacterAssetUrl(avatarCharacterAssetId(p.avatar)),"Warmup character");
+      continue;
+    }
+    try {
+      const selected=resolveM3Stage3dAvatar(p.avatar);
+      if (!selected) throw new Error("Invalid M3 appearance");
+      for (const file of m3SelectedAssetFiles(selected.assetId, selected.appearance)) {
+        const key=m3CacheKey(file.family,file.file);
+        tasks.push({key:"inspect:"+key,remember:true,run:async signal=>
+          !signal.aborted && await isPersistentAssetCached(key) && !signal.aborted});
+      }
+    } catch {
+      tasks.push({key:"invalid-look:"+p.participantId,run:async()=>false});
+    }
+  }
+  url(HUMAN_ANIMATION_LIBRARY_URL,"Warmup base animation");
+  if (hasM3) url(HUMAN_CHARACTER_ASSET_URL,"Warmup M3 retarget source");
+  url(HUMAN_FINISH_MOCAP_URL,"Warmup Finish fallback");
+  return tasks;
 }

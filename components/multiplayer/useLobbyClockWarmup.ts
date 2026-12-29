@@ -10,6 +10,7 @@ export function useLobbyClockWarmup(
   scope: string | null, enabled: boolean,
   sample: (signal?: AbortSignal) => Promise<ClockSyncEstimate>,
   policy: "periodic" | "once" = "periodic", triggerKey: string | null = null,
+  ownerFence?: string | null,
 ) {
   const cached = useRef<WarmClockEstimate | null>(null);
   const requestOnce = useRef<(() => void) | null>(null);
@@ -37,7 +38,12 @@ export function useLobbyClockWarmup(
       window.removeEventListener("pageshow", restore);
     };
   }, []);
-  useEffect(() => { cached.current = null; }, [scope]);
+  useEffect(() => {
+    // Same room/actor text is not sufficient when a new mounted entry owns it.
+    // Legacy callers omit this fence; ordinary scope invalidation is unchanged.
+    activeController.current?.abort();
+    cached.current = null;
+  }, [scope, ownerFence]);
   useEffect(() => {
     if (!scope || !enabled || document.visibilityState !== "visible" || navigator.onLine === false) return;
     const controller = new AbortController();
@@ -71,7 +77,7 @@ export function useLobbyClockWarmup(
       if (activeController.current === controller) activeController.current = null;
       if (timer !== null) window.clearTimeout(timer);
     };
-  }, [scope, enabled, sample, generation, policy]);
+  }, [scope, enabled, sample, generation, policy, ownerFence]);
   // WAITING -> frozen PRELOADING may request another sample if the previous
   // one expired; an existing valid, pending, or scheduled sample is reused.
   useEffect(() => { if (policy === "once") requestOnce.current?.(); }, [policy, triggerKey]);

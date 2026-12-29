@@ -58,8 +58,8 @@ export async function providerError(response: Response, fallback: string) {
   return error;
 }
 
-async function verifyUser(accessToken: string): Promise<AuthUser | null> {
-  const response = await supabaseRequest("/auth/v1/user", { method: "GET" }, accessToken);
+async function verifyUser(accessToken: string, signal?:AbortSignal): Promise<AuthUser | null> {
+  const response = await supabaseRequest("/auth/v1/user", signal ? { method: "GET",signal } : { method: "GET" }, accessToken);
   if (response.status === 401 || response.status === 403) return null;
   if (!response.ok) throw new Error("Supabase Auth temporarily unavailable");
   const body = await response.json() as { id?: unknown; email?: unknown };
@@ -69,6 +69,15 @@ async function verifyUser(accessToken: string): Promise<AuthUser | null> {
 
 export function hasAccountCredentials(request: NextRequest) {
   return Boolean(request.cookies.get(ACCESS_COOKIE)?.value || request.cookies.get(REFRESH_COOKIE)?.value);
+}
+
+/** Optional read-only preparation must never refresh or rotate credentials.
+ * A missing/expired access cookie simply makes this optional work unavailable. */
+export async function resolveCurrentAccountSession(request:NextRequest,signal?:AbortSignal):Promise<AccountSession|null>{
+  const accessToken=request.cookies.get(ACCESS_COOKIE)?.value;
+  if(!accessToken||signal?.aborted)return null;
+  const user=await verifyUser(accessToken,signal);
+  return user&&!signal?.aborted?{user,accessToken,renewed:null}:null;
 }
 
 export async function resolveAccountSession(request: NextRequest): Promise<AccountSession | null> {

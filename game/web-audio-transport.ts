@@ -1,5 +1,6 @@
 import { fetchPersistentAsset, fetchValidatedReviewedAsset, type ReviewedAssetTiming } from "../lib/persistent-asset-cache";
 import type { ReviewedAudioIdentity } from "../multiplayer/types";
+import type { ReviewedEncodedCandidate } from "../multiplayer/waiting-reviewed-audio";
 
 type ReviewedTransportIdentity = ReviewedAudioIdentity & { audioVersion: string };
 
@@ -237,6 +238,7 @@ export class WebAudioTransport {
     context?: AudioContext,
     private fetchCache: RequestCache = "no-store",
     reviewedIdentity?: ReviewedTransportIdentity,
+    private waitingEncoded:ReviewedEncodedCandidate|null=null,
   ) {
     if (reviewedIdentity !== undefined) {
       const source = new URL(url);
@@ -253,6 +255,7 @@ export class WebAudioTransport {
       }
       this.reviewedIdentity = { ...reviewedIdentity };
     }
+    if (!reviewedIdentity && this.waitingEncoded) { this.waitingEncoded.discard(); this.waitingEncoded=null; }
     if (context) {
       if (context.state === "closed") throw new Error("Injected AudioContext is already closed.");
       this.context = context;
@@ -374,9 +377,7 @@ export class WebAudioTransport {
           try { const value = await work(); log("ok"); return value; }
           catch (error) { log("failed"); throw error; }
         };
-        decoded = await fetchValidatedReviewedAsset(this.url, identityKey,
-          this.reviewedCacheBypass || this.fetchCache === "reload" || this.fetchCache === "no-cache",
-          async readComplete => {
+        const validate=async (readComplete:()=>Promise<ArrayBuffer>)=>{
             const bytes = await measure("body-read", async () => {
               const complete = await readComplete();
               encodedBytes = complete.byteLength;
@@ -396,7 +397,30 @@ export class WebAudioTransport {
             });
             sha256 = observed;
             return buffer;
-          },
+          };
+        const optional=this.waitingEncoded;
+        this.waitingEncoded=null;
+        const prepareOptional=async():Promise<AudioBuffer|null>=>{
+          if(!optional)return null;
+          const bytes=optional.take(this.url,reviewed);
+          if(!bytes)return null;
+          try{
+            const result=await validate(async()=>bytes);
+            if(QA_REVIEWED_AUDIO_CLOCK_TRACE)try{console.info('[qa-reviewed-audio-assets] '+JSON.stringify({phase:"waiting-encoded-adoption",outcome:"validated"}));}catch{}
+            return result;
+          }catch{
+            // Corrupt/unusable candidate is not a mandatory network failure;
+            // dispose once and enter the ordinary reviewed path below.
+            if(QA_REVIEWED_AUDIO_CLOCK_TRACE)try{console.info('[qa-reviewed-audio-assets] '+JSON.stringify({phase:"waiting-encoded-adoption",outcome:"discarded"}));}catch{}
+            return null;
+          }
+        };
+        const adopted=optional?await prepareOptional():null;
+        if(optional&&this.destroyed)throw new Error("Reviewed audio preparation cancelled.");
+        if(adopted)decoded=adopted;
+        else decoded = await fetchValidatedReviewedAsset(this.url, identityKey,
+          this.reviewedCacheBypass || this.fetchCache === "reload" || this.fetchCache === "no-cache",
+          validate,
           () => { this.reviewedCacheBypass = true; },
           () => !this.destroyed,
           () => encodedBytes,
@@ -604,6 +628,8 @@ export class WebAudioTransport {
 
   async destroy() {
     this.destroyed = true;
+    this.waitingEncoded?.discard();
+    this.waitingEncoded=null;
     this.stopSource();
     this.disconnectMusicGain();
     this.buffer = null;
