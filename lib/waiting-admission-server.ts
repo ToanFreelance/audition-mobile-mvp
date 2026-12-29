@@ -25,7 +25,8 @@ export function deterministicAdmissionRoom(actorId:string,requestId:string):stri
 }
 export type AdmissionCommand={action:"create"|"join";mode:"mutate"|"reconcile";roomId:string;requestId:string;expectedRevision:number;intent:Record<string,unknown>};
 export type AdmissionReceipt={roomId:string;incarnation:string;revision:number;generation:number;version:number;requestId:string};
-export type AdmissionOutcome={kind:"verified";receipt:AdmissionReceipt}|{kind:"failure";code:string}|{kind:"unknown"};
+export type ClosedJoinProof={roomId:string;requestId:string;expectedRevision:number;closedRevision:number;generation:number;version:number};
+export type AdmissionOutcome={kind:"verified";receipt:AdmissionReceipt}|{kind:"closed-join";proof:ClosedJoinProof}|{kind:"failure";code:string}|{kind:"unknown"};
 // The caller is existing same-origin signed /room route and existing canonical create/join algorithm.
 // SQL verifies current nonanonymous/nondeleted auth.users and exact active session under locks.
 // Reconcile returns an active fence only while original waiting revision/gen/episode are unchanged;
@@ -51,6 +52,11 @@ export async function admitCanonicalWaiting(actor:RoomActor,request:AdmissionCom
  if(raw.ok===false&&Object.keys(raw).length===2&&typeof raw.code==="string"){
  // receipt-unknown is NOT a definitive failed write, and cannot authorize new admission.
  return ["invalid-request","forbidden","request-conflict","membership-required","stale-match","already-exists","invalid-transition","match-locked","revision-conflict"].includes(raw.code)?{kind:"failure",code:raw.code}:{kind:"unknown"};
+ }
+ if(raw.ok===true&&Object.keys(raw).length===2&&obj(raw.closedJoin)){
+ const c=raw.closedJoin;
+ if(request.action!=="join"||request.mode!=="reconcile"||Object.keys(c).length!==6||c.roomId!==request.roomId||c.requestId!==request.requestId||c.expectedRevision!==request.expectedRevision||!integer(c.closedRevision,request.expectedRevision)||!integer(c.generation,0)||!integer(c.version,1))return {kind:"unknown"};
+ return {kind:"closed-join",proof:c as ClosedJoinProof};
  }
  if(raw.ok!==true||Object.keys(raw).length!==2||!obj(raw.receipt))return {kind:"unknown"};
  const r=raw.receipt;

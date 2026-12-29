@@ -5,7 +5,7 @@ import {mountedAdmissionRequested,persistIssuedMountedPin} from "./mounted-waiti
 type Intent={displayName:string;characterAssetId:string;m3Appearance:unknown;roomName?:string;modeId?:"solo-easy-battle";slotIndex?:number};
 type Draft={operation:"create"|"join";roomId:string|null;expectedRevision:number;intent:Intent};
 type Original=Draft&{actorId:string;requestId:string;sessionScope:string};
-type Result={kind:"verified";roomId:string}|{kind:"unknown"|"canceled"|"held"};
+type Result={kind:"verified";roomId:string}|{kind:"unknown"|"canceled"|"held"|"released"};
 const uuid=(v:unknown):v is string=>typeof v==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v);
 const object=(x:unknown):x is Record<string,unknown>=>!!x&&typeof x==="object"&&!Array.isArray(x);
 const keys=(x:Record<string,unknown>,ks:string[])=>Object.keys(x).length===ks.length&&ks.every(k=>Object.prototype.hasOwnProperty.call(x,k));
@@ -27,6 +27,18 @@ function parseFreshScope(raw:unknown,actorId:string):string|null{
    ||typeof raw.sessionScope!=="string"||!/^[a-f0-9]{64}$/.test(raw.sessionScope))return null;
  return raw.sessionScope;
 }
+function sameValue(a:unknown,b:unknown):boolean{
+ if(a===b)return true;
+ if(Array.isArray(a)||Array.isArray(b))return Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&a.every((v,i)=>sameValue(v,b[i]));
+ return object(a)&&object(b)&&keys(a,Object.keys(b))&&Object.keys(b).every(k=>sameValue(a[k],b[k]));
+}
+function isExactClosedJoin(raw:unknown,original:Original):boolean{
+ if(original.operation!=="join"||!object(raw)||!keys(raw,["ok","disposition","actorParticipantId","sessionScope","original","closure"])||raw.ok!==true||raw.disposition!=="closed-join-no-commit"||raw.actorParticipantId!==original.actorId||raw.sessionScope!==original.sessionScope||!object(raw.original)||!object(raw.closure))return false;
+ const o=raw.original,c=raw.closure;
+ const int=(n:unknown,min:number)=>typeof n==="number"&&Number.isSafeInteger(n)&&n>=min;
+ return keys(c,["revision","generation","version"])&&int(c.revision,original.expectedRevision)&&int(c.generation,0)&&int(c.version,1)
+ &&keys(o,["roomId","operation","requestId","expectedRevision","intent"])&&o.roomId===original.roomId&&o.operation==="join"&&o.requestId===original.requestId&&o.expectedRevision===original.expectedRevision&&sameValue(o.intent,original.intent);
+}
 export function createOriginalAdmissionOwner(actorId:string,ports:Ports){
  let busy=false,epoch=0,retired=false;
  const isCurrent=()=>!retired&&ports.current();
@@ -39,6 +51,10 @@ export function createOriginalAdmissionOwner(actorId:string,ports:Ports){
      const {actorId,...body}=original;
      const raw=await ports.send({action:"waiting-admission",...body,mode});
      if(!current())return {kind:"canceled"};
+     if(mode==="reconcile"&&isExactClosedJoin(raw,original)){
+       if(!current()||!ports.clearExact(original))return {kind:"unknown"};
+       return current()?{kind:"released"}:{kind:"canceled"};
+     }
      if(!await ports.persist(original,raw,current)||!current())return {kind:"unknown"};
      if(!object(raw)||!object(raw.receipt)||typeof raw.receipt.roomId!=="string"||!ports.clearExact(original))return {kind:"unknown"};
      return current()?{kind:"verified",roomId:raw.receipt.roomId}:{kind:"canceled"};

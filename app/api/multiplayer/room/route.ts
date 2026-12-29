@@ -975,6 +975,10 @@ async function performWaitingAdmission(request:NextRequest, raw:unknown) {
   if(!finalScope||finalScope.userId!==entryScope.userId||finalScope.sessionId!==entryScope.sessionId||finalScope.sessionScope!==wire.sessionScope)return respond(jsonError("Mounted scope unavailable.",403,{code:"forbidden"}));
   const result=await admitCanonicalWaiting(admissionActor,cmd,canonical);
   if(result.kind==="verified")return respond(NextResponse.json({ok:true,receipt:result.receipt},{headers:{"Cache-Control":"no-store, max-age=0"}}));
+  if(result.kind==="closed-join"){
+   if(wire.operation!=="join"||wire.mode!=="reconcile")return respond(jsonError("Admission outcome unknown.",503,{code:"storage-unavailable"}));
+   return respond(NextResponse.json({ok:true,disposition:"closed-join-no-commit",actorParticipantId:admissionActor.participantId,sessionScope:finalScope.sessionScope,original:{roomId:wire.roomId,operation:wire.operation,requestId:wire.requestId,expectedRevision:wire.expectedRevision,intent:wire.intent},closure:{revision:result.proof.closedRevision,generation:result.proof.generation,version:result.proof.version}},{headers:{"Cache-Control":"no-store, max-age=0"}}));
+  }
   if(result.kind==="unknown")return respond(jsonError("Admission outcome unknown.",503,{code:"storage-unavailable"}));
   return respond(jsonError("Admission refused.",result.code==="forbidden"||result.code==="membership-required"?403:result.code==="invalid-request"?400:409,{code:result.code}));
  }catch(e){

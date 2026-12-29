@@ -153,6 +153,7 @@ export default function RoomBrowser() {
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
+  const [admissionNotice,setAdmissionNotice]=useState("");
   const [browseError, setBrowseError] = useState("");
   const [dashboardHint, setDashboardHint] = useState(false);
   const [profileOpenFor, setProfileOpenFor] = useState<EntryIdentity | null>(null);
@@ -207,12 +208,13 @@ export default function RoomBrowser() {
   const finishMountedAdmission=(owner:NonNullable<ReturnType<typeof createBrowserAdmissionOwner>>,result:Awaited<ReturnType<NonNullable<ReturnType<typeof createBrowserAdmissionOwner>>["begin"]>>)=>{
     if(mountedAdmissionRef.current!==owner||!owner.isCurrent())return;
     if(result.kind==="verified"){window.location.assign("/rooms/"+encodeURIComponent(result.roomId));return;}
+    if(result.kind==="released"){setError("");setAdmissionNotice("Phòng cũ đã đóng và yêu cầu tham gia gốc chưa thành công. Bạn có thể chọn phòng mới.");setLoading(false);return;}
     setError("Chưa xác minh kết quả vào phòng. Hãy kiểm tra biên nhận gốc, không thử tạo/tham gia mới.");
     setLoading(false);
   };
   const reconcileMountedAdmission=async()=>{
     const owner=mountedOwner();if(!owner)return;
-    setLoading(true);setError("");finishMountedAdmission(owner,await owner.reconcile());
+    setLoading(true);setError("");setAdmissionNotice("");finishMountedAdmission(owner,await owner.reconcile());
   };
 
 
@@ -389,7 +391,7 @@ export default function RoomBrowser() {
   const create = async () => {
     if (!identity || loading || createMode !== "solo-easy-battle") return;
     const title = roomName.trim() || `Phòng của ${identity.profile.name}`;
-    setLoading(true); setError("");
+    setLoading(true); setError(""); setAdmissionNotice("");
     try {
       if(mountedAdmissionRequested()){
         const owner=mountedOwner();
@@ -434,7 +436,7 @@ export default function RoomBrowser() {
       setError("Mã phòng không hợp lệ. Hãy chọn phòng từ danh sách.");
       return;
     }
-    setLoading(true); setError("");
+    setLoading(true); setError(""); setAdmissionNotice("");
     try {
       const classify=mountedAdmissionRequested();
       const owner=classify?mountedOwner():null;
@@ -597,6 +599,7 @@ export default function RoomBrowser() {
               </div>
               {browseError && <p className={styles.error} role="alert">{browseError}</p>}
               {!createOpen && error && <p className={styles.error} role="alert">{error}</p>}
+              {admissionNotice&&<p role="status">{admissionNotice}</p>}
               {mountedAdmissionRequested()&&!loading&&error&&<button type="button" onClick={()=>void reconcileMountedAdmission()}>Kiểm tra biên nhận gốc</button>}
               <div ref={scroller} className={styles.roomScroll} role="region" aria-label="Danh sách phòng cuộn" data-testid="entry-room-scroll" tabIndex={0}>
                 <div className={styles.roomList}>
@@ -691,7 +694,8 @@ export default function RoomBrowser() {
               </div>
             </div>
             {createOpen && error && <p className={styles.error} role="alert">{error}</p>}
-            {mountedAdmissionRequested()&&!loading&&error&&<button type="button" onClick={()=>void reconcileMountedAdmission()}>Kiểm tra biên nhận gốc</button>}
+            {admissionNotice&&<p role="status">{admissionNotice}</p>}
+              {mountedAdmissionRequested()&&!loading&&error&&<button type="button" onClick={()=>void reconcileMountedAdmission()}>Kiểm tra biên nhận gốc</button>}
             <button className={styles.createCard} data-testid="entry-create-room" type="submit"
               disabled={loading || createMode !== "solo-easy-battle"}>
               <Icon name="plus" size={22} /> {loading ? "Đang tạo phòng…" : "Tạo phòng"}
