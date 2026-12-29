@@ -577,6 +577,26 @@ function LegacyWaitingRoomPanel({
   const allowRoomRecoveryRef = useRef(true);
   allowRoomRecoveryRef.current = !entryRemovedRef.current && !leftRoom && !leaveIntentPending;
   const [startIntentPending, setStartIntentPending] = useState(false);
+  // Lock the logical reviewed START immediately, but do not tear down/render
+  // the expensive launch visuals while proving the local audio clock.
+  const [startGestureProofPending, setStartGestureProofPending] = useState(false);
+  const startGestureAttemptRef = useRef<symbol | null>(null);
+  const startVisualCommitRef = useRef<{ attempt: symbol; resolve: (committed: boolean) => void } | null>(null);
+  useEffect(() => {
+    const pending = startVisualCommitRef.current;
+    if (!startIntentPending || startGestureProofPending || !pending
+      || pending.attempt !== startGestureAttemptRef.current) return;
+    // React passive unmount cleanup runs before passive mount effects for the
+    // committed tree. Only then begin the existing manifest/preload work.
+    startVisualCommitRef.current = null;
+    pending.resolve(true);
+  }, [startIntentPending, startGestureProofPending]);
+  useEffect(() => () => {
+    startGestureAttemptRef.current = null;
+    const pending = startVisualCommitRef.current;
+    startVisualCommitRef.current = null;
+    pending?.resolve(false);
+  }, []);
   const [frozenMatchManifest, setFrozenMatchManifest] = useState<MatchManifest | null>(null);
   const [presentParticipantIds, setPresentParticipantIds] = useState<readonly string[]>(
     initialSync ? [initialParticipantId] : [],
@@ -3258,7 +3278,7 @@ function LegacyWaitingRoomPanel({
   };
 
   const freezeMatchForStart = () => {
-    if ((mountedControl&&!mountedControl.persistentRequested())||!hostView || startIntentPending || frozenMatchManifest || !startGate.allowed) return;
+    if ((mountedControl&&!mountedControl.persistentRequested())||!hostView || startIntentPending || startGestureAttemptRef.current || frozenMatchManifest || !startGate.allowed) return;
     if (syncOptions && (mountedControl?!mountedControl.current():canonicalSyncRef.current?.key !== syncKey
       || canonicalSyncRef.current?.state !== "verified" || transportRef.current?.status !== "connected")) return;
     const audioActivated = activateGameplayAudioFromGesture();
@@ -3271,20 +3291,61 @@ function LegacyWaitingRoomPanel({
 
     launchObservationRef.current = { sessionKey: null, atMs: performance.now(), origin: "host-start" };
     recordC3StartCheckpoint("start-intent");
+    const gestureAttempt = mountedControl && suppressLegacyAudioWarmup && startAudioContext ? Symbol("reviewed-start") : null;
+    if (gestureAttempt) {
+      startGestureAttemptRef.current = gestureAttempt;
+      setStartGestureProofPending(true);
+    }
     setStartIntentPending(true);
     setSyncDetail("Freezing authoritative room into MatchManifest…");
 
     const clickedRoom = roomRef.current;
     void (async () => {
       if (!clickedRoom.selectedSongId) throw new Error("Selected song is required.");
-      if (mountedControl && suppressLegacyAudioWarmup && startAudioContext) {
-        const current = () => audioScheduleMountedRef.current && clickedRoom.status === "waiting"
+      if (mountedControl && suppressLegacyAudioWarmup && startAudioContext && gestureAttempt) {
+        const current = () => startGestureAttemptRef.current === gestureAttempt
+          && audioScheduleMountedRef.current && clickedRoom.status === "waiting"
           && sameReviewedRoomSnapshot(clickedRoom, roomRef.current) && startAudioContext === gameplayAudioContextRef.current
           && mountedControl.verifiedForRender()?.snapshot === roomRef.current;
         try {
           await verifyReviewedAudioGestureClock(startAudioContext, current);
           if (!current()) return;
           if (reviewedClockFailureRef.current === startAudioContext) reviewedClockFailureRef.current = null;
+          const releaseStartedAt = performance.now();
+          let released = false, releaseInterrupted = false;
+          // The transport's proof observer is already disposed. Latch any
+          // visibility/audio state transition until the visual commit resolves.
+          const onReleaseInterrupted = () => {
+            releaseInterrupted = true;
+            const pending = startVisualCommitRef.current;
+            if (pending?.attempt === gestureAttempt) {
+              startVisualCommitRef.current = null;
+              pending.resolve(false);
+            }
+          };
+          document.addEventListener("visibilitychange", onReleaseInterrupted);
+          startAudioContext.addEventListener("statechange", onReleaseInterrupted);
+          try {
+            if (document.visibilityState !== "visible" || startAudioContext.state !== "running") onReleaseInterrupted();
+            if (!releaseInterrupted) released = await new Promise<boolean>(resolve => {
+              startVisualCommitRef.current = { attempt: gestureAttempt, resolve };
+              setStartGestureProofPending(false);
+            });
+          } finally {
+            document.removeEventListener("visibilitychange", onReleaseInterrupted);
+            startAudioContext.removeEventListener("statechange", onReleaseInterrupted);
+          }
+          if (QA_PINNED_RELEASE_WARMUP) {
+            try { console.info("[qa-reviewed-start-visual-release] " + JSON.stringify({
+              committed: released, interrupted: releaseInterrupted, elapsedMs: Math.round(performance.now() - releaseStartedAt),
+              scopeCurrent: current(),
+            })); } catch {}
+          }
+          if (!current()) return;
+          if (releaseInterrupted || document.visibilityState !== "visible" || startAudioContext.state !== "running") {
+            throw new Error("Reviewed audio was interrupted during visual release.");
+          }
+          if (!released) return;
         }
         catch (error) {
           if (current()) {
@@ -3394,6 +3455,10 @@ function LegacyWaitingRoomPanel({
       // canonical room automatically; do not replay START or recreate actors.
       if (roomRef.current.status === "waiting") void recoverRoomSyncRef.current?.();
     }).finally(() => {
+      if (gestureAttempt && startGestureAttemptRef.current === gestureAttempt) {
+        startGestureAttemptRef.current = null;
+        setStartGestureProofPending(false);
+      }
       setStartIntentPending(false);
     });
   };
@@ -4408,12 +4473,12 @@ function LegacyWaitingRoomPanel({
               )}
             </aside>
           )}
-          {/* START intent releases the costly Waiting Room WebGL context before
-              asynchronous manifest resolution/asset preload begins on Safari. */}
-          {hasVerifiedRoomOnce && !startIntentPending && (!matchStartSession || returnedWhilePeersResolve) && <WaitingRoomStage3D
+          {/* Reviewed START keeps its mounted stage while proving the clock,
+              then releases it before manifest resolution/asset preload. */}
+          {hasVerifiedRoomOnce && (!startIntentPending || startGestureProofPending) && (!matchStartSession || returnedWhilePeersResolve) && <WaitingRoomStage3D
             onQaStageReady={QA_PINNED_RELEASE_WARMUP ? setQaWarmupRosterKey : undefined}
             roomArtworkReady={showRoomArtwork ? roomArtworkReady : undefined}
-            canReloadRoom={!resultsReadOnly && room.status === "waiting" && !room.matchStart && !frozenMatchManifest
+            canReloadRoom={!resultsReadOnly && !startIntentPending && room.status === "waiting" && !room.matchStart && !frozenMatchManifest
               && !leftRoom && !leaveIntentPending && !manualHostTransferPending && !readyIntentPending && !stagePending}
             calibrationMode={calibrationMode}
             blueprintMode={blueprintMode}
@@ -4480,13 +4545,19 @@ function LegacyWaitingRoomPanel({
         {startIntentPending && !matchStartSession && (
           <div className={`${styles.preloadOverlay} ${styles.stageLaunchOverlay}`} data-testid="start-intent-overlay"
             role="dialog" aria-modal="true" aria-label="Đang xác nhận bắt đầu trận đấu">
-            <StageLaunchArtwork />
-            <PreparingStagePanel
-              phase="start-intent" room={room} session={null}
-              localParticipantId={syncOptions?.participantId ?? viewer.participantId}
-              progressPercent={0} allParticipantsLoaded={false}
-              audioScheduled={false} startDetail={syncDetail}
-            />
+            {startGestureProofPending ? (
+              <p role="status">Đang xác minh âm thanh…</p>
+            ) : (
+              <>
+                <StageLaunchArtwork />
+                <PreparingStagePanel
+                  phase="start-intent" room={room} session={null}
+                  localParticipantId={syncOptions?.participantId ?? viewer.participantId}
+                  progressPercent={0} allParticipantsLoaded={false}
+                  audioScheduled={false} startDetail={syncDetail}
+                />
+              </>
+            )}
           </div>
         )}
         {matchStartSession && !returnedWhilePeersResolve && (
