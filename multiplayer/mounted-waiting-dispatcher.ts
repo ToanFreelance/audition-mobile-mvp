@@ -353,6 +353,7 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
    send:postMountedActive,
    ready:()=>Boolean(MOUNTED_ACTIVE_STAGE_OWNER_READY&&mountedActiveClientReleased()&&stageRegistration?.verifiedSocket()),
    readyForPositiveLoadedRecovery:()=>Boolean(MOUNTED_ACTIVE_STAGE_OWNER_READY&&mountedActiveClientReleased()&&stageRegistration?.matchesCurrentSnapshot()),
+   readyForCountdownRecovery:()=>Boolean(MOUNTED_ACTIVE_STAGE_OWNER_READY&&mountedActiveClientReleased()&&stageRegistration?.matchesCurrentSnapshot()),
    // START manifest freezing remains existing Panel callback. Do not
    // claim its canonical validator until actual persistent owner is wired.
    validateManifest:(manifest,snapshot)=>parseUnmarkedStartManifestDraft(manifest)&&ownObject(manifest)
@@ -472,7 +473,43 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
      if(typeof document.removeEventListener==="function")document.removeEventListener("visibilitychange",visibilityChanged);
    });
  };
+ let countdownRecoveryAttempt:{key:string;count:number}|null=null;
+ const recoverObsoleteCountdown=async(signal:AbortSignal):Promise<S|null>=>{
+   const registered=stageRegistration,origin=persistentStage.state();
+   if(!MOUNTED_ACTIVE_STAGE_OWNER_READY||!mountedActiveClientReleased()||!registered||!origin
+     ||!sameRegistered(registered)||!registered.matchesCurrentSnapshot()||stageBusy||readyAwaiting||playingAwaiting||waitingOriginal
+     ||core.controlsBlocked()||signal.aborted||document.visibilityState!=="visible"||navigator.onLine===false
+     ||origin.proof.phase!=="preloading"||!origin.proof.allLoaded||!origin.proof.match||origin.proof.match.epochMs!==null
+     ||!origin.snapshot.participants.some(p=>p.participantId===seeded.actorId&&p.kind==="human"&&p.role===origin.proof.role&&(p as {loadState?:unknown}).loadState==="loaded"))return null;
+   const scope={actorId:seeded.actorId,matchId:origin.proof.match.matchId,roomRevision:origin.proof.match.roomRevision,startRevision:origin.proof.match.startRevision};
+   const key=activeMutation.countdownRecoveryKey(scope);if(!key)return null;
+   if(countdownRecoveryAttempt?.key!==key)countdownRecoveryAttempt={key,count:0};
+   const attempt=countdownRecoveryAttempt;if(attempt.count>=2)return null;
+   const socket=registered.connectedSocketOwner(),detached=!socket;
+   const current=()=>!signal.aborted&&document.visibilityState==="visible"&&navigator.onLine!==false&&sameRegistered(registered)
+     &&registered.matchesCurrentSnapshot()&&(detached||registered.connectedSocketOwner()===socket)&&!waitingOriginal&&!core.controlsBlocked();
+   stageBusy=true;
+   try{
+     const snapshot=await activeMutation.recoverCountdown(scope,signal,current,verified=>{
+       const a=persistentStage.state(),b=verified.proof;
+       if(!current()||a!==origin||!sameMountedPhase({...origin.proof,revision:b.revision,phase:b.phase,match:b.match,allLoaded:b.allLoaded},b))return false;
+       return registered.accept(verified,undefined,detached?{detached:true}:undefined);
+     },verified=>{
+       const installed=persistentStage.state();
+       return current()&&!!installed&&installed.snapshot===verified.snapshot&&sameMountedPhase(installed.proof,verified.proof)
+         &&(detached?registered.verifiedSocket()===null:registered.connectedSocketOwner()===socket);
+     },()=>{
+       if(!current()||persistentStage.state()!==origin||countdownRecoveryAttempt!==attempt||attempt.count>=2)return false;
+       attempt.count++;return true;
+     });
+     if(snapshot&&current()&&persistentStage.state()?.snapshot===snapshot)input.publish({kind:"active",snapshot});
+     return snapshot;
+   }finally{if(stageRegistration===registered)stageBusy=false;}
+ };
  const acquireCountdown=async(signal:AbortSignal):Promise<S|null>=>{
+   // A losing countdown CAS can leave its immutable original held. Resolve
+   // only via exact canonical phase/eligibility, never another issue request.
+   if(activeMutation.unknown())return recoverObsoleteCountdown(signal);
    const registered=stageRegistration,origin=persistentStage.state(),socket=registered?.connectedSocketOwner();
    if(!registered||!origin||!socket||!available()||signal.aborted||document.visibilityState!=="visible"
      ||origin.proof.phase!=="preloading"||origin.proof.match?.epochMs!==null

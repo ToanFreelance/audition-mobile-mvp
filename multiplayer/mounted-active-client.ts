@@ -193,6 +193,32 @@ export function parseLoadedRecovery(raw:unknown,q:MountedActiveRequest){
  return {receipt:null,revision:raw.eligibilityRevision};
 }
 export type LoadedRecoveryScope={matchId:string;roomRevision:number;startRevision:number;actorId:string};
+export function parseCountdownRecovery(raw:unknown,q:MountedActiveRequest){
+ if(q.mode!=="reconcile"||q.operation!=="issue-countdown"||!q.match||q.match.epochMs!==null
+  ||!obj(q.intent)||!exact(q.intent,[])||!obj(raw)||!exact(raw,["outcome","eligibilityRevision"])||!i32(raw.eligibilityRevision,1))return null;
+ const value=raw.outcome,r=parseMountedActiveReceipt(value,q);
+ if(r)return {receipt:r.receipt,revision:raw.eligibilityRevision};
+ if(!obj(value)||!exact(value,["ok","code","sessionScope","original"])||value.ok!==false||value.code!=="receipt-unknown"||value.sessionScope!==q.sessionScope||!obj(value.original))return null;
+ const o=value.original;
+ if(!exact(o,["roomId","incarnation","entryOperationId","revision","generation","version","role","requestId","operation","match","intent"])
+   ||!obj(o.intent)||!exact(o.intent,[])||!sameRecord(o.match,q.match)
+   ||!["roomId","incarnation","entryOperationId","revision","generation","version","role","requestId","operation"].every(k=>o[k]===(q as unknown as Record<string,unknown>)[k]))return null;
+ return {receipt:null,revision:raw.eligibilityRevision};
+}
+export function countdownRecoveryPhase<S extends ActiveSnapshot>(q:MountedActiveRequest,pin:OwnPin,v:Verified<S>,r:MountedActiveReceipt|null,eligibleRevision:number){
+ const p=v.proof,m=q.match;
+ if(q.operation!=="issue-countdown"||!m||m.epochMs!==null||!obj(q.intent)||!exact(q.intent,[])
+   ||!p.match||(p.phase!=="countdown"&&p.phase!=="playing")||p.allLoaded!==true
+   ||!int(p.match.epochMs,1)||p.revision!==eligibleRevision||p.revision<q.revision+(p.phase==="playing"?2:1)
+   ||p.roomId!==q.roomId||p.incarnation!==q.incarnation||p.entryOperationId!==q.entryOperationId
+   ||p.sessionScope!==q.sessionScope||p.role!==q.role||p.generation!==q.generation||p.version!==q.version
+   ||p.match.matchId!==m.matchId||p.match.roomRevision!==m.roomRevision||p.match.startRevision!==m.startRevision
+   ||!mountedPhaseMatchesSnapshot(p,v.snapshot,pin))return false;
+ if(r&&(r.phase!=="countdown"||r.revision!==q.revision+1||!sameRecord(r.match,p.match)
+   ||p.revision<r.revision+(p.phase==="playing"?1:0)))return false;
+ const own=v.snapshot.participants.filter(x=>x.participantId===pin.actorId&&x.kind==="human"&&x.role===q.role);
+ return own.length===1&&own[0].loadState==="loaded";
+}
 function loadedRecoveryPhase<S extends ActiveSnapshot>(q:MountedActiveRequest,pin:OwnPin,v:Verified<S>,r:MountedActiveReceipt|null,eligibleRevision:number){
  const p=v.proof;
  if(!p.match||p.revision!==eligibleRevision||
@@ -237,6 +263,7 @@ type ActiveMutationPorts<S extends ActiveSnapshot>={
  ready:()=>boolean;
  // Read-only positive original LOADED reconciliation, never missing-original retry.
  readyForPositiveLoadedRecovery?:()=>boolean;
+ readyForCountdownRecovery?:()=>boolean;
  validateManifest:(manifest:unknown,snapshot:S)=>boolean;
  validateNatural?:(request:MountedActiveRequest,receipt:MountedActiveReceipt,results:unknown)=>boolean;
 };
@@ -376,6 +403,30 @@ export function createMountedActiveMutation<S extends ActiveSnapshot>(ports:Acti
    original=null;owner=null;return outcome;
   }catch{return null;}finally{if(n===generation)busy=false;}
  }
+ function retainedCountdown(scope:LoadedRecoveryScope){
+  const q=original,pin=owner,m=q?.match;
+  return !busy&&q?.operation==="issue-countdown"&&pin&&ports.current(pin)&&m&&m.epochMs===null
+   &&pin.actorId===scope.actorId&&m.matchId===scope.matchId&&m.roomRevision===scope.roomRevision
+   &&m.startRevision===scope.startRevision&&obj(q.intent)&&exact(q.intent,[])?{q,pin}:null;
+ }
+ async function recoverCountdown(scope:LoadedRecoveryScope,signal:AbortSignal,stillOwner:()=>boolean,
+   accept:(v:Verified<S>)=>boolean,installed:(v:Verified<S>)=>boolean,onLookupStart:()=>boolean):Promise<S|null>{
+  const retained=retainedCountdown(scope),ready=()=>ports.readyForCountdownRecovery?.()===true;
+  if(!retained||signal.aborted||!ready()||!stillOwner())return null;
+  const {q,pin}=retained,n=++generation;busy=true;
+  const valid=()=>!signal.aborted&&current(n,pin)&&original===q&&owner===pin&&ready()&&stillOwner();
+  try{
+   const lookup={...q,mode:"reconcile" as const};
+   if(!valid()||!onLookupStart())return null;
+   const raw=await ports.send(lookup,signal);if(!valid())return null;
+   const result=parseCountdownRecovery(raw,lookup);if(!result)return null;
+   const verified=await ports.readVerified(signal);
+   if(!valid()||!verified||!countdownRecoveryPhase(q,pin,verified,result.receipt,result.revision)||!accept(verified))return null;
+   if(signal.aborted||!current(n,pin)||original!==q||owner!==pin||!installed(verified))return null;
+   // Canonical same-epoch convergence (may be peer's receipt), never a replay.
+   original=null;owner=null;return verified.snapshot;
+  }catch{return null;}finally{if(n===generation)busy=false;}
+ }
  async function reconcile(){
   if(busy||!original||!owner||!ports.current(owner))return null;
   const q=original,pin=owner,n=++generation;busy=true;
@@ -383,8 +434,8 @@ export function createMountedActiveMutation<S extends ActiveSnapshot>(ports:Acti
    const lookup={...q,mode:"reconcile" as const};const raw=await ports.send(lookup);
    if(!current(n,pin)||original!==q)return null;
    // Historical OR current receipt is diagnostic only; no new stage mint.
-   return q.operation==="loaded"?parseMountedActiveReceipt(obj(raw)?raw.outcome:null,lookup):parseMountedActiveReceipt(raw,lookup);
+   return q.operation==="loaded"||q.operation==="issue-countdown"?parseMountedActiveReceipt(obj(raw)?raw.outcome:null,lookup):parseMountedActiveReceipt(raw,lookup);
   }catch{return null;}finally{if(n===generation)busy=false;}
  }
- return {mutate,leavePreload,reconcile,convergePlaying,retainedPlayingPayload,canConvergePlaying:(payload:Record<string,unknown>)=>!!playingOriginal(payload),recoverLoaded,canRecoverLoaded:(scope:LoadedRecoveryScope)=>!!loadedOriginal(scope),recoverNatural,canRecoverNatural:(scope:NaturalResultReadScope)=>!!naturalOriginal(scope),invalidate,unknown:()=>original!==null,blocked:()=>busy||original!==null};
+ return {mutate,leavePreload,reconcile,convergePlaying,retainedPlayingPayload,canConvergePlaying:(payload:Record<string,unknown>)=>!!playingOriginal(payload),recoverLoaded,canRecoverLoaded:(scope:LoadedRecoveryScope)=>!!loadedOriginal(scope),recoverCountdown,countdownRecoveryKey:(scope:LoadedRecoveryScope)=>retainedCountdown(scope)?.q.requestId??null,recoverNatural,canRecoverNatural:(scope:NaturalResultReadScope)=>!!naturalOriginal(scope),invalidate,unknown:()=>original!==null,blocked:()=>busy||original!==null};
 }

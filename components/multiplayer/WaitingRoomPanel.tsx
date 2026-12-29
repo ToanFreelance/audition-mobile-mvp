@@ -2451,7 +2451,11 @@ function LegacyWaitingRoomPanel({
     const tick=()=>{
       if(stopped||controller||document.visibilityState!=="visible"||navigator.onLine===false)return;
       const c=new AbortController();controller=c;const timeout=window.setTimeout(()=>c.abort(),12_000);
-      void mountedControl.acquireCountdown(c.signal).catch(()=>null).finally(()=>{window.clearTimeout(timeout);if(controller===c)controller=null;});
+      void mountedControl.acquireCountdown(c.signal).then(snapshot=>{
+        if(!stopped&&!c.signal.aborted&&snapshot?.status==="countdown"&&snapshot===roomRef.current
+          &&!mountedControl.verifiedForRender()&&allowRoomRecoveryRef.current&&document.visibilityState==="visible"&&navigator.onLine!==false)
+          void recoverRoomSyncRef.current?.();
+      }).catch(()=>null).finally(()=>{window.clearTimeout(timeout);if(controller===c)controller=null;});
     };
     const pause=()=>{if(interval!==null){window.clearInterval(interval);interval=null;}controller?.abort();};
     const visible=()=>{if(document.visibilityState!=="visible"){pause();return;}if(!stopped&&interval===null){tick();interval=window.setInterval(tick,2_000);}};

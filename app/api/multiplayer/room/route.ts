@@ -1137,9 +1137,9 @@ async function performMountedActiveControl(request:NextRequest,raw:unknown){
  const response=await fetch(config.url+"/rest/v1/rpc/qg36_mounted_active_v1",{method:"POST",cache:"no-store",headers:storageHeaders(config.key),body:JSON.stringify({p_room:w.roomId,p_actor:actor.participantId,p_user:scope.userId,p_session:scope.sessionId,p_inc:w.incarnation,p_entry:w.entryOperationId,p_role:w.role,p_request:w.requestId,p_operation:w.operation,p_mode:w.mode,p_revision:w.revision,p_generation:w.generation,p_version:w.version,p_match:w.match,p_intent:w.intent,p_payload:payload})});
  if(!response.ok)return respond(jsonError("Mounted outcome unknown.",503,{code:"storage-unavailable"}));
  const result:unknown=await response.json();
- // Only exact own LOADED lookup may request a separate read-only P2 witness.
+ // Only exact own LOADED or obsolete issue-countdown lookup may request a separate read-only P2 witness.
  // Phase reads bind session/frozen membership but do NOT attest lease expiry.
- if(w.mode==="reconcile"&&w.operation==="loaded"&&w.match){
+ if(w.mode==="reconcile"&&(w.operation==="loaded"||w.operation==="issue-countdown")&&w.match){
   const absent=admissionObject(result)&&admissionKeys(result,["ok","code"])&&result.ok===false&&result.code==="receipt-unknown";
   const receipt=absent?null:parseMountedActiveReply(result,w,actor);
   if(!absent&&!receipt)return respond(jsonError("Mounted outcome unknown.",503,{code:"storage-unavailable"}));
@@ -1152,10 +1152,19 @@ async function performMountedActiveControl(request:NextRequest,raw:unknown){
     ||!activeInt(p.revision,1)||!(absent?p.revision>w.revision:p.revision>=Number(receipt?.receipt.revision))
     ||!admissionObject(m)||!admissionKeys(m,["matchId","roomRevision","startRevision","epochMs"])||m.matchId!==w.match.matchId||m.roomRevision!==w.match.roomRevision||m.startRevision!==w.match.startRevision||w.match.epochMs!==null)
     return respond(jsonError("Mounted recovery unavailable.",409,{code:"match-locked"}));
-  // The missing-original branch is still preloading-only. A positive exact
-  // original receipt may have been committed before countdown/playing advanced.
-  const advanced=p.phase==="countdown"||p.phase==="playing";
-  if(advanced){
+   // Countdown is a single immutable CAS. A losing original cannot commit
+   // after the same frozen match advanced. This is convergence, not a receipt.
+   const advanced=p.phase==="countdown"||p.phase==="playing";
+   if(w.operation==="issue-countdown"){
+    const committed=receipt?.receipt;
+    if(!advanced||p.allLoaded!==true||!activeInt(m.epochMs,1,Number.MAX_SAFE_INTEGER)
+      ||p.revision<w.revision+(p.phase==="playing"?2:1)
+      ||!admissionObject(p.loadedContent)||!admissionKeys(w.intent,[])
+      ||(committed&&(!admissionObject(committed.match)||committed.match.epochMs!==m.epochMs
+        ||committed.phase!=="countdown"||p.revision<Number(committed.revision)+(p.phase==="playing"?1:0))))
+      return respond(jsonError("Mounted recovery unavailable.",409,{code:"match-locked"}));
+   // The missing-original LOADED branch remains preloading-only.
+   }else if(advanced){
    const c=w.intent.content,f=p.loadedContent;
    const keys=["manifestVersion","audioVersion","audioHash","chartVersion","chartHash","gameplayConfigVersion","gameplayConfigHash","characterRuntimeVersion","animationReleaseVersion","animationReleaseHash","scoringVersion"];
    if(absent||!receipt||p.allLoaded!==true||!activeInt(m.epochMs,1,Number.MAX_SAFE_INTEGER)
