@@ -342,6 +342,9 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
    },
  });
  let stageRegistration:StageLease<S>|null=null;
+ // Ephemeral, single-use witness from the immediately preceding successful
+ // signed own Results read + canonical phase adoption. Not socket authority.
+ let reportedReturnProof:{registered:StageLease<S>;snapshot:S;proof:ActiveAdmissionProof;scope:ResultsReturnScope;at:number}|null=null;
  let stageBusy=false,readyAwaiting=false,playingAwaiting=false,persistentRevoked=false,waitingOriginal:MountedControlRequest|null=null;
  let stageRead:ReturnType<StageLease<S>["refresh"]>|null=null;
  let dirtyStageHint:StageLease<S>|null=null;
@@ -893,6 +896,7 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
      }finally{stageBusy=false;}
    },
    readNaturalResult:async(scope,signal)=>{
+     reportedReturnProof=null;
      if(!mountedActiveClientReleased()||!bindingCurrent(seeded,seeded)||scope.roomId!==seeded.roomId||scope.actorParticipantId!==seeded.actorId||signal.aborted)return null;
      const recovering=activeMutation.canRecoverNatural(scope),registered=stageRegistration;
      if(!registered||(!available()&&!(recovering&&!stageBusy&&!readyAwaiting&&!playingAwaiting&&!waitingOriginal&&!core.controlsBlocked())))return null;
@@ -932,23 +936,52 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
          input.publish({kind:"active",snapshot:now.snapshot});
          return current()?recovered:null;
        }
-       const parsed=await readProjection();return parsed&&current()?await acceptResultProjection(parsed,scope,signal,registered,socket,current):null;
+       const parsed=await readProjection();
+       const verified=parsed&&current()?await acceptResultProjection(parsed,scope,signal,registered,socket,current):null;
+       const phase=persistentStage.state();
+       if(verified?.state.phase==="reported"&&current()&&phase?.proof.phase==="playing"&&phase.snapshot===verified.snapshot as unknown as S
+        &&phase.proof.revision===verified.state.snapshotRevision&&registered.matchesCurrentSnapshot()){
+         reportedReturnProof={registered,snapshot:phase.snapshot,proof:phase.proof,scope:{roomId:scope.roomId,actorParticipantId:scope.actorParticipantId,
+          matchId:scope.matchId,startRevision:scope.startRevision,epochMs:scope.epochMs},at:performance.now()};
+       }
+       return verified;
      }finally{stageBusy=false;}
    },
    mutateNaturalResult:async(scope,action,incarnation,expectedRevision,requestId,signal)=>{
+     const reported=reportedReturnProof;reportedReturnProof=null;
      if(!MOUNTED_ACTIVE_STAGE_OWNER_READY||!mountedActiveClientReleased()||!available()||signal.aborted||scope.roomId!==seeded.roomId||scope.actorParticipantId!==seeded.actorId
-      ||incarnation!==seeded.incarnation||!stageRegistration?.verifiedSocket())return null;
+      ||incarnation!==seeded.incarnation)return null;
      const current=persistentStage.state(),match=current?.proof.match;
      if(!current||current.proof.phase!=="playing"||current.snapshot.revision!==expectedRevision||!match
       ||match.matchId!==scope.matchId||match.startRevision!==scope.startRevision||match.epochMs!==scope.epochMs)return null;
+     const captured=stageRegistration;
+     const returnCurrent=()=>!!(action==="results-return"&&reported&&captured&&reported.registered===captured&&stageRegistration===captured
+       &&!signal.aborted&&document.visibilityState==="visible"&&navigator.onLine!==false&&bindingCurrent(seeded,seeded)
+       &&!core.controlsBlocked()&&!waitingOriginal&&!stageBusy&&!readyAwaiting&&!playingAwaiting&&captured.matchesCurrentSnapshot()
+       &&performance.now()-reported.at>=0&&performance.now()-reported.at<=12_000
+       &&current.snapshot===reported.snapshot&&persistentStage.state()?.snapshot===reported.snapshot&&sameMountedPhase(current.proof,reported.proof)
+       &&reported.scope.roomId===scope.roomId&&reported.scope.actorParticipantId===scope.actorParticipantId
+       &&reported.scope.matchId===scope.matchId&&reported.scope.startRevision===scope.startRevision&&reported.scope.epochMs===scope.epochMs);
+     // Already-reported natural END is the only socket-independent action.
+     // The existing locked mounted RPC still verifies user/session/entry,
+     // exact frozen CAS, live P2 lease and own accepted report before RETURN.
+     // No START/LOADED/report/reconcile/rank or generic control gets this path.
+     const useReported=!captured?.verifiedSocket()&&returnCurrent();
+     if(!useReported&&!captured?.verifiedSocket())return null;
      let accepted:ReturnType<typeof parseResultsReturnResponse>=null;
-     const response=await activeMutation.mutate({action,expectedRevision,actorParticipantId:seeded.actorId,matchId:match.matchId,roomRevision:match.roomRevision,startRevision:match.startRevision},requestId,value=>{
-       if(signal.aborted||!bindingCurrent(seeded,seeded))return false;
+     const payload={expectedRevision,actorParticipantId:seeded.actorId,matchId:match.matchId,roomRevision:match.roomRevision,startRevision:match.startRevision};
+     const commit=(value:{snapshot:S;proof:ActiveAdmissionProof;results?:unknown})=>{
+       if(signal.aborted||!bindingCurrent(seeded,seeded)||stageRegistration!==captured)return false;
        const parsed=parseResultsReturnResponse(value.results,scope);
-       if(!parsed||parsed.state.incarnation!==incarnation||parsed.snapshot.revision!==value.snapshot.revision||parsed.snapshot.status!==value.snapshot.status)return false;
-       if(!stageRegistration?.accept({snapshot:value.snapshot,proof:value.proof},liveResultWitness(parsed,scope)))return false;
+       if(!parsed||parsed.state.incarnation!==incarnation||parsed.snapshot.revision!==value.snapshot.revision||parsed.snapshot.status!==value.snapshot.status
+        ||useReported&&parsed.state.phase!=="returned")return false;
+       if(!captured?.accept({snapshot:value.snapshot,proof:value.proof},liveResultWitness(parsed,scope),
+        useReported?{detached:true}:undefined))return false;
        accepted={...parsed,snapshot:value.snapshot as unknown as typeof parsed.snapshot};return true;
-     },signal);
+     };
+     const response=useReported&&reported
+       ?await activeMutation.mutateReportedReturn(payload,requestId,{proof:reported.proof,current:returnCurrent},commit,signal)
+       :await activeMutation.mutate({...payload,action},requestId,commit,signal);
      if(!response&&activeMutation.unknown()&&bindingCurrent(seeded,seeded))input.publish({kind:"unknown"});
      return response&&bindingCurrent(seeded,seeded)&&!signal.aborted?accepted:null;
    },

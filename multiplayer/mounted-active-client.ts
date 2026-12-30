@@ -277,24 +277,30 @@ export function createMountedActiveMutation<S extends ActiveSnapshot>(ports:Acti
  let generation=0,busy=false,original:MountedActiveRequest|null=null,owner:OwnPin|null=null;
  const invalidate=()=>{generation++;busy=false;original=null;owner=null};
  const current=(n:number,pin:OwnPin)=>n===generation&&ports.current(pin);
- async function mutate(payload:Record<string,unknown>,requestId:string,commit?:(result:{snapshot:S;proof:ActiveAdmissionProof;receipt:MountedActiveReceipt;results?:unknown})=>boolean,signal?:AbortSignal,onNotSent?:()=>void){
-  if(signal?.aborted||!ports.ready()||busy||original||payload.action==="leave-preload")return null;
+ type Commit=(result:{snapshot:S;proof:ActiveAdmissionProof;receipt:MountedActiveReceipt;results?:unknown})=>boolean;
+ type ReportedReturn={proof:ActiveAdmissionProof;current:()=>boolean};
+ async function mutateCore(payload:Record<string,unknown>,requestId:string,commit:Commit|undefined,signal:AbortSignal|undefined,onNotSent:(()=>void)|undefined,reportedReturn?:ReportedReturn){
+  // Only the distinct own RETURN entry point can use an authenticated
+  // reported-result witness. The generic operation path stays socket-fenced.
+  const ready=reportedReturn?()=>payload.action==="results-return"&&reportedReturn.current():ports.ready;
+  if(signal?.aborted||!ready()||busy||original||payload.action==="leave-preload")return null;
   const pin=ports.pin();if(!pin||!ports.current(pin))return null;
   const n=++generation;busy=true;let retainedForSend=false;
   try{
    const before=await ports.readVerified(signal);
-   if(signal?.aborted||!current(n,pin)||!ports.ready()||!before)return null;
+   if(signal?.aborted||!current(n,pin)||!ready()||!before
+      ||reportedReturn&&!sameMountedPhase(before.proof,reportedReturn.proof))return null;
    const request=makeMountedActiveRequest(payload,before.proof,pin,requestId,m=>ports.validateManifest(m,before.snapshot));
    if(!request)return null;
    // Save immutable original before any potentially committing request.
    const retained=structuredClone(request);original=retained;owner=pin;retainedForSend=true;
    const raw=await ports.send(retained,signal);
-   if(signal?.aborted||!current(n,pin)||original!==retained||!ports.ready())return null;
+   if(signal?.aborted||!current(n,pin)||original!==retained||!ready())return null;
    const receipt=parseMountedActiveReceipt(raw,retained);
    if(!receipt||receipt.disposition!=="active")return null;
    if(retained.operation.startsWith("results-")&&!ports.validateNatural?.(retained,receipt.receipt,receipt.results))return null;
    const after=await ports.readVerified(signal);
-   if(signal?.aborted||!current(n,pin)||original!==retained||!ports.ready()||!after||retained.bossProtocol!==after.proof.bossProtocol||!receiptMatchesPhase(receipt.receipt,after.proof))return null;
+   if(signal?.aborted||!current(n,pin)||original!==retained||!ready()||!after||retained.bossProtocol!==after.proof.bossProtocol||!receiptMatchesPhase(receipt.receipt,after.proof))return null;
    const result={snapshot:after.snapshot,proof:after.proof,receipt:receipt.receipt,results:receipt.results};
    if(commit&&!commit(result))return null;
    if(!current(n,pin)||original!==retained)return null;
@@ -304,6 +310,10 @@ export function createMountedActiveMutation<S extends ActiveSnapshot>(ports:Acti
    if(n===generation){busy=false;if(!retainedForSend&&payload.action==="loaded"&&current(n,pin)){try{onNotSent?.()}catch{}}}
   }
  }
+ const mutate=(payload:Record<string,unknown>,requestId:string,commit?:Commit,signal?:AbortSignal,onNotSent?:()=>void)=>
+  mutateCore(payload,requestId,commit,signal,onNotSent);
+ const mutateReportedReturn=(payload:Omit<Record<string,unknown>,"action">,requestId:string,reported:ReportedReturn,commit:Commit,signal:AbortSignal)=>
+  mutateCore({...payload,action:"results-return"},requestId,commit,signal,undefined,reported);
  /** Exact confirmed guest exit is the only active operation that must not
   * demand a subsequent active-member read: its successful write removes
   * the caller from that authority. Receipt-only terminal compare-clear. */
@@ -443,5 +453,5 @@ export function createMountedActiveMutation<S extends ActiveSnapshot>(ports:Acti
    return q.operation==="loaded"||q.operation==="issue-countdown"?parseMountedActiveReceipt(obj(raw)?raw.outcome:null,lookup):parseMountedActiveReceipt(raw,lookup);
   }catch{return null;}finally{if(n===generation)busy=false;}
  }
- return {mutate,leavePreload,reconcile,convergePlaying,retainedPlayingPayload,canConvergePlaying:(payload:Record<string,unknown>)=>!!playingOriginal(payload),recoverLoaded,canRecoverLoaded:(scope:LoadedRecoveryScope)=>!!loadedOriginal(scope),recoverCountdown,countdownRecoveryKey:(scope:LoadedRecoveryScope)=>retainedCountdown(scope)?.q.requestId??null,recoverNatural,canRecoverNatural:(scope:NaturalResultReadScope)=>!!naturalOriginal(scope),invalidate,unknown:()=>original!==null,blocked:()=>busy||original!==null};
+ return {mutate,mutateReportedReturn,leavePreload,reconcile,convergePlaying,retainedPlayingPayload,canConvergePlaying:(payload:Record<string,unknown>)=>!!playingOriginal(payload),recoverLoaded,canRecoverLoaded:(scope:LoadedRecoveryScope)=>!!loadedOriginal(scope),recoverCountdown,countdownRecoveryKey:(scope:LoadedRecoveryScope)=>retainedCountdown(scope)?.q.requestId??null,recoverNatural,canRecoverNatural:(scope:NaturalResultReadScope)=>!!naturalOriginal(scope),invalidate,unknown:()=>original!==null,blocked:()=>busy||original!==null};
 }

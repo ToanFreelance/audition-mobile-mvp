@@ -1,19 +1,18 @@
 import type { Judgement } from "../game/types";
 
-/** Golden Sport typography: the same transparent painter for the main player
+/** Golden Arcade Outline typography: the same transparent painter for the main player
  * and every guest. No image/font fetch, particles or per-frame canvas work. */
 export const JUDGEMENT_CANVAS_WIDTH = 768;
 export const JUDGEMENT_CANVAS_HEIGHT = 192;
 export const REMOTE_JUDGEMENT_CANVAS_WIDTH = 384;
 export const REMOTE_JUDGEMENT_CANVAS_HEIGHT = 96;
 const palettes = {
-  perfect: { light: "#fff9c7", color: "#ffd537", dark: "#be6b12", rim: "#fff6d3" },
-  great: { light: "#ebffca", color: "#9af047", dark: "#287e18", rim: "#ecffd7" },
-  cool: { light: "#ddfbff", color: "#56ddf4", dark: "#146db9", rim: "#e4fbff" },
-  bad: { light: "#ffe4bd", color: "#ff995f", dark: "#963e2b", rim: "#ffe3cd" },
-  miss: { light: "#ffe0e1", color: "#ff495a", dark: "#a71734", rim: "#ffe6e8" },
+  perfect: "#ffd454",
+  great: "#8dff78",
+  cool: "#68d9ff",
+  bad: "#ffae66",
+  miss: "#ff7285",
 } as const;
-type Palette = { light: string; color: string; dark: string; rim: string };
 
 export function judgementVisualText(judgement: Judgement, perfectStreak?: number) {
   const multiplier = judgement === "perfect" && typeof perfectStreak === "number" &&
@@ -25,7 +24,7 @@ const font = (size: number) => `900 ${size}px "Arial Black", Arial, sans-serif`;
 // Font choice is system-local. Condense and skew the outline explicitly so a
 // device without Arial Black still retains the same sports-letter silhouette.
 const squeeze = .80, skew = -.15;
-const wordSize = 132, multiplierSize = 98;
+const wordSize = 132, multiplierSize = 110;
 function glyphMetrics(ctx: CanvasRenderingContext2D, text: string, size: number) {
   ctx.font=font(size);
   const m=ctx.measureText(text);
@@ -43,7 +42,7 @@ function glyphMetrics(ctx: CanvasRenderingContext2D, text: string, size: number)
 export function paintJudgementVisual(ctx: CanvasRenderingContext2D, judgement: Judgement, perfectStreak?: number) {
   const width=ctx.canvas.width,height=ctx.canvas.height;
   if(!width||!height)return;
-  const palette=palettes[judgement],{word,multiplier}=judgementVisualText(judgement,perfectStreak);
+  const color=palettes[judgement],{word,multiplier}=judgementVisualText(judgement,perfectStreak);
   ctx.save();
   try {
     ctx.clearRect(0,0,width,height);
@@ -64,23 +63,20 @@ export function paintJudgementVisual(ctx: CanvasRenderingContext2D, judgement: J
     ctx.translate(centerX-logicalWidth*fitted/2+Math.abs(skew)*descent*fitted,baseline);
     ctx.scale(fitted,fitted);
     ctx.transform(squeeze,0,skew,1,0,0);
-    const draw=(text:string,size:number,x:number,metrics:ReturnType<typeof glyphMetrics>)=>{
+    const draw=(text:string,size:number,x:number,fill:string)=>{
       ctx.font=font(size);
-      // Compact depth plus a crisp, light outline: no enclosing ellipse/glow.
-      ctx.strokeStyle="#100b23";ctx.lineWidth=Math.max(7,size*.12);
-      ctx.fillStyle="#100b23";
-      ctx.strokeText(text,x+3,7);ctx.fillText(text,x+3,7);
-      ctx.strokeStyle="#211329";ctx.lineWidth=Math.max(6,size*.10);
+      // Owner-approved Arcade Outline: opaque, saturated lettering with a
+      // dark rim and short shadow, readable even over a bright stage.
+      // No light rim/gradient that washes out PERFECT; no extra bitmap asset.
+      ctx.strokeStyle="#06091a";ctx.lineWidth=Math.max(7,size*.14);
+      ctx.fillStyle="#06091a";
+      ctx.strokeText(text,x+2,6);ctx.fillText(text,x+2,6);
+      ctx.strokeStyle="#0c102c";ctx.lineWidth=Math.max(6,size*.12);
       ctx.strokeText(text,x,0);
-      ctx.strokeStyle=palette.rim;ctx.lineWidth=Math.max(2,size*.065);
-      ctx.strokeText(text,x,0);
-      const fill=ctx.createLinearGradient(0,-metrics.ascent,0,metrics.descent);
-      fill.addColorStop(0,palette.light);fill.addColorStop(.40,palette.color);fill.addColorStop(1,palette.dark);
-      ctx.strokeStyle=fill;ctx.lineWidth=Math.max(1.5,size*.023);ctx.strokeText(text,x,0);
       ctx.fillStyle=fill;ctx.fillText(text,x,0);
     };
-    draw(word,wordSize,w.left,w);
-    if(m)draw(multiplier,multiplierSize,w.width+gap+m.left,m);
+    draw(word,wordSize,w.left,color);
+    if(m)draw(multiplier,multiplierSize,w.width+gap+m.left,"#ffffff");
   } finally { ctx.restore(); }
 }
 

@@ -25,7 +25,7 @@ export default function JudgementLabel({ judgement, perfectStreak }: JudgementLa
   },[judgement,perfectStreak]);
   const label=multiplier?word+" "+multiplier:word;
   // Same color/weight and a width-bound fallback even for long genuine streaks.
-  const fallbackUnits=Math.max(1,word.length+(multiplier?multiplier.length*.72+.5:0));
+  const fallbackUnits=Math.max(1,word.length+(multiplier?multiplier.length*.84+.5:0));
   const fallbackSize=`min(7vw, 38px, ${64/fallbackUnits}vw, ${340/fallbackUnits}px)`;
 
   return (
