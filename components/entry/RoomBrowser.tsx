@@ -15,6 +15,7 @@ import RoomProfileAvatar from "./RoomProfileAvatar";
 import OwnProfileOverlay from "./OwnProfileOverlay";
 import EntryLoadingScreen from "./EntryLoadingScreen";
 import { readPerformanceDiagnosticsOptIn } from "../diagnostics/performance-diagnostics-opt-in";
+import { BOSS_PRACTICE_TEST_ENABLED } from "../../multiplayer/boss-practice-contract";
 
 type RoomSummary = { roomId: string; roomName: string; modeId: string; playerCount: number; maxPlayers: number; openSlots: number };
 type RoomResponse = { ok: boolean; error?: string; conflict?: boolean; snapshot?: RoomState };
@@ -37,7 +38,7 @@ const ACCOUNT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-
 const CREATE_MODES = [
   { id: "solo-easy-battle", label: "Pop tự do", note: "Solo Easy · Chơi được", available: true },
   { id: "ballroom-preview", label: "Khiêu vũ", note: "Mode mẫu · Sắp ra mắt", available: false },
-  { id: "boss-preview", label: "Boss hiện đại", note: "Mode mẫu · Sắp ra mắt", available: false },
+  { id: "boss-preview", label: "Boss hiện đại", note: BOSS_PRACTICE_TEST_ENABLED ? "AI Boss · Luyện tập" : "Mode mẫu · Sắp ra mắt", available: BOSS_PRACTICE_TEST_ENABLED },
 ] as const;
 type CreateModeId = (typeof CREATE_MODES)[number]["id"];
 const NAV: { id: Section; label: string; icon: IconName }[] = [
@@ -414,7 +415,16 @@ export default function RoomBrowser() {
     return look;
   };
   const create = async () => {
-    if (!identity || loading || createMode !== "solo-easy-battle") return;
+    if (!identity || loading) return;
+    if (createMode === "boss-preview" && BOSS_PRACTICE_TEST_ENABLED) {
+      // Practice cannot resolve or replace a held ordinary admission intent.
+      if (mountedAdmissionRequested() && !mountedOwner()?.mayBegin()) {
+        setError("Cần kiểm tra biên nhận phòng cũ trước khi luyện tập.");return;
+      }
+      window.location.assign("/practice/boss");
+      return;
+    }
+    if (createMode !== "solo-easy-battle") return;
     const title = roomName.trim() || `Phòng của ${identity.profile.name}`;
     setLoading(true); setError(""); setAdmissionNotice("");
     try {
@@ -703,14 +713,16 @@ export default function RoomBrowser() {
                     onClick={() => setCreateMode(mode.id)} data-testid={`entry-mode-${mode.id}`}>
                     <Icon name={index === 0 ? "music" : index === 1 ? "sparkle" : "settings"} size={24} />
                     <strong>{mode.label}</strong>
-                    <small>{mode.available ? "Chơi được" : "Sắp ra mắt"}</small>
+                    <small>{mode.id==="boss-preview" && BOSS_PRACTICE_TEST_ENABLED ? "Luyện tập" : mode.available ? "Chơi được" : "Sắp ra mắt"}</small>
                   </button>
                 ))}
               </div>
-              {createMode !== "solo-easy-battle" &&
+              {createMode === "boss-preview" && BOSS_PRACTICE_TEST_ENABLED ?
+                <p className={styles.modeNotice} role="status">Một người + AI Boss. Luyện tập cục bộ, không tạo phòng online hoặc thưởng.</p>
+                : createMode !== "solo-easy-battle" &&
                 <p className={styles.modeNotice} role="status">Chế độ này sắp ra mắt. Chọn Pop tự do để tạo phòng.</p>}
             </fieldset>
-            <div className={styles.nameField} {...textFieldFocus}>
+            {!(createMode === "boss-preview" && BOSS_PRACTICE_TEST_ENABLED) && <div className={styles.nameField} {...textFieldFocus}>
               <label htmlFor="roomName">Tên phòng</label>
               <div>
                 <input id="roomName" data-testid="entry-room-name" maxLength={32} disabled={loading}
@@ -718,13 +730,13 @@ export default function RoomBrowser() {
                   onChange={event => setRoomName(event.target.value)} />
                 <span aria-hidden="true">{roomName.length}/32</span>
               </div>
-            </div>
+            </div>}
             {createOpen && error && <p className={styles.error} role="alert">{error}</p>}
             {admissionNotice&&<p role="status">{admissionNotice}</p>}
               {mountedAdmissionRequested()&&!loading&&error&&<button type="button" data-testid="entry-reconcile-admission" onClick={()=>void reconcileMountedAdmission()}>Kiểm tra biên nhận gốc</button>}
             <button className={styles.createCard} data-testid="entry-create-room" ref={createSubmitRef} type="submit"
-              disabled={loading || createMode !== "solo-easy-battle"}>
-              <Icon name="plus" size={22} /> {loading ? "Đang xác minh…" : "Tạo phòng"}
+              disabled={loading || (createMode !== "solo-easy-battle" && !(createMode === "boss-preview" && BOSS_PRACTICE_TEST_ENABLED))}>
+              <Icon name="plus" size={22} /> {loading ? "Đang xác minh…" : createMode === "boss-preview" && BOSS_PRACTICE_TEST_ENABLED ? "Vào luyện tập" : "Tạo phòng"}
             </button>
           </form>
           {loading && createOpen && <p className={styles.admissionBusy} role="status" aria-live="polite" aria-atomic="true">{admissionBusyText}</p>}

@@ -16,6 +16,7 @@ import {
 import type { Direction, GameStats, Judgement } from "../game/types";
 import { describeSharedTurn, isSharedPreFinishRestTurn } from "./determinism";
 import type { MatchManifest } from "./types";
+import { assertLocalBossPracticeManifest } from "./boss-practice-contract";
 
 export type MultiplayerGameplayJudgementEvent = {
   matchId: string;
@@ -78,16 +79,14 @@ function finite(value: number, name: string) {
  * They never mutate the shared absolute turn, target time, command identity,
  * Finish cadence, or song clock.
  */
-export class MultiplayerGameplayRuntime {
+class SharedGameplayInputRuntime {
   private engine:RhythmEngine|MultiplayerScoringV2Engine;
-  private readonly scoringVersion:ScoringVersion;
-  private readonly v2ScoreLedger:ResolvedV2ScoreLedger|null;
   private scoringV2Started=false;
   private createEngine(){return this.scoringVersion==="danceup-scoring-v2"?new MultiplayerScoringV2Engine():new RhythmEngine();}
   private timeSource: (() => number) | null = null;
   private started = false;
   private audioEnded = false;
-  private lastResolvedV1Turn = -1;
+  protected lastResolvedV1Turn = -1;
   private activeCommandTurn = 0;
   private commandIndex = 0;
   private awaitingSpace = false;
@@ -101,21 +100,11 @@ export class MultiplayerGameplayRuntime {
   private peakPerfectStreak = 0;
 
   constructor(
-    private readonly manifest: MatchManifest,
-    private readonly participantId: string,
-    private readonly callbacks: MultiplayerGameplayCallbacks = {},
-    private readonly scoringCapability?: FrozenScoringCapability|null,
+    protected readonly manifest: MatchManifest,
+    protected readonly participantId: string,
+    private readonly callbacks: MultiplayerGameplayCallbacks,
+    protected readonly scoringVersion: ScoringVersion,
   ) {
-    if (!manifest.participants.some(participant => participant.participantId === participantId)) {
-      throw new Error(`Participant ${participantId} is not part of match ${manifest.matchId}.`);
-    }
-    if (!(manifest.gameplay.bpmExact > 0)) throw new Error("Multiplayer gameplay requires positive exact BPM.");
-    if (!(manifest.gameplay.spaceStartMs > 0)) throw new Error("Multiplayer gameplay requires authored Space Start.");
-    if (manifest.gameplay.finishRestTurns !== 4) {
-      throw new Error("Multiplayer gameplay requires the locked finishRestTurns = 4 contract.");
-    }
-    this.scoringVersion=selectFrozenScoringVersion(manifest,scoringCapability,{actorId:participantId,phase:"countdown",epochMs:sealedScoringPin(scoringCapability)?.epochMs});
-    this.v2ScoreLedger=this.scoringVersion==="danceup-scoring-v2"?new ResolvedV2ScoreLedger(manifest.roomId,manifest.matchId,participantId):null;
     this.engine=this.createEngine();
     this.revealAtSongTimeMs = Math.max(
       0,
@@ -146,17 +135,9 @@ export class MultiplayerGameplayRuntime {
 
   get perfectStreak():number{return this.consecutivePerfect;}
 
-  getScoringCapability():FrozenScoringCapability|null{return this.scoringCapability??null;}
-  /** Client-reported cumulative V1 facts only. Read synchronously after the final advance,
-   * never infer a resolved turn from presentation state or the shared/global turn. */
-  getLiveScoreV1Snapshot(): LiveScoreSnapshot | null {
-    if (this.scoringVersion !== "danceup-scoring-v1") return null;
-    return { matchId: this.manifest.matchId, participantId: this.participantId,
-      lastResolvedTurn: this.lastResolvedV1Turn, stats: this.stats, audioEnded: this.audioEnded };
-  }
-  getLiveScoreV2Snapshot():LiveScoreSnapshotV2|null{
-    return this.v2ScoreLedger?.snapshot(this.stats,this.perfectStreak,this.maxPerfectStreak)??null;
-  }
+  /** Canonical wrapper may record actual resolved events. Practice has no ledger. */
+  protected recordResolved(_event: MultiplayerGameplayJudgementEvent): void {}
+  protected recordFinished(): void {}
 
   get maxPerfectStreak(): number {
     return this.peakPerfectStreak;
@@ -194,7 +175,7 @@ export class MultiplayerGameplayRuntime {
     this.advance();
     if(this.engine instanceof MultiplayerScoringV2Engine)this.engine.seal();
     this.audioEnded = true;
-    this.v2ScoreLedger?.finish(this.stats,this.perfectStreak,this.maxPerfectStreak);
+    this.recordFinished();
     this.started = false;
     this.commandVisible = false;
   }
@@ -325,7 +306,7 @@ export class MultiplayerGameplayRuntime {
       commandHash: active.commandHash,
     };
     if (this.scoringVersion === "danceup-scoring-v1") this.lastResolvedV1Turn = resolvedEvent.absoluteTurn;
-    this.v2ScoreLedger?.append(resolvedEvent);
+    this.recordResolved(resolvedEvent);
     this.callbacks.onJudgement?.(resolvedEvent);
 
     if (active.isFinish) {
@@ -433,5 +414,61 @@ export class MultiplayerGameplayRuntime {
       perfectStreak: this.consecutivePerfect,
       stats: { ...this.engine.stats },
     };
+  }
+}
+
+
+function assertRuntimeManifest(manifest: MatchManifest, participantId: string) {
+  if (!manifest.participants.some(participant => participant.participantId === participantId)) {
+    throw new Error(`Participant ${participantId} is not part of match ${manifest.matchId}.`);
+  }
+  if (!(manifest.gameplay.bpmExact > 0)) throw new Error("Multiplayer gameplay requires positive exact BPM.");
+  if (!(manifest.gameplay.spaceStartMs > 0)) throw new Error("Multiplayer gameplay requires authored Space Start.");
+  if (manifest.gameplay.finishRestTurns !== 4) {
+    throw new Error("Multiplayer gameplay requires the locked finishRestTurns = 4 contract.");
+  }
+}
+
+/** Canonical consumer: identical verified scoring selection and ledger semantics.
+ * The shared input core is module-private, never an alternate authority API.
+ */
+export class MultiplayerGameplayRuntime extends SharedGameplayInputRuntime {
+  private readonly v2ScoreLedger:ResolvedV2ScoreLedger|null;
+  constructor(manifest: MatchManifest, participantId: string,
+      callbacks: MultiplayerGameplayCallbacks = {},
+      private readonly scoringCapability?: FrozenScoringCapability|null) {
+    assertRuntimeManifest(manifest, participantId);
+    const version=selectFrozenScoringVersion(manifest,scoringCapability,{actorId:participantId,phase:"countdown",epochMs:sealedScoringPin(scoringCapability)?.epochMs});
+    super(manifest,participantId,callbacks,version);
+    this.v2ScoreLedger=version==="danceup-scoring-v2"?new ResolvedV2ScoreLedger(manifest.roomId,manifest.matchId,participantId):null;
+  }
+  getScoringCapability():FrozenScoringCapability|null{return this.scoringCapability??null;}
+  /** Client-reported cumulative V1 facts only. Read synchronously after the final advance,
+   * never infer a resolved turn from presentation state or the shared/global turn. */
+  getLiveScoreV1Snapshot(): LiveScoreSnapshot | null {
+    if (this.scoringVersion !== "danceup-scoring-v1") return null;
+    return { matchId: this.manifest.matchId, participantId: this.participantId,
+      lastResolvedTurn: this.lastResolvedV1Turn, stats: this.stats, audioEnded: this.isAudioEnded };
+  }
+  getLiveScoreV2Snapshot():LiveScoreSnapshotV2|null{
+    return this.v2ScoreLedger?.snapshot(this.stats,this.perfectStreak,this.maxPerfectStreak)??null;
+  }
+  protected override recordResolved(event: MultiplayerGameplayJudgementEvent) {
+    this.v2ScoreLedger?.append(event);
+  }
+  protected override recordFinished() {
+    this.v2ScoreLedger?.finish(this.stats,this.perfectStreak,this.maxPerfectStreak);
+  }
+}
+
+/** No canonical capability, receipt, transport or ledger methods exist here.
+ * New runtime instances are required for replay.
+ */
+export class LocalBossPracticeRuntime extends SharedGameplayInputRuntime {
+  constructor(manifest: MatchManifest, participantId: string,
+    callbacks: MultiplayerGameplayCallbacks={}) {
+    assertLocalBossPracticeManifest(manifest);
+    assertRuntimeManifest(manifest,participantId);
+    super(manifest,participantId,callbacks,"danceup-scoring-v2");
   }
 }

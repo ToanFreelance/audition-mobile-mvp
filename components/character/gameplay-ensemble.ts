@@ -1,4 +1,5 @@
 import type { MatchManifest, M3LobbyAppearance } from "../../multiplayer/types";
+import { assertLocalBossPracticeManifest } from "../../multiplayer/boss-practice-contract";
 import { avatarCharacterAssetId } from "../../multiplayer/avatar-character";
 import { deriveDeterministicSeed } from "../../multiplayer/determinism";
 import { parseAccountLevel } from "../../multiplayer/progression-contract";
@@ -27,21 +28,36 @@ export type EnsembleScores = Readonly<Record<string, number | null | undefined>>
 
 /** Only the immutable canonical match roster can create multiplayer actors. */
 export function resolveGameplayEnsemble(manifest: MatchManifest, localParticipantId: string): GameplayEnsemble {
+  return resolveEnsemble(manifest, localParticipantId, false);
+}
+
+/** Local practice only; never used by canonical room resolution. */
+export function resolveBossPracticeEnsemble(manifest: MatchManifest, localParticipantId: string): GameplayEnsemble {
+  return resolveEnsemble(manifest, localParticipantId, true);
+}
+
+function resolveEnsemble(manifest: MatchManifest, localParticipantId: string, practice: boolean): GameplayEnsemble {
   try {
+    if (practice) {
+      assertLocalBossPracticeManifest(manifest);
+      if (!manifest.participants.some(p => p.participantId === localParticipantId && p.kind === "human"))
+        throw Error("Missing practice human.");
+    }
     if (!manifest.matchId || !Number.isInteger(manifest.gameplay.seed) || manifest.gameplay.seed < 0 || manifest.gameplay.seed > 0xffffffff ||
       !Number.isInteger(manifest.content.animationReleaseVersion) || manifest.content.animationReleaseVersion < 0 ||
       manifest.participants.length < 1 || manifest.participants.length > 5) throw Error("Invalid frozen gameplay roster.");
     const ids = new Set<string>(), slots = new Set<number>();
     const identities = manifest.participants.map(p => {
-      if (p.kind !== "human" || !p.participantId?.trim() || !p.displayName?.trim() || ids.has(p.participantId) ||
+      if ((p.kind !== "human" && !(practice && p.kind === "bot")) || !p.participantId?.trim() || !p.displayName?.trim() || ids.has(p.participantId) ||
         !Number.isInteger(p.slotIndex) || p.slotIndex < 0 || p.slotIndex > 5 || slots.has(p.slotIndex)) throw Error("Invalid frozen human identity/slot.");
       ids.add(p.participantId); slots.add(p.slotIndex);
       if (!p.avatar || (p.avatar.characterAssetId !== undefined && (typeof p.avatar.characterAssetId !== "string" || !p.avatar.characterAssetId.trim())) || (p.avatar.characterAssetId === undefined && (typeof p.avatar.characterId !== "string" || !p.avatar.characterId.trim()))) throw Error("Frozen character identity is missing or invalid.");
       const assetId = avatarCharacterAssetId(p.avatar);
       if (!isCharacterAssetId(assetId)) throw Error("Unknown frozen character.");
       const m3 = resolveM3Stage3dAvatar(p.avatar);
+      if (practice && !m3) throw Error("Practice actor requires a valid M3 appearance.");
       const appearance = m3 ? Object.freeze({ ...m3.appearance, m3Outfit: Object.freeze({ ...m3.appearance.m3Outfit }) }) : null;
-      const accountLevel = accountIdFromParticipant(p.participantId) ? parseAccountLevel(p.accountLevel) : null;
+      const accountLevel = p.kind === "human" && accountIdFromParticipant(p.participantId) ? parseAccountLevel(p.accountLevel) : null;
       return { actor: Object.freeze({ participantId: p.participantId, displayName: p.displayName, slotIndex: p.slotIndex,
         ...(accountLevel !== null ? { accountLevel } : {}),
         assetId, appearance, releaseVersion: manifest.content.animationReleaseVersion }), avatarKey: frozenStageActorIdentityKey(p.avatar) };
@@ -51,11 +67,11 @@ export function resolveGameplayEnsemble(manifest: MatchManifest, localParticipan
     const hasM3 = identities.some(i=>Boolean(i.actor.appearance));
     if (hasM3 ? !isM3Stage3dRuntimeVersion(runtimeVersion) : runtimeVersion !== "character-catalog:v"+CHARACTER_CATALOG_VERSION) throw Error("Frozen actor runtime mismatch.");
     if (!/^sha256:[a-f0-9]{64}$/.test(manifest.content.animationReleaseHash)) throw Error("Frozen animation identity invalid.");
-    return Object.freeze({ key: JSON.stringify([manifest.matchId, manifest.gameplay.seed, manifest.content.characterRuntimeVersion, manifest.content.animationReleaseVersion, manifest.content.animationReleaseHash,
+    return Object.freeze({ key: JSON.stringify([...(practice ? ["local-boss-practice"] : []), manifest.matchId, manifest.gameplay.seed, manifest.content.characterRuntimeVersion, manifest.content.animationReleaseVersion, manifest.content.animationReleaseHash,
       identities.map(i => [i.actor.participantId,i.actor.displayName,i.actor.slotIndex,i.avatarKey,...(i.actor.accountLevel === undefined ? [] : [i.actor.accountLevel])])]), localParticipantId,
       seed: manifest.gameplay.seed, actors: Object.freeze(identities.map(i=>i.actor)), error: null });
   } catch {
-    return Object.freeze({ key: JSON.stringify([manifest.matchId,"invalid-frozen-roster"]), localParticipantId,
+    return Object.freeze({ key: JSON.stringify([...(practice ? ["local-boss-practice"] : []),manifest.matchId,"invalid-frozen-roster"]), localParticipantId,
       seed: manifest.gameplay.seed, actors: Object.freeze([]), error: "Danh sách nhân vật của trận không hợp lệ." });
   }
 }
