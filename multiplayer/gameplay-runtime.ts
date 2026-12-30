@@ -651,16 +651,26 @@ export function createOfficialBossProjection(transcript:OfficialBossTranscript) 
       const latest=cursor<0?undefined:transcript.events[cursor];
       let presentation:Readonly<MultiplayerGameplayJudgementEvent>|null=null;
       let actionUntilSongTimeMs:number|null=null;
+      let playbackUntilSongTimeMs:number|null=null;
       if(latest&&cursor>previous&&allowPresentation&&nowSongTimeMs<transcript.durationMs){
         const e=latest.event;
         const until=Math.min(transcript.durationMs,zoneEntryMs(e.targetSpaceMs+
           (1+(e.isFinish?transcript.finishRestTurns:0))*turnDurationMs(transcript.bpmExact),transcript.bpmExact));
         if(nowSongTimeMs-e.atSongTimeMs<OFFICIAL_BOSS_FRESH_MS&&nowSongTimeMs<until){
           presentation=e;actionUntilSongTimeMs=until;
+          // Keep admission/label freshness unchanged. A normal Boss dance
+          // loops like the local dancer until the NEXT genuine resolved cue,
+          // including authored hidden/rest slots. Missing a later visual cue
+          // still ends this playback at its immutable timestamp.
+          if(e.judgement!=="miss"&&!e.isFinish){
+            const nextAt=transcript.events[cursor+1]?.event.atSongTimeMs??transcript.durationMs;
+            if(Number.isFinite(nextAt)&&nextAt>=until&&nextAt<=transcript.durationMs)
+              playbackUntilSongTimeMs=nextAt;
+          }
         }
       }
       return {stats:latest?.stats??zero,perfectStreak:latest?.event.perfectStreak??0,
-        maxPerfectStreak:latest?.maxPerfectStreak??0,presentation,actionUntilSongTimeMs};
+        maxPerfectStreak:latest?.maxPerfectStreak??0,presentation,actionUntilSongTimeMs,playbackUntilSongTimeMs};
     },
     close(){closed=true;},
   };

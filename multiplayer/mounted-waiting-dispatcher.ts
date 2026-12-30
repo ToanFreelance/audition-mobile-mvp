@@ -601,14 +601,16 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
  const liveResultWitness=(parsed:NonNullable<ReturnType<typeof parseResultsReturnResponse>>,scope:ResultsReturnScope):NaturalReturnWitness|undefined=>
    parsed.state.phase==="returned"&&parsed.snapshot.status==="waiting"&&parsed.snapshot.matchStart===null?
    {roomId:scope.roomId,incarnation:seeded.incarnation,matchId:scope.matchId,startRevision:scope.startRevision,epochMs:scope.epochMs,revision:parsed.snapshot.revision,phase:"returned"}:undefined;
- const acceptResultProjection=async(parsed:NonNullable<ReturnType<typeof parseResultsReturnResponse>>,scope:ResultsReturnScope,signal:AbortSignal)=>{
-   if(signal.aborted||!bindingCurrent(seeded,seeded)||parsed.state.incarnation!==seeded.incarnation||!stageRegistration)return null;
+ const resultReadOptions=(registered:StageLease<S>,socket:object|null)=>
+   socket&&registered.connectedSocketOwner()===socket?{proofSocket:socket}:{detached:true as const};
+ const acceptResultProjection=async(parsed:NonNullable<ReturnType<typeof parseResultsReturnResponse>>,scope:ResultsReturnScope,signal:AbortSignal,registered:StageLease<S>,socket:object|null,current:()=>boolean)=>{
+   if(!current()||parsed.state.incarnation!==seeded.incarnation)return null;
    const phase=await phaseReader.readScoped(signal);
-   if(signal.aborted||!bindingCurrent(seeded,seeded)||!phase||phase.snapshot.revision!==parsed.snapshot.revision||phase.snapshot.status!==parsed.snapshot.status)return null;
+   if(!current()||!phase||phase.snapshot.revision!==parsed.snapshot.revision||phase.snapshot.status!==parsed.snapshot.status)return null;
    // Projection is exact same signed read witness; retain phaseReader's
    // canonical snapshot object in mounted Panel (no raw result adoption).
    const proof=liveResultWitness(parsed,scope);
-   if(!stageRegistration.accept(phase,proof))return null;
+   if(!registered.accept(phase,proof,resultReadOptions(registered,socket)))return null;
    return {...parsed,snapshot:phase.snapshot as unknown as typeof parsed.snapshot};
  };
  const rankProof=(scope:RankDisplayScope,phase:ReturnType<typeof persistentStage.state>):RankOwnerProof|null=>{
@@ -893,9 +895,10 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
    readNaturalResult:async(scope,signal)=>{
      if(!mountedActiveClientReleased()||!bindingCurrent(seeded,seeded)||scope.roomId!==seeded.roomId||scope.actorParticipantId!==seeded.actorId||signal.aborted)return null;
      const recovering=activeMutation.canRecoverNatural(scope),registered=stageRegistration;
-     if(!available()&&!(recovering&&registered&&!stageBusy&&!readyAwaiting&&!playingAwaiting&&!waitingOriginal&&!core.controlsBlocked()))return null;
+     if(!registered||(!available()&&!(recovering&&!stageBusy&&!readyAwaiting&&!playingAwaiting&&!waitingOriginal&&!core.controlsBlocked())))return null;
+     const socket=registered.connectedSocketOwner();
      stageBusy=true;
-     const current=()=>!signal.aborted&&bindingCurrent(seeded,seeded)&&stageRegistration===registered;
+     const current=()=>!signal.aborted&&document.visibilityState==="visible"&&navigator.onLine!==false&&bindingCurrent(seeded,seeded)&&stageRegistration===registered&&registered.current();
      const readProjection=async()=>{
        const raw=await postSigned({action:"mounted-results-state",roomId:seeded.roomId,incarnation:seeded.incarnation,
          entryOperationId:seeded.entryOperationId,sessionScope:seeded.sessionScope,matchId:scope.matchId,generation:scope.startRevision,epochMs:scope.epochMs},true,signal);
@@ -923,13 +926,13 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
              ...(q.operation==="results-report"||q.operation==="results-return"||q.operation==="results-reconcile"
                ?{recoveredOriginal:{operation:q.operation,requestId:q.requestId,disposition:r?"receipt" as const:"absent" as const}}:{})};
            return {value,verified:phase};
-         },x=>current()&&!!registered?.accept(x.verified,liveResultWitness(x.value,scope)));
+         },x=>current()&&registered.accept(x.verified,liveResultWitness(x.value,scope),resultReadOptions(registered,socket)));
          if(!current()||!recovered)return null;
          const now=persistentStage.state();if(!now||now.snapshot!==recovered.snapshot as unknown as S)return null;
          input.publish({kind:"active",snapshot:now.snapshot});
          return current()?recovered:null;
        }
-       const parsed=await readProjection();return parsed&&current()?await acceptResultProjection(parsed,scope,signal):null;
+       const parsed=await readProjection();return parsed&&current()?await acceptResultProjection(parsed,scope,signal,registered,socket,current):null;
      }finally{stageBusy=false;}
    },
    mutateNaturalResult:async(scope,action,incarnation,expectedRevision,requestId,signal)=>{

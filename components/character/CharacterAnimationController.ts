@@ -94,7 +94,7 @@ export class CharacterAnimationController {
   private lastEventId: number | null = null;
   // Active remote ownership survives frames. The separate unpainted marker
   // tracks whether this exact slot ever contributed to an evaluated skeleton.
-  private remoteActionFence: { owner: ActionSlot; untilMs: number | null } | null = null;
+  private remoteActionFence: { owner: ActionSlot; admissionUntilMs: number | null; playbackUntilMs: number | null } | null = null;
   private unpaintedRemoteSlot: ActionSlot | null = null;
   private gameActive = false;
   private latestSongTimeMs = 0;
@@ -140,7 +140,8 @@ export class CharacterAnimationController {
       const active = this.activeSlot;
       const fence = this.remoteActionFence;
       if (active && fence?.owner === active) {
-        const pastDeadline = fence.untilMs !== null && remoteSongTimeMs >= fence.untilMs;
+        const untilMs = this.unpaintedRemoteSlot === active ? fence.admissionUntilMs : fence.playbackUntilMs;
+        const pastDeadline = untilMs !== null && remoteSongTimeMs >= untilMs;
         const pastOneShot = (active.kind === "miss" || active.kind === "finish")
           && active.actionStartSongTimeMs !== null
           && remoteSongTimeMs >= active.actionStartSongTimeMs + active.clip.duration * 1000;
@@ -151,7 +152,15 @@ export class CharacterAnimationController {
     const accepted = event.kind === "dance" ? this.transitionToDance(event) : this.transitionToMiss(event);
     if (remote && accepted && this.activeSlot) {
       this.unpaintedRemoteSlot = this.activeSlot;
-      this.remoteActionFence = { owner: this.activeSlot, untilMs: event.remoteActionUntilSongTimeMs ?? null };
+      // The existing remote admission deadline was verified above. Only a
+      // locally projected ordinary Boss dance may outlive that deadline,
+      // until its next authored resolved cue. MISS/Finish remain one-shots.
+      const admissionUntilMs=event.remoteActionUntilSongTimeMs??null;
+      const playbackUntilMs=event.localBossPlaybackUntilSongTimeMs;
+      const untilMs=event.kind==="dance"&&!event.isFinish&&admissionUntilMs!==null&&
+        typeof playbackUntilMs==="number"&&Number.isFinite(playbackUntilMs)&&playbackUntilMs>=admissionUntilMs
+        ? playbackUntilMs:admissionUntilMs;
+      this.remoteActionFence = { owner: this.activeSlot, admissionUntilMs, playbackUntilMs: untilMs };
     }
     return accepted;
   }
@@ -160,8 +169,13 @@ export class CharacterAnimationController {
     if (this.disposed) return;
     this.latestSongTimeMs = Math.max(0, songTimeMs);
     const fence = this.remoteActionFence;
-    if (fence && fence.owner === this.activeSlot && fence.untilMs !== null
-      && this.latestSongTimeMs >= fence.untilMs) this.installIdleImmediately();
+    // The playback extension is unavailable until this exact slot has been
+    // evaluated by the mixer with positive weight. Reject a late first frame
+    // using the original event admission deadline, even inside Boss REST.
+    if (fence && fence.owner === this.activeSlot) {
+      const untilMs = this.unpaintedRemoteSlot === this.activeSlot ? fence.admissionUntilMs : fence.playbackUntilMs;
+      if (untilMs !== null && this.latestSongTimeMs >= untilMs) this.installIdleImmediately();
+    }
 
     if (
       (this.activeSlot?.kind === "miss" || this.activeSlot?.kind === "finish")

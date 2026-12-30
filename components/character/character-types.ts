@@ -32,6 +32,9 @@ type CharacterEventBase = {
   actionStartSongTimeMs: number;
   /** Receiver-derived admission deadline only; never part of gameplay authority. */
   remoteActionUntilSongTimeMs?: number;
+  /** Local deterministic Boss transcript only: ordinary dance playback fence.
+   * Never an admission deadline, remote envelope field, score or clock authority. */
+  localBossPlaybackUntilSongTimeMs?: number;
   /** Optional validated client-reported multiplier; presentation only. */
   presentationPerfectStreak?: number;
 };

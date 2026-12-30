@@ -616,7 +616,8 @@ export default function LiveMultiplayerGameplay(props: {
       const presentation=createMultiplayerCharacterPresentationEvent(e.absoluteTurn+1,e.judgement,
         {atMs:e.atSongTimeMs,absoluteTurn:e.absoluteTurn,level:e.level,isFinish:e.isFinish},props.manifest.gameplay.seed);
       remotePresentationDispatchRef.current?.(t.bossId,{...presentation,presentationPerfectStreak:e.perfectStreak,
-        remoteActionUntilSongTimeMs:sample.actionUntilSongTimeMs});
+        remoteActionUntilSongTimeMs:sample.actionUntilSongTimeMs,
+        localBossPlaybackUntilSongTimeMs:sample.playbackUntilSongTimeMs??undefined});
     }
   },[bossKey,retainedPin,v2BindingKey,props.manifest,props.runtime,props.transport,snapshot.songTimeMs,snapshot.started,
      snapshot.audioEnded,stagePresentationReady]);

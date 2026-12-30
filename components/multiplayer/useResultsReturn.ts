@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import {
-  parseResultsReturnResponse,
+  parseResultsReturnResponse, RESULTS_RETURN_FALLBACK_MS,
   type ReviewedAudioIdentity, type ResultsReturnScope, type ResultsReturnState, type NaturalResultReadScope, type NaturalResultReadResponse,
 } from "../../multiplayer/results-return-contract";
 import type { RoomState } from "../../multiplayer/types";
@@ -18,6 +18,7 @@ type Journey = {
   reconcile: { revision: number; id: string } | null;
   intent: boolean;
   lastManualRecheckMs?: number;
+  fallbackNotBeforeMs?: number;
 };
 type View = { witness: Witness; state: ResultsReturnState | null; intent: boolean };
 
@@ -174,6 +175,10 @@ export function useResultsReturn(roomRef: RefObject<RoomState>, room: RoomState,
       if (!valid() || roomRef.current !== response.snapshot) return null;
       journey.incarnation = state.incarnation;
       lastPhase = state.phase;
+      // Local elapsed time only defers the sole-human fallback poll.
+      // The exact server-owned deadline still decides every mutation.
+      if (state.phase !== "pending" && journey.fallbackNotBeforeMs === undefined)
+        journey.fallbackNotBeforeMs = performance.now() + RESULTS_RETURN_FALLBACK_MS;
       setView({ witness, state, intent: journey.intent });
       if (retiredReadback(response.snapshot, witness) && state.phase === "returned") finished = true;
       return state;
@@ -237,7 +242,11 @@ export function useResultsReturn(roomRef: RefObject<RoomState>, room: RoomState,
           apply(await requestBounded("results-return", state));
           return;
         }
-        if (state.phase === "reported" || state.phase === "returned") {
+        const soleHumanReported = state.phase === "reported"
+          && roomRef.current.participants.filter(p => p.kind === "human").length === 1;
+        if ((state.phase === "reported" || state.phase === "returned")
+          && (!soleHumanReported || (journey.fallbackNotBeforeMs !== undefined
+            && performance.now() >= journey.fallbackNotBeforeMs))) {
           // Only server-owned deadlines and accepted reports are eligible.
           // New request ID per canonical revision, retained on lost response.
           if (journey.reconcile?.revision !== state.snapshotRevision) {
