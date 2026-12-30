@@ -952,7 +952,7 @@
   color:#fff;
   font-family:inherit;
   text-align:left;
-  pointer-events:auto;
+  pointer-events:none;
   opacity:0;
   backdrop-filter:blur(3px);
   will-change:left,top,opacity;
@@ -1164,7 +1164,7 @@
   from{opacity:.28;transform:translateY(0)}
   to{opacity:1;transform:translateY(-3px)}
 }
-.stage[data-stage-ready="0"]:not([data-stage-visible="1"]) .actorIdentities{
+.stage[data-stage-ready="0"]:not([data-stage-visible="1"]):not([data-visual-placeholder-visible="1"]) .actorIdentities{
   opacity:0;
 }
 
@@ -2487,7 +2487,7 @@
   transition:none;
   pointer-events:none;
 }
-.stage[data-danceup-decor-scope="room"][data-stage-ready="0"]:not([data-stage-visible="1"]) :is(.canvas,.actorIdentities){
+.stage[data-danceup-decor-scope="room"][data-stage-ready="0"]:not([data-stage-visible="1"]):not([data-visual-placeholder-visible="1"]) :is(.canvas,.actorIdentities){
   visibility:hidden;
 }
 .roomSceneStatus{
@@ -2532,3 +2532,6 @@
 /* Partial ordinary Waiting Room status never obscures existing actors. */
 .partialActorStatus{position:absolute;z-index:19;top:8px;left:50%;transform:translateX(-50%);max-width:90%;padding:6px 10px;border-radius:12px;background:#191547e8;color:#fff;font-size:12px;text-align:center;overflow-wrap:anywhere;}
 .partialActorStatus button{display:block;margin:4px auto 0;color:inherit;background:#372f73;border:1px solid #a9dbff;border-radius:6px;padding:4px 8px;}
+
+/* Shadows are visual-only; existing real stage readiness remains unchanged. */
+.pendingSceneSrOnly{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0;}

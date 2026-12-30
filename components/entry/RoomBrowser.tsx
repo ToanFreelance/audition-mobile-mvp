@@ -152,6 +152,7 @@ export default function RoomBrowser() {
   const [createMode, setCreateMode] = useState<CreateModeId>("solo-easy-battle");
   const [joinId, setJoinId] = useState("");
   const [loading, setLoading] = useState(false);
+  const admissionBusyText = "Đang xác nhận yêu cầu phòng…";
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
   const [admissionNotice,setAdmissionNotice]=useState("");
@@ -182,6 +183,9 @@ export default function RoomBrowser() {
   const rejectedJoinFocus = useRef<{ roomId: string; origin: "code" | "card" } | null>(null);
   const createDialog = useRef<HTMLDialogElement>(null);
   const createTrigger = useRef<HTMLButtonElement>(null);
+  const createSubmitRef = useRef<HTMLButtonElement>(null);
+  const recoveryFocusRef = useRef(false);
+  const previousLoadingRef = useRef(false);
   const mountedAdmissionRef = useRef<ReturnType<typeof createBrowserAdmissionOwner>>(null);
   const mountedLifeRef = useRef({epoch:0,active:true,identity});
   if(mountedLifeRef.current.identity!==identity){
@@ -214,7 +218,9 @@ export default function RoomBrowser() {
     setLoading(false);
   };
   const reconcileMountedAdmission=async()=>{
+    if(loading)return;
     const owner=mountedOwner();if(!owner)return;
+    recoveryFocusRef.current=true;
     setLoading(true);setError("");setAdmissionNotice("");finishMountedAdmission(owner,await owner.reconcile());
   };
 
@@ -224,6 +230,23 @@ export default function RoomBrowser() {
     if (createOpen && dialog && !dialog.open) dialog.showModal();
     if (!createOpen && dialog?.open) dialog.close();
   }, [createOpen, loading]);
+
+  useEffect(() => {
+    const completed = previousLoadingRef.current && !loading;
+    previousLoadingRef.current = loading;
+    if (!completed) return;
+    const restoreReceipt = recoveryFocusRef.current;
+    recoveryFocusRef.current = false;
+    const dialog = createDialog.current;
+    if (document.activeElement !== document.body && document.activeElement !== document.documentElement
+      && document.activeElement !== dialog) return;
+    const receipt = restoreReceipt
+      ? (createOpen ? dialog : browserRef.current)?.querySelector<HTMLButtonElement>('[data-testid="entry-reconcile-admission"]')
+      : null;
+    const target = receipt && !receipt.disabled ? receipt : createOpen && dialog?.open
+      ? createSubmitRef.current : restoreReceipt ? roomHeadingRef.current : null;
+    if (target && !(target instanceof HTMLButtonElement && target.disabled)) target.focus();
+  }, [createOpen, loading, error]);
 
   const closeCreate = () => {
     if (loading) return;
@@ -359,7 +382,7 @@ export default function RoomBrowser() {
   }, [identity, refresh]);
 
   const logout = async () => {
-    if (loggingOut || accountState !== "account") return;
+    if (loading || loggingOut || accountState !== "account") return;
     if(mountedAdmissionRequested())revokeMountedAdmission();
     setProfileOpenFor(null);
     setLoggingOut(true);
@@ -421,7 +444,7 @@ export default function RoomBrowser() {
     const recovery = rejectedJoinFocus.current;
     if (loading || !recovery) return;
     rejectedJoinFocus.current = null;
-    // The loading screen unmounts the launcher. Recover only if focus was lost,
+    // Busy controls can lose focus. Recover only if focus was lost,
     // preserving any new focus and never opening a mobile keyboard by force.
     if (document.activeElement !== document.body && document.activeElement !== document.documentElement) return;
     const launcher = recovery.origin === "code" ? quickJoinRef.current
@@ -511,9 +534,8 @@ export default function RoomBrowser() {
   };
 
   if (!initialized) return <EntryLoadingScreen phase="session" />;
-  // A native modal occupies the top layer: switch surfaces for a real
-  // request and restore the controlled draft and dialog on failure.
-  if (loading) return <EntryLoadingScreen phase="room" />;
+  // Keep the original launcher and its modal mounted during admission. The
+  // destination document owns the single room-loading artwork.
   if (!identity) return (
     <main className={styles.shell}>
       <section className={styles.onboarding}>
@@ -545,12 +567,12 @@ export default function RoomBrowser() {
       data-qa-m3-profile-cached={qaCurrentWarmup?.cached}
       data-qa-m3-profile-total={qaCurrentWarmup?.total}>
       <div className={styles.app}>
-        <div className={styles.content}>
+        <div className={styles.content} inert={loading || undefined}>
           <header className={styles.playerBar}>
             <div className={styles.player}>
               <button ref={profileTrigger} type="button" className={styles.avatar} data-testid="profile-dashboard-trigger"
                 aria-expanded={profileOverlayOpen} aria-haspopup="dialog" aria-label="Thông tin nhân vật"
-                disabled={loggingOut || accountState !== "account"} onClick={() => { setDashboardHint(true); setProfileOpenFor(identity); }}>
+                disabled={loading || loggingOut || accountState !== "account"} onClick={() => { if (loading) return; setDashboardHint(true); setProfileOpenFor(identity); }}>
                 <RoomProfileAvatar profile={identity.profile} active={!loading && !loggingOut && !profileOverlayOpen}
                   onPortraitJobChange={onPortraitJobChange} />
               </button>
@@ -569,7 +591,7 @@ export default function RoomBrowser() {
           {dashboardHint && <div className={styles.notice}>
             <p data-testid="dashboard-coming-soon" role="status">Cấp độ và số dư sẽ được bổ sung sau.</p>
             {accountState === "account" && <button type="button" data-testid="room-browser-logout"
-              disabled={loggingOut} onClick={() => void logout()}>{loggingOut ? "Đang thoát…" : "Đăng xuất"}</button>}
+              disabled={loading || loggingOut} onClick={() => void logout()}>{loggingOut ? "Đang thoát…" : "Đăng xuất"}</button>}
           </div>}
           {profileOverlayOpen && <OwnProfileOverlay profile={identity.profile} rendererAvailable={portraitRendererIdle}
             onClose={() => setProfileOpenFor(null)} returnFocusRef={profileTrigger} />}
@@ -583,26 +605,26 @@ export default function RoomBrowser() {
               <nav className={styles.filters} aria-label="Bộ lọc phòng">
                 {([["all", "Tất cả"], ["solo", "Solo"], ["team", "Team"], ["playing", "Đang chơi"]] as const).map(([value, label]) => (
                   <button type="button" key={value} aria-pressed={filter === value} className={filter === value ? styles.filterActive : ""}
-                    onClick={() => setFilter(value)}>{label}</button>
+                    disabled={loading} onClick={() => { if (!loading) setFilter(value); }}>{label}</button>
                 ))}
               </nav>
               <form className={styles.joinQuick} {...textFieldFocus} aria-label="Vào phòng bằng mã"
                 onSubmit={event => { event.preventDefault(); void join(joinId, "code"); }}>
                 <Icon name="enter" size={17} />
-                <input aria-label="Mã phòng" data-testid="entry-room-code" maxLength={64}
+                <input aria-label="Mã phòng" data-testid="entry-room-code" maxLength={64} disabled={loading}
                   placeholder="Nhập mã phòng" value={joinId} onChange={event => setJoinId(event.target.value)} />
-                <button ref={quickJoinRef} type="submit" disabled={loading || !joinId.trim()}>Tham gia</button>
+                <button ref={quickJoinRef} type="submit" disabled={loading || !joinId.trim()}>{loading ? "Đang xác minh…" : "Tham gia"}</button>
               </form>
               <div className={styles.listTools}>
-                <button className={styles.refresh} type="button" disabled={refreshing}
-                  onClick={() => void refresh()} aria-label="Làm mới danh sách phòng">
+                <button className={styles.refresh} type="button" disabled={loading || refreshing}
+                  onClick={() => { if (!loading) void refresh(); }} aria-label="Làm mới danh sách phòng">
                   <Icon name="refresh" size={16} /><span>{refreshing ? "Đang tải…" : "Làm mới"}</span>
                 </button>
               </div>
               {browseError && <p className={styles.error} role="alert">{browseError}</p>}
               {!createOpen && error && <p className={styles.error} role="alert">{error}</p>}
               {admissionNotice&&<p role="status">{admissionNotice}</p>}
-              {mountedAdmissionRequested()&&!loading&&error&&<button type="button" onClick={()=>void reconcileMountedAdmission()}>Kiểm tra biên nhận gốc</button>}
+              {mountedAdmissionRequested()&&!loading&&error&&<button type="button" data-testid="entry-reconcile-admission" onClick={()=>void reconcileMountedAdmission()}>Kiểm tra biên nhận gốc</button>}
               <div ref={scroller} className={styles.roomScroll} role="region" aria-label="Danh sách phòng cuộn" data-testid="entry-room-scroll" tabIndex={0}>
                 <div className={styles.roomList}>
                   {displayRooms.map(room => {
@@ -645,25 +667,27 @@ export default function RoomBrowser() {
             </section>
             <button className={styles.createCard} ref={createTrigger} data-testid="entry-open-create-room" type="button"
               aria-haspopup="dialog" disabled={loading} onClick={() => {
+                if (loading) return;
                 setRoomName(""); setCreateMode("solo-easy-battle"); setError(""); setCreateOpen(true);
               }}><Icon name="plus" size={23} /> Tạo phòng</button>
           </> : <section className={styles.comingSoon}>
             <Icon name={section === "shop" ? "shop" : section === "bag" ? "bag" : "friends"} size={42} />
             <h1>{sectionLabel}</h1>
             <p>Sắp ra mắt.</p>
-            <button type="button" className={styles.backToRooms} onClick={() => setSection("rooms")}>Trở về danh sách phòng</button>
+            <button type="button" className={styles.backToRooms} disabled={loading} onClick={() => { if (!loading) setSection("rooms"); }}>Trở về danh sách phòng</button>
           </section>}
         </div>
-        <footer className={styles.bottomNav} aria-label="Điều hướng chính">
+        {loading && !createOpen && <p className={`${styles.admissionBusy} ${styles.admissionBusyLobby}`} role="status" aria-live="polite" aria-atomic="true">{admissionBusyText}</p>}
+        <footer className={styles.bottomNav} aria-label="Điều hướng chính" inert={loading || undefined}>
           {NAV.map(item => <button key={item.id} type="button"
             aria-current={section === item.id ? "page" : undefined}
-            className={section === item.id ? styles.navActive : ""} onClick={() => setSection(item.id)}>
+            className={section === item.id ? styles.navActive : ""} disabled={loading} onClick={() => { if (!loading) setSection(item.id); }}>
             <Icon name={item.icon} size={22} /><span>{item.label}</span>
           </button>)}
         </footer>
         <dialog className={styles.createDialog} ref={createDialog} aria-labelledby="create-room-title"
           onCancel={event => { event.preventDefault(); closeCreate(); }}
-          onClose={() => { setCreateOpen(false); createTrigger.current?.focus(); }}>
+          onClose={() => { if (loading) return; setCreateOpen(false); createTrigger.current?.focus(); }}>
           <form onSubmit={event => { event.preventDefault(); if (createOpen) void create(); }} aria-busy={loading}>
             <div className={styles.dialogHeader}>
               <span className={styles.dialogBadge}><Icon name="sparkle" size={26} /></span>
@@ -697,12 +721,13 @@ export default function RoomBrowser() {
             </div>
             {createOpen && error && <p className={styles.error} role="alert">{error}</p>}
             {admissionNotice&&<p role="status">{admissionNotice}</p>}
-              {mountedAdmissionRequested()&&!loading&&error&&<button type="button" onClick={()=>void reconcileMountedAdmission()}>Kiểm tra biên nhận gốc</button>}
-            <button className={styles.createCard} data-testid="entry-create-room" type="submit"
+              {mountedAdmissionRequested()&&!loading&&error&&<button type="button" data-testid="entry-reconcile-admission" onClick={()=>void reconcileMountedAdmission()}>Kiểm tra biên nhận gốc</button>}
+            <button className={styles.createCard} data-testid="entry-create-room" ref={createSubmitRef} type="submit"
               disabled={loading || createMode !== "solo-easy-battle"}>
-              <Icon name="plus" size={22} /> {loading ? "Đang tạo phòng…" : "Tạo phòng"}
+              <Icon name="plus" size={22} /> {loading ? "Đang xác minh…" : "Tạo phòng"}
             </button>
           </form>
+          {loading && createOpen && <p className={styles.admissionBusy} role="status" aria-live="polite" aria-atomic="true">{admissionBusyText}</p>}
         </dialog>
       </div>
     </main>

@@ -102,6 +102,9 @@ type StageNode = {
   layoutReady: boolean;
 };
 
+// Presentation-only: never an actual actor or idle/readiness witness.
+type PendingSilhouette = StageNode & { pendingSilhouette: true };
+
 type SlotPlaceholder = {
   slotIndex: number;
   group: THREE.Group;
@@ -815,10 +818,17 @@ export default function WaitingRoomStage3D({
   const useArtworkSceneryRef = useRef(false);
   const identityRefs = useRef(new Map<string, HTMLButtonElement>());
   const stageNodesRef = useRef(new Map<string, StageNode>());
+  const [silhouettePaint, setSilhouettePaint] = useState<{roomId: string; generation: number; count: number} | null>(null);
+  const showPendingSilhouettes = useExternalArtwork && visualPreset === "sketch" && !calibrationMode && !blueprintMode;
+  const presentationRoomIdRef = useRef(roomId);
+  presentationRoomIdRef.current = roomId;
+  const showPendingSilhouettesRef = useRef(showPendingSilhouettes);
+  showPendingSilhouettesRef.current = showPendingSilhouettes;
   const calibrationOverridesRef = useRef(new Map<string, WaitingRoomCalibrationPlacement>());
   const slotPlaceholdersRef = useRef<SlotPlaceholder[]>([]);
   const slotsRef = useRef(slots);
   const renderRef = useRef<(() => void) | null>(null);
+  const presentationFenceRef = useRef<(() => {count: number; changed: boolean}) | null>(null);
   const layoutRef = useRef<(() => void) | null>(null);
   const reconcileParticipantsRef = useRef<(() => void) | null>(null);
   const retryM3Ref = useRef<(() => void) | null>(null);
@@ -866,6 +876,10 @@ export default function WaitingRoomStage3D({
     && participants.every(p => Boolean(getCharacterCatalogEntry(participantCharacterAssetId(p))?.m3RigFamily))
     && participants.some(p => m3ActorState(p) === "ready");
   const stageVisible = stagePresentationReady || partialM3Scene;
+  // Separate from real-stage readiness: a shadow does not count as a model.
+  const silhouetteVisible = showPendingSilhouettes && !webglUnavailable
+    && silhouettePaint?.roomId === roomId && silhouettePaint.generation === sceneGeneration && silhouettePaint.count > 0;
+
 
   // A missing look cannot finish loading; the renderer intentionally never
   // substitutes a different actor. Don't advertise an endless pending state.
@@ -891,11 +905,19 @@ export default function WaitingRoomStage3D({
     [slots],
   );
 
+  // Reuse the already-derived exact look in layout/label frames; never parse
+  // saved appearance JSON again on each animation frame.
+  const participantLookKeys = useMemo(() => new Map(participants.map(participant => [
+    participant.participantId, {asset: participantCharacterAssetId(participant), look: m3ParticipantLookKey(participant)},
+  ] as const)), [participants]);
+  const participantLookKeysRef = useRef(participantLookKeys);
+  participantLookKeysRef.current = participantLookKeys;
   const participantRenderKey = useMemo(
     () => participants.map(participant => lobbyStageParticipantIdentity(participant)
-      + ":" + (m3ParticipantLookKey(participant) ?? "")
+      + ":" + (participantLookKeys.get(participant.participantId)?.look ?? "")
+      + ":" + participant.role
       + ":" + Number(participant.avatar.accessoryIds.length > 0)).join("|"),
-    [participants],
+    [participants, participantLookKeys],
   );
 
   const visibleParticipants = useMemo(() => {
@@ -913,9 +935,21 @@ export default function WaitingRoomStage3D({
     ?? participants[0]
     ?? null;
 
-  useEffect(() => {
+  // Local camera/focus/paging changes need only the existing synchronous
+  // layout operation (no asset reconciliation). Apply it before paint,
+  // preserving healthy figures and the existing wide interpolation.
+  useLayoutEffect(() => {
     layoutRef.current?.();
   }, [pageIndex, pageSize, selectedParticipantId, slotStateKey, viewMode]);
+
+  // React can commit new roster labels before passive 3D reconciliation.
+  // Clear stale painted geometry before that commit becomes visible, but do
+  // not blank a healthy frame for a purely local camera selection change.
+  useLayoutEffect(() => {
+    if (useExternalArtwork && visualPreset === "sketch" && presentationFenceRef.current?.().changed) {
+      renderRef.current?.();
+    }
+  }, [participantRenderKey, showPendingSilhouettes, roomId, useExternalArtwork, visualPreset]);
 
   useEffect(() => {
     if (!calibrationMode) return;
@@ -925,7 +959,7 @@ export default function WaitingRoomStage3D({
 
   useEffect(() => {
     reconcileParticipantsRef.current?.();
-  }, [participantRenderKey]);
+  }, [participantRenderKey, showPendingSilhouettes]);
 
   // Present decoded artwork and the corresponding transparent WebGL frame
   // together. Image state never reinitializes the stage or its actors.
@@ -1069,6 +1103,7 @@ export default function WaitingRoomStage3D({
       webglUnavailableRef.current = true;
       initialByteAbort?.abort();
       renderRef.current = null;
+      presentationFenceRef.current = null;
       layoutRef.current = null;
       reconcileParticipantsRef.current = null;
       retryM3Ref.current = null;
@@ -1400,24 +1435,166 @@ export default function WaitingRoomStage3D({
       };
     }
 
+    // A single shared procedural human silhouette at the normalized 4.05
+    // actor height. No download, model, texture, additional renderer or mixer.
+    const pendingNodes = new Map<string, PendingSilhouette>();
+    let silhouetteResources: { body: THREE.ShapeGeometry; ring: THREE.RingGeometry; bodyMaterial: THREE.MeshBasicMaterial; ringMaterial: THREE.MeshBasicMaterial } | null = null;
+    const resources = () => {
+      if (silhouetteResources) return silhouetteResources;
+      const shape = new THREE.Shape();
+      shape.moveTo(-.20, .02); shape.lineTo(-.48, .02);
+      shape.lineTo(-.43, 1.48); shape.lineTo(-.52, 2.23);
+      shape.lineTo(-.90, 1.75); shape.lineTo(-1.02, 1.81);
+      shape.lineTo(-.74, 2.94); shape.quadraticCurveTo(-.57, 3.18, -.24, 3.18);
+      shape.lineTo(-.22, 3.31); shape.quadraticCurveTo(-.42, 3.51, -.40, 3.75);
+      shape.quadraticCurveTo(-.39, 4.05, 0, 4.05);
+      shape.quadraticCurveTo(.39, 4.05, .40, 3.75);
+      shape.quadraticCurveTo(.42, 3.51, .22, 3.31); shape.lineTo(.24, 3.18);
+      shape.quadraticCurveTo(.57, 3.18, .74, 2.94); shape.lineTo(1.02, 1.81);
+      shape.lineTo(.90, 1.75); shape.lineTo(.52, 2.23);
+      shape.lineTo(.43, 1.48); shape.lineTo(.48, .02); shape.lineTo(.20, .02);
+      shape.lineTo(.04, 1.50); shape.lineTo(-.04, 1.50); shape.closePath();
+      silhouetteResources = {
+        body: new THREE.ShapeGeometry(shape, 4),
+        ring: new THREE.RingGeometry(.82, .91, 32),
+        bodyMaterial: new THREE.MeshBasicMaterial({color: 0x8391bb, transparent: true, opacity: .42, depthWrite: false, side: THREE.DoubleSide, toneMapped: false}),
+        ringMaterial: new THREE.MeshBasicMaterial({color: 0x83a3dc, transparent: true, opacity: .55, depthWrite: false, side: THREE.DoubleSide, toneMapped: false}),
+      };
+      return silhouetteResources;
+    };
+    const matchesParticipant = (node: StageNode, participant: RoomParticipant) => {
+      const key = participantLookKeysRef.current.get(participant.participantId);
+      return key !== undefined && node.characterAssetId === key.asset && node.appearanceKey === key.look;
+    };
+    const removePending = (id: string) => {
+      const pending = pendingNodes.get(id);
+      if (!pending) return;
+      scene.remove(pending.actor); scene.remove(pending.ring);
+      pendingNodes.delete(id);
+    };
+    const syncPendingSilhouettes = () => {
+      const active = participantsRef.current;
+      const ids = new Set(active.map(p => p.participantId));
+      for (const id of pendingNodes.keys()) {
+        if (!showPendingSilhouettesRef.current || !ids.has(id)) removePending(id);
+      }
+      if (!showPendingSilhouettesRef.current) return;
+      active.forEach((participant, index) => {
+        const id = participant.participantId;
+        const actual = stageNodesRef.current.get(id);
+        if (actual && matchesParticipant(actual, participant)) {
+          removePending(id); return;
+        }
+        let pending = pendingNodes.get(id);
+        if (pending && !matchesParticipant(pending, participant)) {
+          removePending(id); pending = undefined;
+        }
+        if (!pending) {
+          const shared = resources();
+          const actor = new THREE.Mesh(shared.body, shared.bodyMaterial);
+          actor.name = "WaitingRoomPendingShadow";
+          const ring = new THREE.Group();
+          const decal = new THREE.Mesh(shared.ring, shared.ringMaterial);
+          decal.rotation.x = -Math.PI / 2; decal.position.y = .008;
+          ring.add(decal); ring.userData.depthScale = .70;
+          ring.traverse(object => object.layers.set(1));
+          actor.visible = false; ring.visible = false;
+          pending = {
+            participant, index, characterAssetId: participantCharacterAssetId(participant),
+            appearanceKey: m3ParticipantLookKey(participant), actor, ring,
+            baseScale: actor.scale.clone(), targetPosition: new THREE.Vector3(),
+            targetRotationY: 0, targetActorScale: 1, targetRingScale: 1,
+            layoutReady: false, pendingSilhouette: true,
+          };
+          pendingNodes.set(id, pending); scene.add(actor, ring);
+        }
+        pending.participant = participant; pending.index = index;
+      });
+    };
+    const forEachLayoutNode = (callback: (node: StageNode, pending: boolean) => void) => {
+      stageNodesRef.current.forEach(node => callback(node, false));
+      pendingNodes.forEach(node => callback(node, true));
+    };
+    // Capture the exact canonical placement used by applyLayout. A frame
+    // from ResizeObserver / artwork / RAF can occur before passive reconcile.
+    // Do not draw a stale mesh, ring or label during that gap.
+    const layoutStamps = new WeakMap<StageNode, {slotIndex: number; role: RoomParticipant["role"]; index: number; visible: boolean}>();
+    const resolveFocus = (current: typeof viewRef.current, active: readonly RoomParticipant[]) =>
+      active.find(p => p.participantId === current.selectedParticipantId)
+      ?? active.find(p => p.role === "host")
+      ?? active[current.pageIndex * current.pageSize] ?? active[0] ?? null;
+    let laidOutView: {local: typeof viewRef.current; selected: string | null; focusSlot: number; count: number} | null = null;
+    const fencePresentationBeforeRender = () => {
+      const active = participantsRef.current;
+      // Validate canonical placement against the last painted camera request.
+      // A local view change alone leaves the previous healthy frame valid if
+      // RAF/ResizeObserver runs before the synchronous layout effect.
+      const focused = laidOutView && resolveFocus(laidOutView.local, active);
+      const viewMatches = presentationRoomIdRef.current === roomId && laidOutView !== null
+        && (laidOutView.local.viewMode === "center"
+          ? laidOutView.count === active.length
+          : laidOutView.selected === (focused?.participantId ?? null)
+            && (laidOutView.local.viewMode !== "wide" || laidOutView.focusSlot === (focused?.slotIndex ?? 0)));
+      let count = 0;
+      let changed = false;
+      forEachLayoutNode((node, pending) => {
+        const id = node.participant.participantId;
+        const index = active.findIndex(p => p.participantId === id);
+        const participant = active[index];
+        const stamp = layoutStamps.get(node);
+        const actual = pending ? stageNodesRef.current.get(id) : null;
+        const valid = viewMatches && participant !== undefined && stamp !== undefined
+          && matchesParticipant(node, participant)
+          && stamp.slotIndex === participant.slotIndex && stamp.role === participant.role
+          && (laidOutView?.local.viewMode !== "center" || stamp.index === index)
+          && (!pending || showPendingSilhouettesRef.current && !(actual && matchesParticipant(actual, participant)));
+        const visible = valid && stamp.visible;
+        if (node.actor.visible !== visible || node.ring.visible !== visible) changed = true;
+        node.actor.visible = visible; node.ring.visible = visible;
+        if (valid && pending) count++;
+      });
+      // Even an off-page participant changes the canonical pending witness.
+      return {count, changed: changed || count !== lastSilhouetteCount};
+    };
+    presentationFenceRef.current = fencePresentationBeforeRender;
+    // Keep visual-only shadows out of the mirror pass like empty decals.
+    if (sketchReflector) {
+      const mirrorPass = sketchReflector.onBeforeRender.bind(sketchReflector);
+      sketchReflector.onBeforeRender = (...args) => {
+        if (!pendingNodes.size) { mirrorPass(...args); return; }
+        const visible = Array.from(pendingNodes.values(), node => [node, node.actor.visible, node.ring.visible] as const);
+        try {
+          visible.forEach(([node]) => { node.actor.visible = false; node.ring.visible = false; });
+          mirrorPass(...args);
+        } finally {
+          visible.forEach(([node, actor, ring]) => { node.actor.visible = actor; node.ring.visible = ring; });
+        }
+      };
+    }
     const projectedHead = new THREE.Vector3();
     const updateIdentityLabels = () => {
       const width = Math.max(1, mount.clientWidth);
       const height = Math.max(1, mount.clientHeight);
-      stageNodesRef.current.forEach(node => {
-        const element = identityRefs.current.get(node.participant.participantId);
-        if (!element) return;
-        if (!node.actor.visible) {
+      const paintedMode = laidOutView?.local.viewMode ?? viewRef.current.viewMode;
+      identityRefs.current.forEach((element, id) => {
+        const participant = participantsRef.current.find(p => p.participantId === id);
+        const actual = stageNodesRef.current.get(id);
+        const node = actual && participant && matchesParticipant(actual, participant) ? actual : pendingNodes.get(id);
+        if (!participant || !node || !matchesParticipant(node, participant) || !node.actor.visible) {
+          delete element.dataset.actorPresentation;
           element.style.opacity = "0";
           element.style.pointerEvents = "none";
+          element.tabIndex = -1;
           return;
         }
         element.style.pointerEvents = calibrationModeRef.current ? "none" : "auto";
+        element.tabIndex = calibrationModeRef.current ? -1 : 0;
+        element.dataset.actorPresentation = node === pendingNodes.get(id) ? "placeholder" : "actual";
         const scaleMultiplier = node.baseScale.y
           ? node.actor.scale.y / node.baseScale.y
           : node.targetActorScale;
         const sketchWideIdentity = visualPresetRef.current === "sketch"
-          && viewRef.current.viewMode === "wide";
+          && paintedMode === "wide";
         const projectedHeadHeight = sketchWideIdentity ? 4.06 : 4.18;
         projectedHead
           .set(
@@ -1428,10 +1605,10 @@ export default function WaitingRoomStage3D({
           .project(camera);
         const x = (projectedHead.x * 0.5 + 0.5) * width;
         const y = (-projectedHead.y * 0.5 + 0.5) * height;
-        const labelAnchorTop = viewRef.current.viewMode === "close"
+        const labelAnchorTop = paintedMode === "close"
           ? Math.max(y - 34, 64)
           : y + (sketchWideIdentity
-            ? node.participant.role === "host"
+            ? participant.role === "host"
               ? WAITING_ROOM_SKETCH_BLUEPRINT.ownerOverrides.hostWideLabelOffsetPx
               : WAITING_ROOM_SKETCH_BLUEPRINT.ownerOverrides.guestWideLabelOffsetPx
             : -8);
@@ -1442,6 +1619,7 @@ export default function WaitingRoomStage3D({
     };
 
     let fixtureLayout = "";
+    let lastSilhouetteCount = 0;
     const render = () => {
       const width = Math.max(1, mount.clientWidth);
       const height = Math.max(1, mount.clientHeight);
@@ -1462,8 +1640,13 @@ export default function WaitingRoomStage3D({
         fixtureLayout = nextFixtureLayout;
       }
       legacyScenery.visible = !useArtworkSceneryRef.current;
+      const {count: validSilhouetteCount} = fencePresentationBeforeRender();
       renderer.render(scene, camera);
       updateIdentityLabels();
+      if (lastSilhouetteCount !== validSilhouetteCount) {
+        lastSilhouetteCount = validSilhouetteCount;
+        setSilhouettePaint({roomId, generation, count: lastSilhouetteCount});
+      }
     };
     renderRef.current = render;
 
@@ -1485,17 +1668,21 @@ export default function WaitingRoomStage3D({
     const applyLayout = () => {
       const current = viewRef.current;
       const activeParticipants = participantsRef.current;
-      const focusedParticipant = activeParticipants.find(
-        participant => participant.participantId === current.selectedParticipantId,
-      ) ?? activeParticipants.find(participant => participant.role === "host")
-        ?? activeParticipants[current.pageIndex * current.pageSize]
-        ?? activeParticipants[0]
-        ?? null;
+      const focusedParticipant = resolveFocus(current, activeParticipants);
       const selected = focusedParticipant?.participantId ?? null;
       const focusSlotIndex = focusedParticipant?.slotIndex ?? 0;
+      laidOutView = {local: {...current}, selected, focusSlot: focusSlotIndex, count: activeParticipants.length};
 
-      stageNodesRef.current.forEach(node => {
-        const { participant, index } = node;
+      forEachLayoutNode((node, pending) => {
+        // Follow the current canonical roster even while legacy fetches are
+        // pending; never reveal an old participant or appearance.
+        const liveIndex = activeParticipants.findIndex(p => p.participantId === node.participant.participantId);
+        const participant = activeParticipants[liveIndex];
+        if (!participant || !matchesParticipant(node, participant)) {
+          layoutStamps.delete(node);
+          node.actor.visible = false; node.ring.visible = false; return;
+        }
+        const index = liveIndex;
         let visible = false;
         let x = 0;
         let y = 0;
@@ -1547,19 +1734,23 @@ export default function WaitingRoomStage3D({
           rotationY = position.rotationY;
         }
 
+        const priorStamp = layoutStamps.get(node);
+        const canonicalSlotChanged = priorStamp !== undefined && priorStamp.slotIndex !== participant.slotIndex;
+        layoutStamps.set(node, {slotIndex: participant.slotIndex, role: participant.role, index, visible});
         node.actor.visible = visible;
         node.ring.visible = visible;
         node.targetPosition.set(x, y, z);
         node.targetRotationY = rotationY;
         node.targetActorScale = actorScale;
         node.targetRingScale = ringScale;
-        if (!node.layoutReady || current.viewMode !== "wide") {
+        if (!node.layoutReady || current.viewMode !== "wide" || (pending && (canonicalSlotChanged || !animationFrame))) {
           node.actor.position.copy(node.targetPosition);
           node.actor.rotation.y = node.targetRotationY;
           node.ring.position.set(x, y + 0.02, z);
           setScale(node, actorScale, ringScale);
           node.layoutReady = true;
         }
+        if (pending) return;
         const selectedRing = participant.participantId === selected;
         node.ring.userData.emphasis = selectedRing ? 1 : participant.role === "host" ? 0.55 : 0;
         node.ring.userData.depthBoost = visualPresetRef.current === "sketch" && Math.abs(x) > 2.2
@@ -1749,7 +1940,7 @@ export default function WaitingRoomStage3D({
 
         const ringTime = nowMs / 1000;
         const transitionAlpha = 1 - Math.exp(-deltaSeconds * 4.2);
-        stageNodesRef.current.forEach(node => {
+        forEachLayoutNode((node, pending) => {
           if (viewRef.current.viewMode === "wide" && node.layoutReady) {
             node.actor.position.lerp(node.targetPosition, transitionAlpha);
             node.actor.rotation.y = THREE.MathUtils.lerp(
@@ -1788,6 +1979,8 @@ export default function WaitingRoomStage3D({
             setScale(node, nextActorScale, nextRingScale);
           }
 
+          // No pulsing/opacity animation or new loop for a shadow.
+          if (pending) return;
           const phase = Number(node.ring.userData.pulsePhase ?? 0);
           const wave = (Math.sin(ringTime * 2.15 + phase) + 1) * 0.5;
           const emphasis = Number(node.ring.userData.emphasis ?? 0);
@@ -2243,6 +2436,20 @@ export default function WaitingRoomStage3D({
       } else {
         attachIdleRuntime(node);
       }
+      // Keep the same current transform on replacement, including a focus
+      // transition in progress. The actual model keeps its own base scale.
+      const pending = pendingNodes.get(participant.participantId);
+      if (pending && matchesParticipant(pending, participant) && pending.layoutReady) {
+        node.actor.position.copy(pending.actor.position);
+        node.actor.rotation.y = pending.actor.rotation.y;
+        node.ring.position.copy(pending.ring.position);
+        node.targetPosition.copy(pending.targetPosition);
+        node.targetRotationY = pending.targetRotationY;
+        node.targetActorScale = pending.targetActorScale;
+        node.targetRingScale = pending.targetRingScale;
+        node.layoutReady = true;
+        setScale(node, pending.actor.scale.y / pending.baseScale.y, pending.ring.scale.x);
+      }
       return node;
     };
 
@@ -2264,6 +2471,10 @@ export default function WaitingRoomStage3D({
       if (needsLegacyAssets && !characterAssetsReady) {
         // Mixed/legacy rooms retain the existing asset readiness gate.
         setLoadState("loading");
+        syncPendingSilhouettes();
+        // Layout renders once itself. Do not start the legacy idle loop just
+        // to display static shadows while the first models are downloading.
+        if (showPendingSilhouettesRef.current) applyLayout();
         startLegacyAssets();
         return;
       }
@@ -2361,6 +2572,7 @@ export default function WaitingRoomStage3D({
       setRenderedActorCount(stageNodesRef.current.size);
       setLoadState(needsM3Load ? "loading" : needsFallback ? "fallback" : "ready");
       queuePortraits(activeParticipants);
+      syncPendingSilhouettes();
       applyLayout();
       startIdleLoop();
     };
@@ -2488,12 +2700,20 @@ export default function WaitingRoomStage3D({
       m3IdleByParticipant.forEach(runtime => runtime.dispose());
       m3IdleByParticipant.clear();
       renderRef.current = null;
+      presentationFenceRef.current = null;
       layoutRef.current = null;
       reconcileParticipantsRef.current = null;
       retryM3Ref.current = null;
       if (QA_STAGE_PHASE_TRACE) qaPhaseRef.current = null;
       stageNodesRef.current.clear();
       slotPlaceholdersRef.current = [];
+      for (const id of pendingNodes.keys()) removePending(id);
+      // Detached shared resources must also be freed after every swap.
+      const shared = silhouetteResources as ReturnType<typeof resources> | null;
+      if (shared) {
+        shared.body.dispose(); shared.ring.dispose();
+        shared.bodyMaterial.dispose(); shared.ringMaterial.dispose();
+      }
       sketchReflector?.getRenderTarget().dispose();
       sketchFloorTexture?.dispose();
       disposeObject(scene);
@@ -2639,6 +2859,7 @@ export default function WaitingRoomStage3D({
       data-calibration={calibrationMode ? "1" : "0"}
       data-stage-ready={stagePresentationReady ? "1" : "0"}
       data-stage-visible={stageVisible ? "1" : "0"}
+      data-visual-placeholder-visible={silhouetteVisible ? "1" : "0"}
       data-visual-preset={visualPreset}
       data-danceup-decor={showDanceUpDecor ? (useArtworkScenery ? "ready" : "fallback") : undefined}
       data-danceup-decor-scope={useExternalArtwork ? "room" : undefined}
@@ -2933,8 +3154,8 @@ export default function WaitingRoomStage3D({
       )}
 
       <div
-        aria-hidden={stageVisible ? "true" : "false"}
-        className={`${styles.stageLoading} ${stageVisible ? styles.stageLoadingReady : ""}`}
+        aria-hidden={stageVisible || (silhouetteVisible && !sceneUnavailable) ? "true" : "false"}
+        className={`${styles.stageLoading} ${stageVisible || (silhouetteVisible && !sceneUnavailable) ? styles.stageLoadingReady : ""}`}
         data-testid="waiting-room-stage-loading"
       >
         {useExternalArtwork ? !stageVisible && (
@@ -2967,9 +3188,13 @@ export default function WaitingRoomStage3D({
           </div>
         )}
       </div>
-      {partialM3Scene && !stagePresentationReady && (
+      {silhouetteVisible && !stagePresentationReady
+        && (!sceneUnavailable || participants.some(p => m3ActorState(p) === "pending")) && (
+        <span className={styles.pendingSceneSrOnly} role="status">Đang tải nhân vật. Vị trí và tên người chơi đã có.</span>
+      )}
+      {partialM3Scene && !stagePresentationReady && (!silhouetteVisible || participants.some(p => m3ActorState(p) === "failed")) && (
         <div className={styles.partialActorStatus} role="status" data-testid="waiting-room-partial-actors">
-          {participants.filter(p => m3ActorState(p) !== "ready").map(p => (
+          {participants.filter(p => m3ActorState(p) !== "ready" && (!silhouetteVisible || m3ActorState(p) === "failed")).map(p => (
             <div key={p.participantId}>
               {p.displayName}: {m3ActorState(p) === "failed" ? "Chưa thể tải nhân vật" : "Đang tải nhân vật…"}
             </div>
@@ -2980,7 +3205,7 @@ export default function WaitingRoomStage3D({
       <div className={styles.badge}>{loadState === "ready" ? "3D READY" : loadState === "fallback" ? "3D FALLBACK" : "LOADING 3D"}</div>
       <div className={styles.actorIdentities} data-testid="p56-participant-deck">
         {participants.map(participant => {
-          if (partialM3Scene && !stagePresentationReady && m3ActorState(participant) !== "ready") return null;
+          if (!showPendingSilhouettes && partialM3Scene && !stagePresentationReady && m3ActorState(participant) !== "ready") return null;
           const focused = participant.participantId === focusedParticipant?.participantId;
           return (
             <button
@@ -2989,6 +3214,7 @@ export default function WaitingRoomStage3D({
               data-focus-role={participant.role}
               data-testid={focused ? "p56-focused-identity" : undefined}
               key={participant.participantId}
+              tabIndex={-1}
               onClick={() => {
                 if (!calibrationMode) onSelectParticipant?.(participant);
               }}

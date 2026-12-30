@@ -8,6 +8,7 @@ import type {WaitingRebindFence} from "../../multiplayer/mounted-persistent-stag
 import {isCanonicalRoomSnapshot} from "../../multiplayer/room-sync";
 import {resolveWaitingRoomIdentity,roomAvatarMatchesSavedIdentity} from "./entry-room-identity";
 import WaitingRoomPanel from "../multiplayer/WaitingRoomPanel";
+import EntryLoadingScreen from "./EntryLoadingScreen";
 import styles from "./MountedWaitingRoomEntry.module.css";
 
 export default function MountedWaitingRoomEntry({roomId}:{roomId:string}){
@@ -147,18 +148,20 @@ function MountedWaitingRoomLifetime({roomId}:{roomId:string}){
      <WaitingRoomPanel mountedLifecycleRequested mountedControl={port} onMountedWaitingLeaveConfirmed={markPanelWaitingLeave} visualPreset="sketch"/>
      {persistent&&view.kind==="unknown"&&<aside role="status">Chưa xác nhận kết quả. <button onClick={()=>void dispatcherRef.current?.reconcileUnknown()}>Kiểm tra biên nhận cũ</button>{lookupNotice&&<p>{lookupNotice}</p>}</aside>}
    </div>;
+ // Same geometry and status as the classifier; keep only actual mounted proof
+ // and recovery actions authoritative. Nothing about the read lifecycle changes.
+ if(view.kind==="checking")return <EntryLoadingScreen phase="room" mountedChecking lookupNotice={lookupNotice}/>;
  // Pending recovery-only, closed/unknown hidden. No auto writes.
  const heading=view.kind==="pending-host"?"CHỜ KHÔI PHỤC HOST":view.kind==="closed"?"PHÒNG ĐÃ ĐÓNG":
-  view.kind==="left"?"ĐÃ RỜI PHÒNG":view.kind==="checking"?"ĐANG XÁC MINH PHÒNG":"CHƯA THỂ MỞ PHÒNG";
- const verifying=view.kind==="checking";
+  view.kind==="left"?"ĐÃ RỜI PHÒNG":"CHƯA THỂ MỞ PHÒNG";
  const departing=(view.kind==="left"||view.kind==="closed")&&departureIntentRef.current!==null
    &&departureIntentRef.current.owner===dispatcherRef.current;
  return <main className={styles.gate} data-testid="mounted-waiting-gate" data-gate-kind={view.kind}>
    <section className={styles.card} aria-labelledby="mounted-gate-heading">
      <div role="status" aria-live="polite" aria-atomic="true" className={styles.status}>
-       <div className={verifying?styles.spinner:styles.symbol} aria-hidden="true">{verifying?"":view.kind==="closed"||view.kind==="left"?"✓":"!"}</div>
+       <div className={styles.symbol} aria-hidden="true">{view.kind==="closed"||view.kind==="left"?"✓":"!"}</div>
        <h1 id="mounted-gate-heading">{heading}</h1>
-       <p>{departing?"Đang chuyển về danh sách phòng…":verifying?"Đang xác nhận thành viên và trạng thái phòng…":"Không hiển thị trạng thái phòng cũ."}</p>
+       <p>{departing?"Đang chuyển về danh sách phòng…":"Không hiển thị trạng thái phòng cũ."}</p>
        {lookupNotice&&<p className={styles.notice}>{lookupNotice}</p>}
      </div>
      {(!departing||departureNavigationFailed)&&<div className={styles.actions}>

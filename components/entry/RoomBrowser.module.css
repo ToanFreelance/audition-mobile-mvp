@@ -142,3 +142,7 @@
   /* Let touch scroll continue into the outer content at either end. */
   .roomScroll{flex:none;max-height:min(44dvh,200px);overscroll-behavior:auto}
 }
+
+/* Admission is an inline status, not a second full-screen artwork. */
+.admissionBusy{margin:6px 0 0;padding:9px 12px;border-radius:14px;border:1px solid #77dfff;background:#151d49;color:#e8f4ff;font-size:13px;line-height:1.35;text-align:center}
+.admissionBusyLobby{position:absolute;z-index:5;left:12px;right:12px;bottom:calc(74px + env(safe-area-inset-bottom));margin:0;pointer-events:none}

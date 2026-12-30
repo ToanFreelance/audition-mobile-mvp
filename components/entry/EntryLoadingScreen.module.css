@@ -33,3 +33,7 @@
   font-size: 13px;
   line-height: 1.4;
 }
+
+.notice { color: #ffd48a !important; }
+.back { display: flex; align-items: center; justify-content: center; box-sizing: border-box; min-height: 44px; margin-top: 9px; padding: 8px 10px; border: 1px solid #a895f8; border-radius: 10px; background: linear-gradient(145deg,#434c95,#242552); color: #fff; font-size: 13px; font-weight: 700; text-decoration: none; }
+.back:focus-visible { outline: 3px solid #8ef5ff; outline-offset: 3px; }
