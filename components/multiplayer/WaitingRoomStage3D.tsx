@@ -1442,22 +1442,58 @@ export default function WaitingRoomStage3D({
     const resources = () => {
       if (silhouetteResources) return silhouetteResources;
       const shape = new THREE.Shape();
-      shape.moveTo(-.20, .02); shape.lineTo(-.48, .02);
-      shape.lineTo(-.43, 1.48); shape.lineTo(-.52, 2.23);
-      shape.lineTo(-.90, 1.75); shape.lineTo(-1.02, 1.81);
-      shape.lineTo(-.74, 2.94); shape.quadraticCurveTo(-.57, 3.18, -.24, 3.18);
-      shape.lineTo(-.22, 3.31); shape.quadraticCurveTo(-.42, 3.51, -.40, 3.75);
-      shape.quadraticCurveTo(-.39, 4.05, 0, 4.05);
-      shape.quadraticCurveTo(.39, 4.05, .40, 3.75);
-      shape.quadraticCurveTo(.42, 3.51, .22, 3.31); shape.lineTo(.24, 3.18);
-      shape.quadraticCurveTo(.57, 3.18, .74, 2.94); shape.lineTo(1.02, 1.81);
-      shape.lineTo(.90, 1.75); shape.lineTo(.52, 2.23);
-      shape.lineTo(.43, 1.48); shape.lineTo(.48, .02); shape.lineTo(.20, .02);
-      shape.lineTo(.04, 1.50); shape.lineTo(-.04, 1.50); shape.closePath();
+      // Neutral upright human proportions: oval head and neck, gently
+      // sloping shoulders, relaxed tapered arms, waist, knees and shoes.
+      // The same floor (.02) and crown (4.05) preserve the painted anchors.
+      shape.moveTo(-.13, .02);
+      shape.quadraticCurveTo(-.27, .01, -.42, .02);
+      shape.lineTo(-.42, .12);
+      shape.quadraticCurveTo(-.33, .17, -.32, .30);
+      shape.quadraticCurveTo(-.38, .57, -.36, .86);
+      shape.quadraticCurveTo(-.36, 1.06, -.38, 1.25);
+      shape.quadraticCurveTo(-.44, 1.63, -.41, 1.90);
+      shape.quadraticCurveTo(-.35, 2.20, -.32, 2.42);
+      shape.quadraticCurveTo(-.40, 2.70, -.43, 2.86);
+      shape.quadraticCurveTo(-.48, 2.64, -.50, 2.44);
+      shape.lineTo(-.53, 2.16);
+      shape.quadraticCurveTo(-.51, 2.03, -.56, 1.99);
+      shape.quadraticCurveTo(-.70, 1.96, -.69, 2.18);
+      shape.quadraticCurveTo(-.67, 2.42, -.63, 2.55);
+      shape.quadraticCurveTo(-.65, 3.10, -.50, 3.25);
+      shape.quadraticCurveTo(-.42, 3.33, -.16, 3.39);
+      shape.quadraticCurveTo(-.12, 3.43, -.12, 3.50);
+      shape.quadraticCurveTo(-.24, 3.54, -.26, 3.72);
+      shape.quadraticCurveTo(-.27, 3.90, -.22, 3.98);
+      shape.quadraticCurveTo(-.16, 4.05, 0, 4.05);
+      shape.quadraticCurveTo(.16, 4.05, .22, 3.98);
+      shape.quadraticCurveTo(.27, 3.90, .26, 3.72);
+      shape.quadraticCurveTo(.24, 3.54, .12, 3.50);
+      shape.quadraticCurveTo(.12, 3.43, .16, 3.39);
+      shape.quadraticCurveTo(.42, 3.33, .50, 3.25);
+      shape.quadraticCurveTo(.65, 3.10, .63, 2.55);
+      shape.quadraticCurveTo(.67, 2.42, .69, 2.18);
+      shape.quadraticCurveTo(.70, 1.96, .56, 1.99);
+      shape.quadraticCurveTo(.51, 2.03, .53, 2.16);
+      shape.lineTo(.50, 2.44);
+      shape.quadraticCurveTo(.48, 2.64, .43, 2.86);
+      shape.quadraticCurveTo(.40, 2.70, .32, 2.42);
+      shape.quadraticCurveTo(.35, 2.20, .41, 1.90);
+      shape.quadraticCurveTo(.44, 1.63, .38, 1.25);
+      shape.quadraticCurveTo(.36, 1.06, .36, .86);
+      shape.quadraticCurveTo(.38, .57, .32, .30);
+      shape.quadraticCurveTo(.33, .17, .42, .12);
+      shape.lineTo(.42, .02);
+      shape.quadraticCurveTo(.27, .01, .13, .02);
+      shape.quadraticCurveTo(.15, .62, .13, .94);
+      shape.quadraticCurveTo(.10, 1.40, .05, 1.80);
+      shape.quadraticCurveTo(0, 1.88, -.05, 1.80);
+      shape.quadraticCurveTo(-.10, 1.40, -.13, .94);
+      shape.quadraticCurveTo(-.15, .62, -.13, .02);
+      shape.closePath();
       silhouetteResources = {
         body: new THREE.ShapeGeometry(shape, 4),
         ring: new THREE.RingGeometry(.82, .91, 32),
-        bodyMaterial: new THREE.MeshBasicMaterial({color: 0x8391bb, transparent: true, opacity: .42, depthWrite: false, side: THREE.DoubleSide, toneMapped: false}),
+        bodyMaterial: new THREE.MeshBasicMaterial({color: 0x303a56, transparent: true, opacity: .92, depthWrite: false, side: THREE.DoubleSide, toneMapped: false}),
         ringMaterial: new THREE.MeshBasicMaterial({color: 0x83a3dc, transparent: true, opacity: .55, depthWrite: false, side: THREE.DoubleSide, toneMapped: false}),
       };
       return silhouetteResources;

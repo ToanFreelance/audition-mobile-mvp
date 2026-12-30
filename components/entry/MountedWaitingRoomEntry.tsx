@@ -111,7 +111,7 @@ function MountedWaitingRoomLifetime({roomId}:{roomId:string}){
    const owner=dispatcherRef.current;
    return owner&&owner.panelControl===port&&latestViewKindRef.current==="active"?beginConfirmedDeparture(owner):null;
  };
- // An acknowledged local leave displays the existing Yuna gate briefly,
+ // An acknowledged local leave displays the shared lobby Yuna screen briefly,
  // then navigates exactly once. No new mutation, replay or public room lookup.
  useEffect(()=>{
    const kind=view.kind,departure=departureIntentRef.current;
@@ -148,6 +148,15 @@ function MountedWaitingRoomLifetime({roomId}:{roomId:string}){
      <WaitingRoomPanel mountedLifecycleRequested mountedControl={port} onMountedWaitingLeaveConfirmed={markPanelWaitingLeave} visualPreset="sketch"/>
      {persistent&&view.kind==="unknown"&&<aside role="status">Chưa xác nhận kết quả. <button onClick={()=>void dispatcherRef.current?.reconcileUnknown()}>Kiểm tra biên nhận cũ</button>{lookupNotice&&<p>{lookupNotice}</p>}</aside>}
    </div>;
+ // A confirmed local leave may detach the Panel before its terminal receipt
+ // resolves. Keep that checking frame and the terminal transition in the same
+ // lobby-loading composition as the destination. This is presentation only:
+ // the effect above still requires the acknowledged exact owner and terminal
+ // view before navigation; uncertainty/failure continues to expose recovery.
+ const departure=departureIntentRef.current;
+ if(departure&&departure.owner===dispatcherRef.current&&!departureNavigationFailed
+    &&(view.kind==="checking"||view.kind==="left"||view.kind==="closed"))
+   return <EntryLoadingScreen phase="session" mountedDeparture={view.kind} departurePending={!departure.acknowledged}/>;
  // Same geometry and status as the classifier; keep only actual mounted proof
  // and recovery actions authoritative. Nothing about the read lifecycle changes.
  if(view.kind==="checking")return <EntryLoadingScreen phase="room" mountedChecking lookupNotice={lookupNotice}/>;
