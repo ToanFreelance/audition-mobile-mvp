@@ -8,10 +8,12 @@ import type { MatchCameraMode } from "./settings/game-prefs";
 import { CharacterActor, disposeObjectResources } from "./character/CharacterActor";
 import type { CharacterPresentation, CharacterPresentationEvent } from "./character/character-types";
 import { frozenStageActorIdentityKey, resolveM3Stage3dAvatar } from "./character/m3-stage3d-qa-gate";
-import { ensembleSafeVerticalFov, ensemblePosition, initialEnsembleOrder, updateEnsembleOrder, type GameplayEnsemble, type EnsembleScores } from "./character/gameplay-ensemble";
+import { ensembleSafeVerticalFov, ensembleCenterX, ensemblePosition, initialEnsembleOrder, updateEnsembleOrder, type GameplayEnsemble, type EnsembleScores } from "./character/gameplay-ensemble";
 import type { EnsembleActorIdentity } from "./character/gameplay-ensemble";
 import { gameplayPortraitLookKey,renderGameplayActorPortrait,type GameplayPortraitRequest } from "./multiplayer/waiting-room-portrait";
 import { REMOTE_JUDGEMENT_WINDOW_MS } from "../multiplayer/remote-judgement";
+import { REMOTE_JUDGEMENT_CANVAS_WIDTH, REMOTE_JUDGEMENT_CANVAS_HEIGHT, paintJudgementVisual,
+  localJudgementVisualBounds, packRemoteJudgementLabels, projectedHudObstacles } from "./judgement-visual";
 import type { AvatarSnapshot } from "../multiplayer/types";
 import { CHARACTER_STAGE_POSITION, getCharacterCameraFrame } from "./character/framing";
 import { resolveSoloCharacterProfile } from "./character/character-profile";
@@ -592,6 +594,8 @@ export default function Stage3D({
     const ensembleEntries = new Map<string, EnsembleEntry>();
     let ensembleOrder: readonly string[] = frozenEnsemble ? initialEnsembleOrder(frozenEnsemble.actors.map(a => a.participantId), frozenEnsemble.seed) : [];
     const ensembleBaseZ = CHARACTER_STAGE_POSITION.z + (neonPresentation ? NEON_CHARACTER_STAGE_Z_OFFSET : 0);
+    const ensembleFormationCenterX = frozenEnsemble && !frozenEnsemble.error && frozenEnsemble.actors.length > 0
+      ? ensembleCenterX(frozenEnsemble.actors.length) : 0;
     let ensembleFailed = false;
     const failEnsemble = (message: string) => {
       if (disposed) return;
@@ -687,7 +691,7 @@ export default function Stage3D({
       return true;
     };
     const plateViewport=new THREE.Vector2(),plateWorld=new THREE.Vector3(),plateNdc=new THREE.Vector3(),plateCamera=new THREE.Vector3(),
-      plateCorner=new THREE.Vector3(),plateScale=new THREE.Vector3();
+      plateCorner=new THREE.Vector3();
     const projectPlatePoint=(point:THREE.Vector3,width:number,height:number)=>{
       plateCamera.copy(point).applyMatrix4(camera.matrixWorldInverse);
       plateCorner.copy(point).project(camera);
@@ -709,33 +713,53 @@ export default function Stage3D({
       }
       return {x:left-2,y:top-2,w:right-left+4,h:bottom-top+4};
     };
-    const projectRemoteBounds=(sprite:THREE.Sprite,width:number,height:number):PlateRect=>{
-      sprite.getWorldPosition(plateWorld);
-      const p=projectPlatePoint(plateWorld,width,height);
-      if(!p)return {x:0,y:0,w:width,h:height};
-      sprite.getWorldScale(plateScale);
-      const rw=Math.abs(plateScale.x)*p.pxPerWorld,rh=Math.abs(plateScale.y)*p.pxPerWorld;
-      if(![rw,rh,sprite.center.x,sprite.center.y].every(Number.isFinite))return {x:0,y:0,w:width,h:height};
-      return {x:p.x-rw*sprite.center.x-2,y:p.y-rh*(1-sprite.center.y)-2,w:rw+4,h:rh+4};
+    // Frozen roster and HUD share the same committed stage subtree. Cache
+    // actual CSS rectangles on size/layout changes; no DOM reads in RAF.
+    // If the expected playing HUD cannot be measured, fail closed only for
+    // decorative remote labels, not actors, names, or gameplay.
+    let cachedRemoteHudObstacles:PlateRect[]|null=null;
+    const gameplayHud=frozenEnsemble?host.closest(".audition-stage")?.querySelector(".audition-hud"):null;
+    const hudItems=gameplayHud?Array.from(gameplayHud.querySelectorAll(
+      ".hud-song,.portrait-top-actions,.level-panel,.leaderboard,.leaderboard .rank-line,.command-zone,.mobile-controls")):[];
+    const refreshRemoteHudObstacles=()=>{
+      cachedRemoteHudObstacles=null;
+      if(!gameplayHud?.isConnected||!frozenEnsemble||!hudItems.length||
+        (frozenEnsemble.actors.length>1&&!gameplayHud.querySelector(".leaderboard")))return;
+      try{
+        const hostRect=host.getBoundingClientRect();
+        const rects=hudItems.map(item=>item.getBoundingClientRect());
+        const leaderboard=gameplayHud.querySelector(".leaderboard");
+        const boardRect=leaderboard?rects[hudItems.indexOf(leaderboard)]:undefined;
+        if(frozenEnsemble.actors.length>1&&(!boardRect||boardRect.width<=0||boardRect.height<=0))return;
+        cachedRemoteHudObstacles=projectedHudObstacles(hostRect,rects,host.clientWidth,host.clientHeight);
+      }catch{/* Optional decoration must not break the rhythm runtime. */}
     };
-    const placeEnsembleNameplates=()=>{
+    const placeEnsembleNameplates=(songTimeMs:number)=>{
       renderer.getSize(plateViewport);
       const width=plateViewport.x,height=plateViewport.y;
       if(width<1||height<1)return;
       camera.updateMatrixWorld();
-      const anchors:PlateAnchor[]=[],obstacles:PlateRect[]=[];let eligibleCount=0;
+      const anchors:PlateAnchor[]=[],obstacles:PlateRect[]=[];
+      const remoteAnchors:PlateAnchor[]=[];let eligibleCount=0;
+      const localEvent=latestCharacterEventRef.current;
+      if(isPlayingRef.current&&localEvent&&songTimeMs>=localEvent.actionStartSongTimeMs&&
+        songTimeMs-localEvent.actionStartSongTimeMs<REMOTE_JUDGEMENT_WINDOW_MS)
+        obstacles.push(localJudgementVisualBounds(width,height));
       for(const [id,entry] of ensembleEntries){
         if(entry.label)entry.label.visible=false;
+        const remoteEligible=Boolean(entry.remoteLabel?.sprite.visible);
+        if(entry.remoteLabel)entry.remoteLabel.sprite.visible=false;
         if(!entry.ready||entry.returned||!entry.actor.root.visible)continue;
-        if(entry.remoteLabel?.sprite.visible)obstacles.push(projectRemoteBounds(entry.remoteLabel.sprite,width,height));
         if(!entry.head)continue;
         if(entry.label)eligibleCount++;
         entry.head.getWorldPosition(plateWorld);
         const head=projectHeadBounds(plateWorld,width,height);
         obstacles.push(head);
         const p=projectPlatePoint(plateWorld,width,height);
-        if(!entry.label||!p||p.depth< -1||p.depth>1||p.x<0||p.x>width||p.y<0||p.y>height)continue;
-        anchors.push({id,x:p.x,top:head.y,bottom:head.y+head.h,depth:p.depth,pxPerWorld:p.pxPerWorld});
+        if(!p||p.depth< -1||p.depth>1||p.x<0||p.x>width||p.y<0||p.y>height)continue;
+        const anchor={id,x:p.x,top:head.y,bottom:head.y+head.h,depth:p.depth,pxPerWorld:p.pxPerWorld};
+        if(entry.label)anchors.push(anchor);
+        if(remoteEligible)remoteAnchors.push(anchor);
       }
       const packed=packHeadplates(anchors,width,height,obstacles);
       for(const a of anchors){
@@ -745,6 +769,24 @@ export default function Stage3D({
         stage.worldToLocal(plateWorld);
         entry.label.position.copy(plateWorld);entry.label.scale.set(r.w/a.pxPerWorld,r.h/a.pxPerWorld,1);entry.label.visible=true;
       }
+      // Remote labels follow exact projected heads. Reserve the packed nameplates and
+      // local center legend; use only bounded lateral drift, then hide if no honest lane.
+      if(remoteAnchors.length&&cachedRemoteHudObstacles){
+        const packedRemote=packRemoteJudgementLabels(remoteAnchors.map(a=>({id:a.id,x:a.x,
+          ceilingY:a.top-8,preferredCeilingY:packed.get(a.id)?.y})),width,height,frozenEnsemble?.actors.length??0,
+          [...obstacles,...packed.values(),...cachedRemoteHudObstacles]);
+        for(const a of remoteAnchors){
+          const r=packedRemote.get(a.id),label=ensembleEntries.get(a.id)?.remoteLabel;
+          if(!r||!label)continue;
+          plateWorld.set(2*(r.x+r.w/2)/width-1,1-2*(r.y+r.h/2)/height,a.depth).unproject(camera);
+          stage.worldToLocal(plateWorld);
+          label.sprite.position.copy(plateWorld);label.sprite.scale.set(r.w/a.pxPerWorld,r.h/a.pxPerWorld,1);
+          label.sprite.visible=true;
+          if(diagnostics&&label.sprite.material.opacity>0&&label.frameVisibleEventId!==label.eventId){
+            label.frameVisibleEventId=label.eventId;countRemoteLabel("remoteLabelFrameVisible");
+          }
+        }
+      }
       const degraded=String(eligibleCount-packed.size);
       if(host.dataset.ensembleNameLayoutDegraded!==degraded)host.dataset.ensembleNameLayoutDegraded=degraded;
     };
@@ -752,7 +794,7 @@ export default function Stage3D({
       if (!entry.ready) return;
       const index = ensembleOrder.indexOf(id);
       if (index < 0) return;
-      const [x,z] = ensemblePosition(index);
+      const [x,z] = ensemblePosition(index,ensembleOrder.length);
       const root = entry.actor.root;
       root.position.x += (x-root.position.x)*ease;
       root.position.y = CHARACTER_STAGE_POSITION.y;
@@ -773,7 +815,6 @@ export default function Stage3D({
       label.scale.set(2.2,.4125,1);label.renderOrder=100;label.visible=false;
       return label;
     };
-    const remoteLabelColors = { perfect: "#ffe68b", great: "#8ef05d", cool: "#65bfff", bad: "#cd7654", miss: "#ff303d" } as const;
     const remoteLabelOutcomes = {
       remotePresentationValidArrival: "valid-arrival",
       remotePresentationActorUnavailable: "actor-unavailable",
@@ -817,7 +858,8 @@ export default function Stage3D({
           return;
         }
         if (!entry.remoteLabel) {
-          const canvas = document.createElement("canvas"); canvas.width=384; canvas.height=96;
+          const canvas = document.createElement("canvas");
+          canvas.width=REMOTE_JUDGEMENT_CANVAS_WIDTH;canvas.height=REMOTE_JUDGEMENT_CANVAS_HEIGHT;
           const ctx = canvas.getContext("2d");
           if (!ctx) return;
           const texture = new THREE.CanvasTexture(canvas);
@@ -828,14 +870,11 @@ export default function Stage3D({
           entry.remoteLabel = { sprite, texture, ctx, atMs: event.actionStartSongTimeMs, eventId:event.eventId };
         }
         const label = entry.remoteLabel;
-        const ctx = label.ctx;
-        ctx.clearRect(0,0,384,96);
-        ctx.fillStyle="rgba(12,10,35,.82)"; ctx.fillRect(0,8,384,80);
-        ctx.font="bold 48px sans-serif"; ctx.textAlign="center"; ctx.textBaseline="middle";
-        ctx.fillStyle=remoteLabelColors[event.judgement];
-        ctx.fillText(event.judgement.toUpperCase(),192,48,360);
+        // Fail closed if the browser cannot paint this event: never keep the
+        // old label or make a half-drawn canvas eligible on the next RAF.
+        label.sprite.visible=false;label.atMs=-Infinity;label.eventId=event.eventId;
+        paintJudgementVisual(label.ctx,event.judgement,event.presentationPerfectStreak);
         label.atMs=event.actionStartSongTimeMs;
-        label.eventId=event.eventId;
         label.texture.needsUpdate=true;
         label.sprite.visible=positionHeadLabels(entry);
         label.sprite.material.opacity=0;
@@ -1038,6 +1077,7 @@ export default function Stage3D({
         visualCompareMode ? comparePixelRatio : getStagePixelRatio(neonPresentation),
       );
       renderer.setSize(width, height, false);
+      if(frozenEnsemble)refreshRemoteHudObstacles();
       if (visualCompareMode) {
         host.dataset.visualCompareCanonicalWidth = String(NEON_GOLDEN_COMPARE_WIDTH);
         host.dataset.visualCompareCanonicalHeight = String(NEON_GOLDEN_COMPARE_HEIGHT);
@@ -1047,6 +1087,13 @@ export default function Stage3D({
 
     const observer = new ResizeObserver(resize);
     observer.observe(host);
+    // The live rank row order can change without changing the union of the
+    // occupied row rectangles; observe sizes to catch real layout mutations.
+    const hudObserver=gameplayHud&&frozenEnsemble?new ResizeObserver(refreshRemoteHudObstacles):null;
+    if(hudObserver&&gameplayHud){
+      hudObserver.observe(gameplayHud);
+      for(const item of hudItems)hudObserver.observe(item);
+    }
     resize();
 
     const clock = new THREE.Clock();
@@ -1130,7 +1177,8 @@ export default function Stage3D({
         ? getNeonGoldenComparePose(neonPose)
         : classroomPose;
       const pose = frozenEnsemble && !visualCompareMode
-        ? {...stagePose,fov:ensembleSafeVerticalFov(stagePose.fov,camera.aspect,stagePose.x,stagePose.z,ensembleBaseZ,frozenEnsemble.actors.length)}
+        ? {...stagePose,targetX:stagePose.targetX+ensembleFormationCenterX,
+            fov:ensembleSafeVerticalFov(stagePose.fov,camera.aspect,stagePose.x,stagePose.z,ensembleBaseZ,frozenEnsemble.actors.length)}
         : stagePose;
       host.dataset.presentationCamera = pose.preset;
       if (qaFormationEnabled) {
@@ -1192,13 +1240,9 @@ export default function Stage3D({
             const age = songTimeMs-label.atMs;
             label.sprite.visible = anchored && isPlayingRef.current && age >= 0 && age < REMOTE_JUDGEMENT_WINDOW_MS;
             label.sprite.material.opacity=Math.max(0,Math.min(1,age/100,(REMOTE_JUDGEMENT_WINDOW_MS-age)/180));
-            if(diagnostics&&label.sprite.visible&&label.sprite.material.opacity>0&&label.frameVisibleEventId!==label.eventId){
-              label.frameVisibleEventId=label.eventId;
-              countRemoteLabel("remoteLabelFrameVisible");
-            }
           }
         }
-        placeEnsembleNameplates();
+        placeEnsembleNameplates(songTimeMs);
       } else character?.update(delta, t, songTimeMs);
       syncQaFormation();
       if (stageEnvironment.root.visible) {
@@ -1244,6 +1288,7 @@ export default function Stage3D({
       cancelAnimationFrame(raf);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       observer.disconnect();
+      hudObserver?.disconnect();
       diagnostics?.unbindRenderer(renderer);
       if (remotePresentationDispatchRef?.current === dispatchRemotePresentation) remotePresentationDispatchRef.current = null;
       for (const [id,entry] of ensembleEntries) {

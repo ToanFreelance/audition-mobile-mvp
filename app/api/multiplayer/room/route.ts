@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { WAITING_REVIEWED_AUDIO_TEST_PREVIEW, parseWaitingReviewedAudioRead, waitingReviewedAudioRpcArgs, parseWaitingReviewedAudioResponse } from "../../../../multiplayer/waiting-reviewed-audio-contract";
 import {assertUnmarkedScoringStartDraft} from "../../../../multiplayer/scoring-pin";
-import {SCORING_V2_SERVER_IMPLEMENTATION_RELEASED,stampReviewedScoringAtStart,scoringLoadedFence,readExactAlohaScoringMetadata} from "./scoring-server-policy";
+import {SCORING_V2_SERVER_IMPLEMENTATION_RELEASED,stampReviewedScoringAtStart,scoringLoadedFence,readExactReviewedScoringMetadata} from "./scoring-server-policy";
 import { activeBindingDraftEnabled, parseActiveBindingQuery, parseOwnActiveBindingServerProjection } from "../../../../multiplayer/active-binding-draft";
 import { verifiedWaitingSession } from "../../../../lib/verified-waiting-session";
 import {P2_ELIGIBILITY_HEARTBEAT_RELEASED,parseEligibilityHeartbeat,eligibilityHeartbeatRPC,parseHeartbeatDisposition} from "../../../../multiplayer/eligibility-heartbeat";
@@ -1121,7 +1121,7 @@ async function performMountedActiveControl(request:NextRequest,raw:unknown){
   // Same reviewed server-only policy and metadata adapter as canonical START; both release gates remain false.
   if(SCORING_V2_SERVER_IMPLEMENTATION_RELEASED&&body.action==="start-preload"&&gate?.enrolled===true){
    const policy=await readDm44ScoringPolicy(row.room_id,actor.participantId,row.revision);
-   const metadata=policy===null?null:await readExactAlohaScoringMetadata();
+   const metadata=policy===null?null:await readExactReviewedScoringMetadata(policy);
    next=stampReviewedScoringAtStart(next,policy,metadata);
   }
   // Same LOADED capability fence; V1 marker absent, canonical V2 exact actual client marker only.

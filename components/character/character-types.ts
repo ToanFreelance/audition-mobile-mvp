@@ -32,6 +32,8 @@ type CharacterEventBase = {
   actionStartSongTimeMs: number;
   /** Receiver-derived admission deadline only; never part of gameplay authority. */
   remoteActionUntilSongTimeMs?: number;
+  /** Optional validated client-reported multiplier; presentation only. */
+  presentationPerfectStreak?: number;
 };
 
 export type CharacterDanceEvent = CharacterEventBase & {

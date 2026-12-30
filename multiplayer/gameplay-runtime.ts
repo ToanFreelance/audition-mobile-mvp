@@ -23,6 +23,8 @@ export type MultiplayerGameplayJudgementEvent = {
   participantId: string;
   absoluteTurn: number;
   judgement: Judgement;
+  /** Actual resolved runtime streak; optional on legacy presentation envelopes only. */
+  perfectStreak?: number;
   atSongTimeMs: number;
   targetSpaceMs: number;
   level: number;
@@ -55,6 +57,8 @@ export type MultiplayerGameplaySnapshot = {
   timingDeltaMs: number;
   lastJudgement: Judgement | null;
   judgementAtSongTimeMs: number | null;
+  /** Presentation copy of the actual resolved runtime, not a separate counter. */
+  perfectStreak?: number;
   stats: GameStats;
 };
 
@@ -313,6 +317,7 @@ export class MultiplayerGameplayRuntime {
       participantId: this.participantId,
       absoluteTurn: this.activeCommandTurn,
       judgement,
+      perfectStreak: this.consecutivePerfect,
       atSongTimeMs,
       targetSpaceMs: active.targetSpaceMs,
       level: active.level,
@@ -425,6 +430,7 @@ export class MultiplayerGameplayRuntime {
       timingDeltaMs: now - active.targetSpaceMs,
       lastJudgement: this.lastJudgement,
       judgementAtSongTimeMs: this.judgementAtSongTimeMs,
+      perfectStreak: this.consecutivePerfect,
       stats: { ...this.engine.stats },
     };
   }

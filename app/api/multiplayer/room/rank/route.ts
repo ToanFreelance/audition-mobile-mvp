@@ -89,7 +89,13 @@ export async function POST(request:NextRequest){
   const fence={...common,p_role:w.role,p_version:w.episode,p_request:w.requestId,p_mode:w.action==="rank-submit"?"mutate":"reconcile"};
   const scope:SignedTerminalRankScope={roomId:w.roomId,matchId:w.matchId,generation:w.generation,startRevision:w.generation,epochMs:w.epochMs,actorParticipantId:actor.participantId,userId:verified.userId,sessionId:verified.sessionId,incarnation:w.incarnation,entryOperationId:w.entryOperationId,role:w.role,episode:w.episode};
   const rawContext=await rpc("qg36_terminal_rank_context_v1",fence);
-  if(object(rawContext)&&rawContext.ok===false)return respond(knownFailure(rawContext));
+  if(object(rawContext)&&rawContext.ok===false){
+   // Distinct exact negative denotes a context read failure BEFORE replay or write RPC.
+   // Never emit this repair signal from the write RPC or any ambiguous network outcome.
+   if(w.action==="rank-submit"&&exact(rawContext,["ok","code"])&&rawContext.code==="too-early")
+    return respond(json({ok:false,code:"rank-preflight-too-early",sessionScope:verified.sessionScope,requestId:w.requestId},409));
+   return respond(knownFailure(rawContext));
+  }
   const ctx=parseContext(rawContext,scope);if(!ctx)return respond(fail("storage-unavailable",503));
   const terminal=replaySignedTerminalForRank({signedScope:scope,frozenScope:ctx.frozenScope,manifest:ctx.binding.manifest,expectedCanonicalPin:ctx.expected as import("../../../../../multiplayer/live-score-v2").ProvisionalScorePin,frozenPin:ctx.pin as import("../../../../../multiplayer/live-score-v2").ProvisionalScorePin,serverNowMs:ctx.serverNowMs,requestId:w.requestId,submitted:w.submitted});
   if(!terminal)return respond(fail("invalid-request",400));

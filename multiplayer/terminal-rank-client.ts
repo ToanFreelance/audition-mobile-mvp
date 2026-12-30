@@ -25,7 +25,7 @@ type RankInput = Readonly<{
 }>;
 type Receipt = Readonly<{requestId:string;ledgerFingerprint:string}>;
 type Result = Readonly<{projection:ValidatedRankProjection|null;receipt:Receipt|null}>;
-type Attempt = {owner:RankOwnerPort;proof:RankOwnerProof;bindingKey:string;original:Original;receipt:Receipt|null;projection:ValidatedRankProjection|null;state:"ready"|"sent"|"accepted";busy:boolean};
+type Attempt = {owner:RankOwnerPort;proof:RankOwnerProof;bindingKey:string;original:Original;receipt:Receipt|null;projection:ValidatedRankProjection|null;state:"ready"|"sent"|"accepted";preflightEarlyRetryUsed:boolean;busy:boolean};
 const attempts = new WeakMap<object, Attempt>();
 const uuid = (v:unknown):v is string => typeof v==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(v);
 const nat = (v:unknown):v is number => typeof v==="number"&&Number.isSafeInteger(v)&&v>=0;
@@ -66,11 +66,18 @@ async function requestRank(wire:RankWire):Promise<unknown>{
     const body=JSON.stringify(wire);
     if(new TextEncoder().encode(body).length>MAX_V2_WIRE_BYTES)return null;
     const response=await fetch("/api/multiplayer/room/rank",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"content-type":"application/json"},body,signal:controller.signal});
-    if(!response.ok)return null;
+    if(!response.ok&&!(wire.action==="rank-submit"&&response.status===409))return null;
     // Bound even the response (expected <= 5 rows); do not trust provider JSON blindly.
     const text=await response.text();
     if(new TextEncoder().encode(text).length>MAX_V2_WIRE_BYTES)return null;
-    return JSON.parse(text);
+    const parsed:unknown=JSON.parse(text);
+    if(!response.ok){
+      // Only the route's authenticated BEFORE-WRITE context failure can reopen the exact original.
+      return record(parsed)&&exactly(parsed,["ok","code","sessionScope","requestId"])&&parsed.ok===false
+        &&parsed.code==="rank-preflight-too-early"&&parsed.sessionScope===wire.sessionScope
+        &&wire.action==="rank-submit"&&parsed.requestId===wire.requestId?parsed:null;
+    }
+    return record(parsed)&&parsed.ok===true?parsed:null;
   }catch{return null;}
   finally{clearTimeout(timer);}
 }
@@ -92,7 +99,7 @@ async function stepCore(input:RankInput,ports:CorePorts):Promise<Result|null>{
       if(!uuid(requestId))return null;
       const original:Original=Object.freeze({...scopeWire(proof),action:"rank-submit",requestId,role:proof.role,episode:proof.episode,submitted});
       if(new TextEncoder().encode(JSON.stringify(original)).length>MAX_V2_WIRE_BYTES)return null;
-      a={owner:input.owner,proof:Object.freeze({...proof}),bindingKey:input.retainedBindingKey,original,receipt:null,projection:null,state:"ready",busy:false};
+      a={owner:input.owner,proof:Object.freeze({...proof}),bindingKey:input.retainedBindingKey,original,receipt:null,projection:null,state:"ready",preflightEarlyRetryUsed:false,busy:false};
       attempts.set(input.runtime,a);
     }
     if(a.owner!==input.owner||a.busy||!input.stillLive()||!a.owner.current(a.proof))return null;
@@ -111,6 +118,13 @@ async function stepCore(input:RankInput,ports:CorePorts):Promise<Result|null>{
       if(a.owner!==input.owner||!input.stillLive()||!a.owner.current(a.proof))return null;
       const after=await a.owner.read(input.expected);
       if(a.owner!==input.owner||!after||!sameProof(a.proof,after)||!input.stillLive()||!a.owner.current(a.proof))return null;
+      if(action==="rank-submit"&&record(raw)&&exactly(raw,["ok","code","sessionScope","requestId"])
+        &&raw.ok===false&&raw.code==="rank-preflight-too-early"&&raw.sessionScope===a.proof.sessionScope
+        &&raw.requestId===a.original.requestId&&!a.preflightEarlyRetryUsed){
+        // Context read explicitly failed before the server replay/write. The existing bounded
+        // observer can retry once after 2 s with this SAME immutable original, never a new ID.
+        a.preflightEarlyRetryUsed=true;a.state="ready";return null;
+      }
       if(!record(raw)||raw.ok!==true||raw.sessionScope!==a.proof.sessionScope)return null;
       let projectionRaw:unknown;
       if(action==="rank-state"){

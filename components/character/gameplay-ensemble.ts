@@ -81,11 +81,30 @@ export function updateEnsembleOrder(order: readonly string[], scores: EnsembleSc
   if (!best) return order;
   const next = [...order]; [next[0],next[best]]=[next[best],next[0]]; return next;
 }
-/** Count-independent center slot plus stable center-out side slots; z is depth away from camera. */
-const POSITIONS = [[0,0],[-1.5,-.65],[1.5,-.65],[-2.8,-1.2],[2.8,-1.2]] as const;
-export function ensemblePosition(index: number): readonly [number, number] {
-  if (!Number.isInteger(index) || index < 0 || index >= POSITIONS.length) throw Error("Invalid ensemble formation slot.");
-  return POSITIONS[index];
+/** Slot zero stays the stage's front center. Frozen count selects the layout,
+ * never the local account, current scores, connection state, or animated bones.
+ * Even groups use staggered balanced rows around their horizontal envelope. */
+const POSITIONS: Readonly<Record<number, readonly (readonly [number, number])[]>> = {
+  1: [[0,0]],
+  2: [[0,0],[-1.65,-.45]],
+  3: [[0,0],[-1.5,-.65],[1.5,-.65]],
+  4: [[0,0],[-1.5,-.6],[1.5,-.6],[-2.8,-.9]],
+  5: [[0,0],[-1.5,-.65],[1.5,-.65],[-2.8,-1.2],[2.8,-1.2]],
+};
+export function ensemblePosition(index: number, count = 5): readonly [number, number] {
+  const positions = Number.isInteger(count) ? POSITIONS[count] : undefined;
+  if (!positions || !Number.isInteger(index) || index < 0 || index >= positions.length) throw Error("Invalid ensemble formation slot.");
+  return positions[index];
+}
+
+/** Reframe the frozen group's horizontal envelope, WITHOUT translating
+ * its front-center actor or changing the authored camera position/rail. */
+export function ensembleCenterX(count: number): number {
+  const positions = Number.isInteger(count) ? POSITIONS[count] : undefined;
+  if (!positions) throw Error("Invalid ensemble formation count.");
+  let left = 0, right = 0;
+  for (const [x] of positions) { left = Math.min(left,x); right = Math.max(right,x); }
+  return (left + right) / 2;
 }
 
 /** Nominal conservative horizontal fit; actual animated extrema require visual QA. */
@@ -94,7 +113,7 @@ export function ensembleSafeVerticalFov(baseFov:number,aspect:number,cameraX:num
      !Number.isFinite(baseZ)||aspect<=0||!Number.isInteger(count)||count<2||count>5)return baseFov;
   const radius=NORMALIZED_CHARACTER_HEIGHT/2;
   let extent=0;
-  for(let i=0;i<count;i++)extent=Math.max(extent,Math.abs(ensemblePosition(i)[0]));
+  for(let i=0;i<count;i++)extent=Math.max(extent,Math.abs(ensemblePosition(i,count)[0]));
   extent+=radius;
   const distance=Math.max(1,cameraZ-baseZ-radius);
   const needed=2*Math.atan((extent+Math.abs(cameraX))/(distance*aspect))*180/Math.PI;

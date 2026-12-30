@@ -4,7 +4,7 @@ import type {MatchManifest,RoomMatchStartBinding,RoomState,ReviewedAudioIdentity
 import {assertUnmarkedScoringStartDraft,matchesReviewedScoringPolicy,type ReviewedScoringPolicy} from "../../../../multiplayer/scoring-pin";
 import {isV2WirePreflightEligible} from "../../../../multiplayer/scoring-evidence-budget";
 type ApprovedPolicy=ReviewedScoringPolicy&{chartRowId:string;updatedAt:string};
-import {REVIEWED_ALOHA_POLICY_V2} from "../../../../multiplayer/reviewed-scoring-policy";
+import {REVIEWED_ALOHA_POLICY_V2,REVIEWED_SCORING_POLICIES_V2} from "../../../../multiplayer/reviewed-scoring-policy";
 export const SCORING_V2_SERVER_IMPLEMENTATION_RELEASED=true as boolean;
 const stable=(x:unknown):unknown=>Array.isArray(x)?x.map(stable):x&&typeof x==="object"?Object.fromEntries(Object.entries(x).sort(([a],[b])=>a.localeCompare(b)).map(([k,v])=>[k,stable(v)])):x;
 const canonical=(x:unknown)=>JSON.stringify(stable(x));
@@ -16,7 +16,7 @@ export type TrustedScoringMetadata={chartRowId:string;updatedAt:string;durationM
 /** Server-only adapter accepts already-read exact UUID metadata. No audio fetch,
  * URL never returned/logged; old route's RLS/read method remains unchanged. */
 export function deriveTrustedScoringMetadata(row:unknown):TrustedScoringMetadata|null{
- if(!record(row)||!["id","updatedAt","audioUrl","durationMs","BPM_exact","spaceStartMs","gameplay"].every(k=>own(row,k))||row.id!==REVIEWED_ALOHA_POLICY_V2.chartRowId||typeof row.updatedAt!=="string"||!row.updatedAt
+ if(!record(row)||!["id","updatedAt","audioUrl","durationMs","BPM_exact","spaceStartMs","gameplay"].every(k=>own(row,k))||typeof row.id!=="string"||!REVIEWED_SCORING_POLICIES_V2.some(policy=>row.id===policy.chartRowId)||typeof row.updatedAt!=="string"||!row.updatedAt
   ||typeof row.audioUrl!=="string"||!row.audioUrl||!Number.isSafeInteger(row.durationMs)||Number(row.durationMs)<=0
   ||typeof row.BPM_exact!=="number"||!Number.isFinite(row.BPM_exact)||row.BPM_exact<=0
   ||typeof row.spaceStartMs!=="number"||!Number.isFinite(row.spaceStartMs)||row.spaceStartMs<=0||!record(row.gameplay)||!jsonValue(row.gameplay))return null;
@@ -25,7 +25,7 @@ export function deriveTrustedScoringMetadata(row:unknown):TrustedScoringMetadata
   audioMetadataHash:hash({songId:chartRowId,audioUrl:row.audioUrl,durationMs,updatedAt}),
   chartHash:hash({songId:chartRowId,bpmExact,spaceStartMs,gameplay:row.gameplay,updatedAt})};
 }
-function approvedPolicy(value:unknown):value is ApprovedPolicy{return record(value)&&jsonValue(value)&&Object.keys(value).length===Object.keys(REVIEWED_ALOHA_POLICY_V2).length&&canonical(value)===canonical(REVIEWED_ALOHA_POLICY_V2);}
+function approvedPolicy(value:unknown):value is ApprovedPolicy{return record(value)&&jsonValue(value)&&REVIEWED_SCORING_POLICIES_V2.some(policy=>Object.keys(value).length===Object.keys(policy).length&&canonical(value)===canonical(policy));}
 function verifyMetadata(m:TrustedScoringMetadata|null,p:ApprovedPolicy):boolean{
  return !!m&&m.chartRowId===p.chartRowId&&m.updatedAt===p.updatedAt&&m.durationMs===p.reviewedAudio.durationMs
  &&m.bpmExact===p.bpmExact&&m.spaceStartMs===p.spaceStartMs&&m.audioMetadataHash===p.audioHash&&m.chartHash===p.chartHash;
@@ -60,17 +60,22 @@ export function scoringLoadedFence(binding:RoomMatchStartBinding,actorId:string,
   configHash:g.configHash,seed:g.seed,reviewedAudio:binding.reviewedAudio};
 }
 /** Existing public chart RLS metadata source, exact UUID; no URL returned. */
-export async function readExactAlohaScoringMetadata():Promise<TrustedScoringMetadata|null>{
- if(!SCORING_V2_SERVER_IMPLEMENTATION_RELEASED)return null;
+export async function readExactReviewedScoringMetadata(policy:unknown):Promise<TrustedScoringMetadata|null>{
+ if(!SCORING_V2_SERVER_IMPLEMENTATION_RELEASED||!approvedPolicy(policy))return null;
  const url=process.env.SUPABASE_URL??process.env.NEXT_PUBLIC_SUPABASE_URL;
  const key=process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
  if(!url||!key)return null;
  const select="id,audio_url,duration_ms,bpm_exact,space_start_ms,gameplay,updated_at";
  try{
- const response=await fetch(url.replace(/\/$/,"")+"/rest/v1/music_charts?select="+select+"&id=eq."+encodeURIComponent(REVIEWED_ALOHA_POLICY_V2.chartRowId)+"&limit=1",{headers:{apikey:key,...(key.startsWith("eyJ")?{Authorization:"Bearer "+key}:{})},cache:"no-store"});
+ const response=await fetch(url.replace(/\/$/,"")+"/rest/v1/music_charts?select="+select+"&id=eq."+encodeURIComponent(policy.chartRowId)+"&limit=1",{headers:{apikey:key,...(key.startsWith("eyJ")?{Authorization:"Bearer "+key}:{})},cache:"no-store"});
  if(!response.ok)return null;const rows:unknown=await response.json();
  if(!Array.isArray(rows)||rows.length!==1||!record(rows[0]))return null;const r=rows[0];
- if(r.bpm_exact==null||r.updated_at==null)return null;
+ if(r.id!==policy.chartRowId||r.bpm_exact==null||r.updated_at==null)return null;
  return deriveTrustedScoringMetadata({id:r.id,audioUrl:r.audio_url,durationMs:r.duration_ms,BPM_exact:Number(r.bpm_exact),spaceStartMs:r.space_start_ms,gameplay:r.gameplay,updatedAt:r.updated_at});
  }catch{return null;}
+}
+
+/** Preserve the old exact Aloha adapter contract for existing callers. */
+export function readExactAlohaScoringMetadata():Promise<TrustedScoringMetadata|null>{
+ return readExactReviewedScoringMetadata(REVIEWED_ALOHA_POLICY_V2);
 }

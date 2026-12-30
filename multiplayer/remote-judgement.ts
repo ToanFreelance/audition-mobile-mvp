@@ -4,6 +4,7 @@ import { isRoomTransportEnvelope, type RoomTransportEnvelope } from "./transport
 import { P42_QA_DRIFT_WARNING_MS } from "./shared-clock";
 import type { MatchManifest } from "./types";
 import type { MultiplayerGameplayJudgementEvent } from "./gameplay-runtime";
+import type { Judgement } from "../game/types";
 
 /** Same bounded visual lifetime as the local judgement label, not action admission. */
 export const REMOTE_JUDGEMENT_WINDOW_MS = 950;
@@ -20,7 +21,84 @@ type RemoteJudgementTrace = (reason: RemoteJudgementTraceReason) => void;
 function emitTrace(trace: RemoteJudgementTrace | undefined, reason: RemoteJudgementTraceReason) {
   try { trace?.(reason); } catch { /* Read-only diagnostic must never affect judgement validation. */ }
 }
-export type RemoteJudgementCursor = Readonly<{ absoluteTurn: number; atSongTimeMs: number; observedLocalSongTimeMs: number }>;
+export type RemoteJudgementCursor = Readonly<{ absoluteTurn: number; atSongTimeMs: number; observedLocalSongTimeMs: number;
+  judgement?: Judgement; perfectStreak?: number;
+  /** Plausibility interval only. Neither bound is a value to render. */
+  perfectStreakUpperBound?: number; perfectStreakLowerBound?: number }>;
+
+/** Carry a known reset/exact upper bound through legacy or malformed
+ * multiplier packets. Missing display evidence must not erase prior facts. */
+function previousStreakUpperBound(previous:RemoteJudgementCursor):number|undefined {
+  if(!Number.isSafeInteger(previous.absoluteTurn)||previous.absoluteTurn<0||
+    previous.absoluteTurn>=Number.MAX_SAFE_INTEGER)return undefined;
+  if(previous.judgement&&previous.judgement!=="perfect")return 0;
+  let upper=previous.absoluteTurn+1;
+  const bound=previous.perfectStreakUpperBound, exact=previous.perfectStreak;
+  if(typeof bound==="number"&&Number.isSafeInteger(bound)&&bound>=0&&bound<=upper)upper=bound;
+  if(previous.judgement==="perfect"&&typeof exact==="number"&&Number.isSafeInteger(exact)&&exact>=1)
+    upper=Math.min(upper,exact);
+  return upper;
+}
+
+/** Adjacent observed Perfect events imply a lower bound even when their
+ * multipliers are absent. A skipped global turn may contain a hidden reset,
+ * so the lower bound after a gap is conservative, never an inference. */
+function previousStreakLowerBound(previous:RemoteJudgementCursor):number|undefined {
+  if(previous.judgement!=="perfect"||!Number.isSafeInteger(previous.absoluteTurn)||previous.absoluteTurn<0||
+    previous.absoluteTurn>=Number.MAX_SAFE_INTEGER)return undefined;
+  let lower=1;
+  const bound=previous.perfectStreakLowerBound,exact=previous.perfectStreak;
+  if(typeof bound==="number"&&Number.isSafeInteger(bound)&&bound>=1&&bound<=previous.absoluteTurn+1)lower=bound;
+  if(typeof exact==="number"&&Number.isSafeInteger(exact)&&exact>=1&&exact<=previous.absoluteTurn+1)lower=Math.max(lower,exact);
+  return lower;
+}
+
+/** Called only after exact scoped admission. Retain interval evidence, not
+ * an inferred streak; the event's own validated multiplier alone is rendered. */
+export function advanceRemoteJudgementCursor(event:MultiplayerGameplayJudgementEvent,now:number,
+  previous?:RemoteJudgementCursor):RemoteJudgementCursor {
+  let upper=event.absoluteTurn+1,lower=0;
+  if(event.judgement!=="perfect")upper=0;
+  else{
+    lower=1;
+    if(previous){
+      const gap=event.absoluteTurn-previous.absoluteTurn,priorUpper=previousStreakUpperBound(previous),
+        priorLower=previousStreakLowerBound(previous);
+      if(Number.isSafeInteger(gap)&&gap>0&&priorUpper!==undefined)upper=Math.min(upper,priorUpper+gap);
+      if(gap===1&&priorLower!==undefined)lower=Math.max(lower,priorLower+1);
+    }
+    if(typeof event.perfectStreak==="number"&&Number.isSafeInteger(event.perfectStreak)&&
+      event.perfectStreak>=1){upper=Math.min(upper,event.perfectStreak);lower=Math.max(lower,event.perfectStreak);}
+  }
+  return {absoluteTurn:event.absoluteTurn,atSongTimeMs:event.atSongTimeMs,observedLocalSongTimeMs:now,
+    judgement:event.judgement,perfectStreak:event.perfectStreak,perfectStreakUpperBound:upper,perfectStreakLowerBound:lower};
+}
+
+/** A peer value is presentation telemetry, not terminal score authority.
+ * Reject impossible/contradictory multipliers; legacy/missing data renders the
+ * underlying actual judgement without xN. Never predict from dropped packets. */
+export function acceptedPresentationPerfectStreak(judgement:Judgement,value:unknown,turn:number,
+  previous?:RemoteJudgementCursor):number|undefined {
+  if(judgement!=="perfect")return value===0?0:undefined;
+  if(typeof value!=="number"||!Number.isSafeInteger(value)||value<1||!Number.isSafeInteger(turn)||turn<0||value>turn+1)return undefined;
+  if(previous){
+    const gap=turn-previous.absoluteTurn;
+    if(!Number.isSafeInteger(gap)||gap<=0)return undefined;
+    const upper=previousStreakUpperBound(previous),lower=previousStreakLowerBound(previous);
+    if(upper!==undefined&&value>upper+gap)return undefined;
+    if(gap===1&&lower!==undefined&&value<lower+1)return undefined;
+    // Across a gap, either some intervening resolved non-Perfect reset the
+    // chain (at most gap-1 consecutive successes remain), or it did not
+    // (at least the prior lower bound plus this actual Perfect). The middle
+    // interval is impossible even if the prior exact multiplier was absent.
+    if(gap>1&&lower!==undefined&&value>gap-1&&value<lower+1)return undefined;
+    const prior=previous.perfectStreak;
+    if(previous.judgement==="perfect"&&typeof prior==="number"&&Number.isSafeInteger(prior)&&prior>=1){
+      if(value>prior+gap||(gap===1&&value!==prior+1)||(gap>1&&value>gap-1&&value<prior+1))return undefined;
+    }
+  }
+  return value;
+}
 
 type JudgementValidation = {
   manifest: MatchManifest; participantId: string; candidate: unknown;
@@ -60,8 +138,9 @@ export function validatePresentationJudgement(input: JudgementValidation): Multi
     const actionUntil=remoteActionUntilMs(shared.targetSpaceMs,bpmExact,durationMs,shared.isFinish ? manifest.gameplay.finishRestTurns : 0);
     if (!Number.isFinite(actionUntil) || now >= actionUntil) return reject("action-expired");
     emitTrace(trace, now-at >= REMOTE_JUDGEMENT_WINDOW_MS ? "accepted-label-expired" : "accepted-fresh");
+    const perfectStreak=acceptedPresentationPerfectStreak(judgement,event.perfectStreak,turn,previous);
     return { matchId: manifest.matchId, roomId: manifest.roomId, participantId, absoluteTurn: turn,
-      judgement, atSongTimeMs: at, targetSpaceMs: shared.targetSpaceMs, level: shared.level,
+      judgement, ...(perfectStreak===undefined?{}:{perfectStreak}), atSongTimeMs: at, targetSpaceMs: shared.targetSpaceMs, level: shared.level,
       isFinish: shared.isFinish, commandHash: shared.commandHash };
   } catch { return reject("exception"); }
 }

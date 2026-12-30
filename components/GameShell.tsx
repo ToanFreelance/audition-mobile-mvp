@@ -11,7 +11,7 @@ import { WebAudioTransport } from "../game/web-audio-transport";
 import Stage3D from "./Stage3D";
 import GameCommandTokenVisual from "./GameCommandTokenVisual";
 import AuditionGauge from "./AuditionGauge";
-import JudgementLabel, { JUDGEMENT_ARTWORK_SOURCES } from "./JudgementLabel";
+import JudgementLabel from "./JudgementLabel";
 import PortraitGameMenu, { CONTROL_SPACING_MAX, CONTROL_SPACING_STEP, type CameraPreset, type ControlLayout, type ControlSize } from "./PortraitGameMenu";
 import { createCharacterPresentationEvent } from "./character/choreography";
 import type { CharacterPresentationEvent } from "./character/character-types";
@@ -96,23 +96,6 @@ export default function GameShell() {
   const audioAlertedRef = useRef(false);
   const characterEventSequence = useRef(0);
   const getAuthoritativeSongTimeMs = useCallback(() => transportRef.current?.getCurrentTimeMs() ?? 0, []);
-
-  useEffect(() => {
-    const images = JUDGEMENT_ARTWORK_SOURCES.map(src => {
-      const image = new Image();
-      image.decoding = "async";
-      image.src = src;
-      void image.decode?.().catch(() => undefined);
-      return image;
-    });
-
-    return () => {
-      images.forEach(image => {
-        image.onload = null;
-        image.onerror = null;
-      });
-    };
-  }, []);
 
   const activeChart = useMemo(() => createChartFromMusicConfig(selectedMusic), [selectedMusic]);
 

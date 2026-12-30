@@ -18,7 +18,7 @@ import type { Direction } from "../../game/types";
 import { resolveGameplayEnsemble } from "../character/gameplay-ensemble";
 import { createMultiplayerCharacterPresentationEvent } from "../character/choreography";
 import type { CharacterPresentationEvent } from "../character/character-types";
-import { admitOrHoldRemoteJudgement, resolveHeldRemoteJudgement, observeRemotePresentationClock, remoteActionUntilMs,
+import { admitOrHoldRemoteJudgement, resolveHeldRemoteJudgement, observeRemotePresentationClock, remoteActionUntilMs, advanceRemoteJudgementCursor,
   type HeldRemoteJudgement, type RemoteJudgementCursor, type RemoteJudgementTraceReason } from "../../multiplayer/remote-judgement";
 import { describeSharedTurn } from "../../multiplayer/determinism";
 import { acceptLiveScoreSnapshot, type LiveScoreSnapshot } from "../../multiplayer/live-score";
@@ -337,8 +337,6 @@ export default function LiveMultiplayerGameplay(props: {
   const [controlSize, setControlSize] = useState<ControlSize>("default");
   const [controlSpacing, setControlSpacing] = useState(0);
   const [musicVolume, setMusicVolume] = useState(MUSIC_VOLUME_DEFAULT);
-  const [perfectStreak, setPerfectStreak] = useState(0);
-  const lastJudgementTurnRef = useRef<number | null>(null);
   const activeDirectionTimerRef = useRef<number | null>(null);
   const pressTimerRef = useRef<number | null>(null);
   const lastAudioProgressRef = useRef({ songMs: 0, observedAtMs: 0 });
@@ -682,8 +680,8 @@ export default function LiveMultiplayerGameplay(props: {
       const scope = currentScope();
       if(!scope || wire.status !== "connected" || !runtimeCurrent(scope)) return;
       // Only accepted events advance the real cursor. Held/unavailable actors never replay.
-      remoteCursors.current.peers.set(event.participantId, { absoluteTurn: event.absoluteTurn,
-        atSongTimeMs: event.atSongTimeMs, observedLocalSongTimeMs: now });
+      remoteCursors.current.peers.set(event.participantId, advanceRemoteJudgementCursor(event,now,
+        remoteCursors.current.peers.get(event.participantId)));
       pending.delete(event.participantId);
       const presentation=createMultiplayerCharacterPresentationEvent(
         event.absoluteTurn + 1, event.judgement,
@@ -692,7 +690,7 @@ export default function LiveMultiplayerGameplay(props: {
       );
       const dispatch = remotePresentationDispatchRef.current;
       if(scope.diagnosticScope)scope.diagnostics?.recordRemotePresentation(scope.diagnosticScope, "receive-dispatch", dispatch ? "called" : "unavailable");
-      dispatch?.(event.participantId,{...presentation,
+      dispatch?.(event.participantId,{...presentation, presentationPerfectStreak:event.perfectStreak,
         remoteActionUntilSongTimeMs:remoteActionUntilMs(event.targetSpaceMs,scope.manifest.gameplay.bpmExact,audio.durationMs,
           event.isFinish ? scope.manifest.gameplay.finishRestTurns : 0)});
     };
@@ -777,12 +775,6 @@ export default function LiveMultiplayerGameplay(props: {
       },
       props.manifest.gameplay.seed,
     ) : null, [judgementEvent, props.manifest.gameplay.seed]);
-
-  useEffect(() => {
-    if (!judgementEvent || lastJudgementTurnRef.current === judgementEvent.absoluteTurn) return;
-    lastJudgementTurnRef.current = judgementEvent.absoluteTurn;
-    setPerfectStreak(current => judgementEvent.judgement === "perfect" ? current + 1 : 0);
-  }, [judgementEvent]);
 
   const getSongTimeMs = useCallback(() => props.transport.getCurrentTimeMs(), [props.transport]);
   const active = useMemo(
@@ -1007,7 +999,7 @@ export default function LiveMultiplayerGameplay(props: {
             <JudgementLabel
               key={`judgement-${snapshot.judgementAtSongTimeMs}`}
               judgement={snapshot.lastJudgement}
-              perfectStreak={perfectStreak}
+              perfectStreak={snapshot.perfectStreak ?? 0}
             />
           )}
           {audioInterrupted && (
