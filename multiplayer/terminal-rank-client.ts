@@ -1,4 +1,5 @@
 /** Dormant submitted-record rank lane. Never owns gameplay, return, or rewards. */
+import {BOSS_ROOM_MODE,BOSS_ROOM_PROTOCOL,type BossRoomProtocol} from "./boss-room-contract";
 import type { MatchManifest } from "./types";
 import type { LiveScoreSnapshotV2, JudgedTurnV2 } from "./live-score-v2";
 import { MAX_V2_EVIDENCE_TURNS, MAX_V2_WIRE_BYTES } from "./scoring-evidence-budget";
@@ -15,7 +16,7 @@ export type RankOwnerPort = Readonly<{
   current: (proof: RankOwnerProof) => boolean;
 }>;
 type Submitted = Readonly<{ scoringVersion: "danceup-scoring-v2"; audioEnded: true; judgements: readonly Readonly<JudgedTurnV2>[] }>;
-type ScopeWire = Readonly<{roomId:string;matchId:string;generation:number;epochMs:number;incarnation:string;entryOperationId:string;sessionScope:string}>;
+type ScopeWire = Readonly<{roomId:string;matchId:string;generation:number;epochMs:number;incarnation:string;entryOperationId:string;sessionScope:string;bossProtocol?:BossRoomProtocol}>;
 type Original = Readonly<ScopeWire & {action:"rank-submit";requestId:string;role:"host"|"guest";episode:number;submitted:Submitted}>;
 type RankWire = Original | Readonly<Omit<Original,"action"> & {action:"rank-reconcile"}> | Readonly<ScopeWire & {action:"rank-state"}>;
 type RankInput = Readonly<{
@@ -55,8 +56,8 @@ function copySubmitted(input:RankInput):Submitted|null {
   // Deliberately exclude client stats, score, rank, streak, actor IDs, timing or reward claims.
   return Object.freeze({scoringVersion:"danceup-scoring-v2",audioEnded:true,judgements:Object.freeze(rows)});
 }
-function scopeWire(p:RankOwnerProof):ScopeWire {
-  return {roomId:p.roomId,matchId:p.matchId,generation:p.generation,epochMs:p.epochMs,incarnation:p.incarnation,entryOperationId:p.entryOperationId,sessionScope:p.sessionScope};
+function scopeWire(p:RankOwnerProof,bossProtocol?:BossRoomProtocol):ScopeWire {
+  return {roomId:p.roomId,matchId:p.matchId,generation:p.generation,epochMs:p.epochMs,incarnation:p.incarnation,entryOperationId:p.entryOperationId,sessionScope:p.sessionScope,...(bossProtocol?{bossProtocol}:{})};
 }
 async function requestRank(wire:RankWire):Promise<unknown>{
   if(!terminalRankClientReleased())return null;
@@ -97,7 +98,7 @@ async function stepCore(input:RankInput,ports:CorePorts):Promise<Result|null>{
     if(!a){
       const requestId=ports.makeId();
       if(!uuid(requestId))return null;
-      const original:Original=Object.freeze({...scopeWire(proof),action:"rank-submit",requestId,role:proof.role,episode:proof.episode,submitted});
+      const original:Original=Object.freeze({...scopeWire(proof,input.manifest.gameplay.modeId===BOSS_ROOM_MODE?BOSS_ROOM_PROTOCOL:undefined),action:"rank-submit",requestId,role:proof.role,episode:proof.episode,submitted});
       if(new TextEncoder().encode(JSON.stringify(original)).length>MAX_V2_WIRE_BYTES)return null;
       a={owner:input.owner,proof:Object.freeze({...proof}),bindingKey:input.retainedBindingKey,original,receipt:null,projection:null,state:"ready",preflightEarlyRetryUsed:false,busy:false};
       attempts.set(input.runtime,a);
@@ -108,7 +109,7 @@ async function stepCore(input:RankInput,ports:CorePorts):Promise<Result|null>{
     a.busy=true;
     try{
       const action=a.state==="ready"?"rank-submit":a.state==="sent"?"rank-reconcile":"rank-state";
-      const wire:RankWire=action==="rank-submit"?a.original:action==="rank-reconcile"?{...a.original,action}:{...scopeWire(a.proof),action};
+      const wire:RankWire=action==="rank-submit"?a.original:action==="rank-reconcile"?{...a.original,action}:{...scopeWire(a.proof,a.original.bossProtocol),action};
       // Once dispatched, no automatic retry of the mutation, even if response is lost.
       if(a.owner!==input.owner||!input.stillLive()||!a.owner.current(a.proof))return null;
       if(action==="rank-submit")a.state="sent";

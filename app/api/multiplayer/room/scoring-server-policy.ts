@@ -4,7 +4,8 @@ import type {MatchManifest,RoomMatchStartBinding,RoomState,ReviewedAudioIdentity
 import {assertUnmarkedScoringStartDraft,matchesReviewedScoringPolicy,type ReviewedScoringPolicy} from "../../../../multiplayer/scoring-pin";
 import {isV2WirePreflightEligible} from "../../../../multiplayer/scoring-evidence-budget";
 type ApprovedPolicy=ReviewedScoringPolicy&{chartRowId:string;updatedAt:string};
-import {REVIEWED_ALOHA_POLICY_V2,REVIEWED_SCORING_POLICIES_V2} from "../../../../multiplayer/reviewed-scoring-policy";
+import {BOSS_ROOM_MODE,isOfficialBossFrozenRoster} from "../../../../multiplayer/boss-room-contract";
+import {REVIEWED_ALOHA_POLICY_V2,REVIEWED_SCORING_POLICIES_V2,REVIEWED_BOSS_SCORING_POLICIES_V2} from "../../../../multiplayer/reviewed-scoring-policy";
 export const SCORING_V2_SERVER_IMPLEMENTATION_RELEASED=true as boolean;
 const stable=(x:unknown):unknown=>Array.isArray(x)?x.map(stable):x&&typeof x==="object"?Object.fromEntries(Object.entries(x).sort(([a],[b])=>a.localeCompare(b)).map(([k,v])=>[k,stable(v)])):x;
 const canonical=(x:unknown)=>JSON.stringify(stable(x));
@@ -37,9 +38,12 @@ export function stampReviewedScoringAtStart(next:RoomState,policy:unknown,metada
  const b=next.matchStart;
  if(!b||next.status!=="preloading"||b.phase!=="preloading"||b.startAtServerMs!=null)throw Error("Invalid reviewed scoring START.");
  assertUnmarkedScoringStartDraft(b.manifest);
+ const boss=next.modeId===BOSS_ROOM_MODE;
+ if(boss&&(policy===null||!isOfficialBossFrozenRoster(b.manifest)))throw Error("Reviewed Boss scoring policy unavailable.");
  if(policy===null)return next; // OFF/V1 historical path, unchanged
  if(!SCORING_V2_SERVER_IMPLEMENTATION_RELEASED||!approvedPolicy(policy)||!verifyMetadata(metadata,policy)
-  ||!b.reviewedAudio||!matchesReviewedScoringPolicy(b.manifest,b.reviewedAudio,policy)
+  ||!b.reviewedAudio||!matchesReviewedScoringPolicy(b.manifest,b.reviewedAudio,boss?
+    (REVIEWED_BOSS_SCORING_POLICIES_V2.find(p=>p.songId===policy.songId)??policy):policy)
   ||!isV2WirePreflightEligible(b.manifest,b.reviewedAudio))throw Error("Reviewed scoring policy unavailable.");
  const manifest=Object.freeze({...b.manifest,gameplay:Object.freeze({...b.manifest.gameplay,scoringVersion:"danceup-scoring-v2"})});
  // Only this reviewed mounted V2 allocator chooses the longer immutable

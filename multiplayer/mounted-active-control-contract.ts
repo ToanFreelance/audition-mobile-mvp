@@ -4,11 +4,12 @@ type Phase="waiting"|"preloading"|"countdown"|"playing";
 type Role="host"|"guest";
 type MatchFence={matchId:string;roomRevision:number;startRevision:number;epochMs:number|null};
 type LoadedContent={manifestVersion:1;audioVersion:string;audioHash:string;chartVersion:string;chartHash:string;gameplayConfigVersion:string;gameplayConfigHash:string;characterRuntimeVersion:string;animationReleaseVersion:number;animationReleaseHash:string;characterReadiness:"ready"|"fallback-ready";animationReadiness:"ready"|"fallback-ready";scoringVersion?:"danceup-scoring-v2"};
-export type ActiveAdmissionProof={roomId:string;incarnation:string;entryOperationId:string;sessionScope:string;role:Role;revision:number;generation:number;version:number;phase:Phase;match:MatchFence|null;loadedContent:Omit<LoadedContent,"characterReadiness"|"animationReadiness">|null;allLoaded:boolean};
+export type ActiveAdmissionProof={bossProtocol?:"boss-room-v1";roomId:string;incarnation:string;entryOperationId:string;sessionScope:string;role:Role;revision:number;generation:number;version:number;phase:Phase;match:MatchFence|null;loadedContent:Omit<LoadedContent,"characterReadiness"|"animationReadiness">|null;allLoaded:boolean};
 type Operation="start-preload"|"preload-loading"|"loaded"|"preload-failed"|"cancel-preload"|"leave-preload"|"issue-countdown"|"enter-playing"|"results-report"|"results-return"|"results-reconcile";
-export type ActiveWire={action:"mounted-control";mode:"mutate"|"reconcile";roomId:string;incarnation:string;entryOperationId:string;sessionScope:string;revision:number;generation:number;version:number;role:Role;requestId:string;operation:Operation;match:MatchFence|null;intent:Record<string,unknown>};
+export type ActiveWire={bossProtocol?:"boss-room-v1";action:"mounted-control";mode:"mutate"|"reconcile";roomId:string;incarnation:string;entryOperationId:string;sessionScope:string;revision:number;generation:number;version:number;role:Role;requestId:string;operation:Operation;match:MatchFence|null;intent:Record<string,unknown>};
 const obj=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==="object"&&!Array.isArray(v)&&(Object.getPrototypeOf(v)===Object.prototype||Object.getPrototypeOf(v)===null);
 const exact=(v:Record<string,unknown>,ks:string[])=>Object.keys(v).length===ks.length&&ks.every(k=>Object.prototype.hasOwnProperty.call(v,k));
+const bossMarkerKey=(v:Record<string,unknown>)=>Object.prototype.hasOwnProperty.call(v,"bossProtocol");
 const uuid=(v:unknown):v is string=>typeof v==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(v);
 const int=(v:unknown,min:number,max=Number.MAX_SAFE_INTEGER):v is number=>typeof v==="number"&&Number.isSafeInteger(v)&&v>=min&&v<=max;
 const id=(v:unknown):v is string=>typeof v==="string"&&v.length>0&&v.length<=128;
@@ -29,10 +30,10 @@ function loadedAckContent(v:unknown):LoadedContent|null{
 }
 /** Parse immutable original wire. Reconcile cannot mutate; it validates the retained original but does not need current phase. */
 export function parseActiveControlOriginal(v:unknown,validateV1DraftManifest:(manifest:unknown)=>boolean):ActiveWire|null{
- if(!obj(v)||!exact(v,["action","mode","roomId","incarnation","entryOperationId","sessionScope","revision","generation","version","role","requestId","operation","match","intent"])||v.action!=="mounted-control"||!(v.mode==="mutate"||v.mode==="reconcile")||!room(v.roomId)||!uuid(v.incarnation)||!uuid(v.entryOperationId)||!uuid(v.requestId)||!scope(v.sessionScope)||!int(v.revision,1,2147483647)||!int(v.generation,0,2147483647)||!int(v.version,0)||!(v.role==="host"||v.role==="guest")||typeof v.operation!=="string"||!ops.includes(v.operation)||!obj(v.intent))return null;
+ if(!obj(v)||!exact(v,["action","mode","roomId","incarnation","entryOperationId","sessionScope","revision","generation","version","role","requestId","operation","match","intent",...(bossMarkerKey(v)?["bossProtocol"]:[])])||(bossMarkerKey(v)&&v.bossProtocol!=="boss-room-v1")||v.action!=="mounted-control"||!(v.mode==="mutate"||v.mode==="reconcile")||!room(v.roomId)||!uuid(v.incarnation)||!uuid(v.entryOperationId)||!uuid(v.requestId)||!scope(v.sessionScope)||!int(v.revision,1,2147483647)||!int(v.generation,0,2147483647)||!int(v.version,0)||!(v.role==="host"||v.role==="guest")||typeof v.operation!=="string"||!ops.includes(v.operation)||!obj(v.intent))return null;
  const i=v.intent;
  if(v.operation==="start-preload"){
-  if(v.match!==null||v.role!=="host"||!exact(i,["startRevision","manifest"])||i.startRevision!==v.generation+1||!int(i.startRevision,1,2147483647)||!obj(i.manifest)||!obj(i.manifest.gameplay)||"scoringVersion" in i.manifest.gameplay||!validateV1DraftManifest(i.manifest))return null;
+  if(v.match!==null||v.role!=="host"||!exact(i,["startRevision","manifest"])||i.startRevision!==v.generation+1||!int(i.startRevision,1,2147483647)||!obj(i.manifest)||!obj(i.manifest.gameplay)||"scoringVersion" in i.manifest.gameplay||(i.manifest.gameplay.modeId==="boss-easy-battle")!==(v.bossProtocol==="boss-room-v1")||!validateV1DraftManifest(i.manifest))return null;
  }else{
   const m=parseMatch(v.match);if(!m||m.startRevision!==v.generation)return null;
   const preload=["preload-loading","loaded","preload-failed","cancel-preload","leave-preload","issue-countdown"].includes(v.operation);
@@ -46,7 +47,7 @@ export function parseActiveControlOriginal(v:unknown,validateV1DraftManifest:(ma
 /** Scope must come from same verified server owner; caller strings are not proof.
  * Existing canonical transition then independently validates actual room/binding, actor, loaded states and server time. */
 export function authorizeActiveMutation(w:ActiveWire,p:ActiveAdmissionProof):boolean{
- if(w.mode!=="mutate"||w.roomId!==p.roomId||w.incarnation!==p.incarnation||w.entryOperationId!==p.entryOperationId||w.sessionScope!==p.sessionScope||w.role!==p.role||w.revision!==p.revision||w.generation!==p.generation||w.version!==p.version||!sameMatch(w.match,p.match))return false;
+ if(w.mode!=="mutate"||w.bossProtocol!==p.bossProtocol||w.roomId!==p.roomId||w.incarnation!==p.incarnation||w.entryOperationId!==p.entryOperationId||w.sessionScope!==p.sessionScope||w.role!==p.role||w.revision!==p.revision||w.generation!==p.generation||w.version!==p.version||!sameMatch(w.match,p.match))return false;
  if(w.operation==="start-preload")return p.phase==="waiting"&&p.match===null&&p.role==="host";
  if(p.match===null)return false;
  if(["preload-loading","loaded","preload-failed","cancel-preload","leave-preload","issue-countdown"].includes(w.operation)){

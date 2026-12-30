@@ -1,5 +1,8 @@
 import "server-only";
 import {NextRequest,NextResponse} from "next/server";
+import {createHash} from "node:crypto";
+import {BOSS_ROOM_MODE,BOSS_ROOM_PROTOCOL,bossRoomParticipantId,isOfficialBossFrozenRoster,type BossRoomProtocol} from "../../../../../multiplayer/boss-room-contract";
+import {computeOfficialBossTranscript,OFFICIAL_BOSS_INPUT_POLICY} from "../../../../../multiplayer/gameplay-runtime";
 import {isSameOrigin,propagateSession} from "../../../../../lib/account-auth";
 import {resolveRoomActor,type RoomActor} from "../../../../../lib/room-actor-session";
 import {verifiedWaitingSession} from "../../../../../lib/verified-waiting-session";
@@ -16,12 +19,15 @@ const int=(x:unknown,min:number,max=Number.MAX_SAFE_INTEGER):x is number=>typeof
 const hex=(x:unknown):x is string=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
 const object=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==="object"&&!Array.isArray(v)&&Object.getPrototypeOf(v)===Object.prototype;
 const exact=(v:unknown,ks:readonly string[]):v is Record<string,unknown>=>object(v)&&Object.keys(v).length===ks.length&&ks.every(k=>Object.prototype.hasOwnProperty.call(v,k));
-type BaseWire={roomId:string;matchId:string;generation:number;epochMs:number;incarnation:string;entryOperationId:string;sessionScope:string};
+type BaseWire={roomId:string;matchId:string;generation:number;epochMs:number;incarnation:string;entryOperationId:string;sessionScope:string;bossProtocol?:BossRoomProtocol};
 type RankWire=BaseWire&({action:"rank-state"}|{action:"rank-submit"|"rank-reconcile";requestId:string;role:"host"|"guest";episode:number;submitted:unknown});
 const baseKeys=["action","roomId","matchId","generation","epochMs","incarnation","entryOperationId","sessionScope"];
 function parseWire(v:unknown):RankWire|null{
  if(!object(v)||(v.action!=="rank-state"&&v.action!=="rank-submit"&&v.action!=="rank-reconcile"))return null;
- if(!exact(v,v.action==="rank-state"?baseKeys:[...baseKeys,"requestId","role","episode","submitted"])||typeof v.roomId!=="string"||!/^mvp-[A-Za-z0-9_-]{1,60}$/.test(v.roomId)||!uuid(v.matchId)||!int(v.generation,1,2147483647)||!int(v.epochMs,1)||!uuid(v.incarnation)||!uuid(v.entryOperationId)||!hex(v.sessionScope))return null;
+ const marker=Object.prototype.hasOwnProperty.call(v,"bossProtocol");
+ if(marker&&v.bossProtocol!==BOSS_ROOM_PROTOCOL)return null;
+ const expectedKeys=v.action==="rank-state"?baseKeys:[...baseKeys,"requestId","role","episode","submitted"];
+ if(!exact(v,marker?[...expectedKeys,"bossProtocol"]:expectedKeys)||typeof v.roomId!=="string"||!/^mvp-[A-Za-z0-9_-]{1,60}$/.test(v.roomId)||!uuid(v.matchId)||!int(v.generation,1,2147483647)||!int(v.epochMs,1)||!uuid(v.incarnation)||!uuid(v.entryOperationId)||!hex(v.sessionScope))return null;
  if(v.action!=="rank-state"&&(!uuid(v.requestId)||(v.role!=="host"&&v.role!=="guest")||!int(v.episode,0,2147483647)||!exact(v.submitted,["scoringVersion","audioEnded","judgements"])||v.submitted.scoringVersion!=="danceup-scoring-v2"||v.submitted.audioEnded!==true||!Array.isArray(v.submitted.judgements)||v.submitted.judgements.length>512||!v.submitted.judgements.every(x=>exact(x,["absoluteTurn","judgement","commandHash","atSongTimeMs"]))))return null;
  return v as unknown as RankWire;
 }
@@ -38,12 +44,12 @@ function parseProjection(raw:unknown,w:BaseWire,actor:string){
  if(raw.rows.length<1||raw.rows.length>5)return null;
  const seen=new Set<string>();let previous:{participantId:string;score:number;rank:number}|null=null;
  for(let i=0;i<raw.rows.length;i++){
-  const row=raw.rows[i];if(!exact(row,["participantId","score","rank"])||typeof row.participantId!=="string"||!row.participantId.startsWith("player-")||!uuid(row.participantId.slice(7))||seen.has(row.participantId)||!int(row.score,0)||!int(row.rank,1,5))return null;
+  const row=raw.rows[i];if(!exact(row,["participantId","score","rank"])||typeof row.participantId!=="string"||!((row.participantId.startsWith("player-")&&uuid(row.participantId.slice(7)))||(w.bossProtocol===BOSS_ROOM_PROTOCOL&&row.participantId===bossRoomParticipantId(w.roomId)))||seen.has(row.participantId)||!int(row.score,0)||!int(row.rank,1,5))return null;
   if(previous&&(row.score>previous.score||row.score===previous.score&&(row.rank!==previous.rank||row.participantId<=previous.participantId)))return null;
   if((!previous||row.score<previous.score)&&row.rank!==i+1)return null;
   seen.add(row.participantId);previous={participantId:row.participantId,score:row.score,rank:row.rank};
  }
- return seen.has(actor)?raw:null;
+ return seen.has(actor)&&(w.bossProtocol!==BOSS_ROOM_PROTOCOL||seen.has(bossRoomParticipantId(w.roomId)))?raw:null;
 }
 const scopeKeys=["roomId","matchId","generation","startRevision","epochMs","actorParticipantId","userId","sessionId","incarnation","entryOperationId","role","episode"] as const;
 function parseContext(raw:unknown,scope:SignedTerminalRankScope){
@@ -76,13 +82,13 @@ export async function POST(request:NextRequest){
  const config=getServerStorageConfig();if(!config)return respond(fail("storage-unavailable",503));
  const common={p_room:w.roomId,p_actor:actor.participantId,p_user:verified.userId,p_session:verified.sessionId,p_inc:w.incarnation,p_entry:w.entryOperationId,p_match:w.matchId,p_generation:w.generation,p_epoch:w.epochMs};
  // Fixed private RPC allowlist only. Never pass upstream private/raw JSON or auth identifiers to client.
- const rpc=async(name:"qg36_terminal_rank_state_v1"|"qg36_terminal_rank_context_v1"|"qg36_terminal_rank_v1",body:Record<string,unknown>)=>{
+ const rpc=async(name:"qg36_terminal_rank_state_v1"|"qg36_terminal_rank_context_v1"|"qg36_terminal_rank_v1"|"qg36_boss_terminal_rank_v1"|"qg36_boss_terminal_rank_state_v1",body:Record<string,unknown>)=>{
   const res=await fetch(config.url+"/rest/v1/rpc/"+name,{method:"POST",cache:"no-store",headers:storageHeaders(config.key),body:JSON.stringify(body)});
   if(!res.ok)throw Error("storage unavailable");return await res.json() as unknown;
  };
  try{
   if(w.action==="rank-state"){
-   const raw=await rpc("qg36_terminal_rank_state_v1",common);if(object(raw)&&raw.ok===false)return respond(knownFailure(raw));
+   const raw=await rpc(w.bossProtocol===BOSS_ROOM_PROTOCOL?"qg36_boss_terminal_rank_state_v1":"qg36_terminal_rank_state_v1",common);if(object(raw)&&raw.ok===false)return respond(knownFailure(raw));
    const projection=parseProjection(raw,w,actor.participantId);
    return respond(projection?json({...projection,sessionScope:verified.sessionScope}):fail("storage-unavailable",503));
   }
@@ -99,7 +105,17 @@ export async function POST(request:NextRequest){
   const ctx=parseContext(rawContext,scope);if(!ctx)return respond(fail("storage-unavailable",503));
   const terminal=replaySignedTerminalForRank({signedScope:scope,frozenScope:ctx.frozenScope,manifest:ctx.binding.manifest,expectedCanonicalPin:ctx.expected as import("../../../../../multiplayer/live-score-v2").ProvisionalScorePin,frozenPin:ctx.pin as import("../../../../../multiplayer/live-score-v2").ProvisionalScorePin,serverNowMs:ctx.serverNowMs,requestId:w.requestId,submitted:w.submitted});
   if(!terminal)return respond(fail("invalid-request",400));
-  const raw=await rpc("qg36_terminal_rank_v1",{...fence,p_pin:ctx.pin,p_terminal:terminal});
+  const boss=ctx.binding.manifest.gameplay.modeId===BOSS_ROOM_MODE;
+  if(boss!==(w.bossProtocol===BOSS_ROOM_PROTOCOL))return respond(fail("match-locked",409));
+  let bossTerminal:Record<string,unknown>|null=null;
+  if(boss){
+   if(!isOfficialBossFrozenRoster(ctx.binding.manifest))return respond(fail("match-locked",409));
+   const ai=computeOfficialBossTranscript(ctx.binding.manifest,ctx.pin.reviewedAudio);
+   // From trusted locked binding ONLY; serialized client wire has no bot score.
+   const fingerprint=createHash("sha256").update(JSON.stringify([OFFICIAL_BOSS_INPUT_POLICY,ctx.pin.roomId,ctx.pin.matchId,ctx.pin.startRevision,ctx.pin.epochMs,ctx.pin.seed,ctx.pin.chartHash,ctx.pin.reviewedAudio.sha256,ai.bossId,ai.inputs,ai.events,ai.finalStats,ai.finalMaxPerfectStreak]),"utf8").digest("hex");
+   bossTerminal={policy:OFFICIAL_BOSS_INPUT_POLICY,participantId:ai.bossId,score:ai.finalStats.score,transcriptFingerprint:fingerprint};
+  }
+  const raw=await rpc(boss?"qg36_boss_terminal_rank_v1":"qg36_terminal_rank_v1",{...fence,p_pin:ctx.pin,p_terminal:terminal,...(bossTerminal?{p_boss_terminal:bossTerminal}:{})});
   if(object(raw)&&raw.ok===false)return respond(knownFailure(raw));
   if(!exact(raw,["ok","receipt","projection"])||raw.ok!==true||!exact(raw.receipt,["requestId","ledgerFingerprint"])||raw.receipt.requestId!==w.requestId||raw.receipt.ledgerFingerprint!==terminal.ledgerFingerprint)return respond(fail("storage-unavailable",503));
   const projection=parseProjection(raw.projection,w,actor.participantId);

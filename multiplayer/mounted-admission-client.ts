@@ -1,8 +1,9 @@
 // Dormant RoomBrowser original admission producer. No client actor/session
 // in the server request. Unknown operation persists locally; only explicit
 // read-only reconcile may use that exact original. No blind retry/new UUID.
+import {BOSS_ROOM_MODE,BOSS_ROOM_PROTOCOL,type BossRoomMode,type BossRoomProtocol} from "./boss-room-contract";
 import {mountedAdmissionRequested,persistIssuedMountedPin} from "./mounted-waiting-dispatcher";
-type Intent={displayName:string;characterAssetId:string;m3Appearance:unknown;roomName?:string;modeId?:"solo-easy-battle";slotIndex?:number};
+type Intent={displayName:string;characterAssetId:string;m3Appearance:unknown;roomName?:string;modeId?:"solo-easy-battle"|BossRoomMode;slotIndex?:number;bossProtocol?:BossRoomProtocol};
 type Draft={operation:"create"|"join";roomId:string|null;expectedRevision:number;intent:Intent};
 type Original=Draft&{actorId:string;requestId:string;sessionScope:string};
 type Result={kind:"verified";roomId:string}|{kind:"unknown"|"canceled"|"held"|"released"};
@@ -13,11 +14,13 @@ function parseOriginal(x:unknown,actorId:string):Original|null{
  if(!object(x)||!keys(x,["actorId","requestId","operation","roomId","expectedRevision","intent","sessionScope"])
  ||typeof x.sessionScope!=="string"||!/^[a-f0-9]{64}$/.test(x.sessionScope)||x.actorId!==actorId||!actorId.startsWith("player-")||!uuid(actorId.slice(7))||!uuid(x.requestId)
  ||(x.operation!=="create"&&x.operation!=="join")||typeof x.expectedRevision!=="number"||!Number.isSafeInteger(x.expectedRevision)||!object(x.intent))return null;
- const i=x.intent,expected=x.operation==="create"?["displayName","characterAssetId","m3Appearance","roomName","modeId"]:["displayName","characterAssetId","m3Appearance","slotIndex"];
+ const i=x.intent,hasBossMarker=Object.prototype.hasOwnProperty.call(i,"bossProtocol"),isBossCreate=x.operation==="create"&&i.modeId===BOSS_ROOM_MODE;
+ const expected=(x.operation==="create"?["displayName","characterAssetId","m3Appearance","roomName","modeId"]:["displayName","characterAssetId","m3Appearance","slotIndex"]).concat(hasBossMarker?["bossProtocol"]:[]);
+ if((hasBossMarker&&i.bossProtocol!==BOSS_ROOM_PROTOCOL)||(x.operation==="create"&&hasBossMarker!==isBossCreate))return null;
  if(!keys(i,expected)||typeof i.displayName!=="string"||i.displayName.trim()!==i.displayName||!i.displayName||i.displayName.length>14||typeof i.characterAssetId!=="string"||!object(i.m3Appearance)
  ||!keys(i.m3Appearance,["hairStyle","hairColor","skinTone","m3Outfit"])||!object(i.m3Appearance.m3Outfit)||!keys(i.m3Appearance.m3Outfit,["top","bottom"]))return null;
- if(x.operation==="create"?(x.roomId!==null||x.expectedRevision!==0||typeof i.roomName!=="string"||!i.roomName||i.roomName.trim()!==i.roomName||i.roomName.length>32||i.modeId!=="solo-easy-battle"):
-  (typeof x.roomId!=="string"||!/^mvp-[A-Za-z0-9_-]{1,60}$/.test(x.roomId)||x.expectedRevision<1||typeof i.slotIndex!=="number"||!Number.isInteger(i.slotIndex)||i.slotIndex<1||i.slotIndex>4))return null;
+ if(x.operation==="create"?(x.roomId!==null||x.expectedRevision!==0||typeof i.roomName!=="string"||!i.roomName||i.roomName.trim()!==i.roomName||i.roomName.length>32||(i.modeId!=="solo-easy-battle"&&i.modeId!==BOSS_ROOM_MODE)):
+  (typeof x.roomId!=="string"||!/^mvp-[A-Za-z0-9_-]{1,60}$/.test(x.roomId)||x.expectedRevision<1||typeof i.slotIndex!=="number"||!Number.isInteger(i.slotIndex)||i.slotIndex<1||i.slotIndex>4||(hasBossMarker&&i.slotIndex<2)))return null;
  return x as Original;
 }
 type Ports={read:()=>{kind:"empty"}|{kind:"held";raw:unknown}|{kind:"unavailable"};reserve:(original:Original)=>boolean;clearExact:(original:Original)=>boolean;

@@ -1,5 +1,6 @@
 "use client";
 
+import {BOSS_ROOM_MODE,isReviewedBossSong} from "../../multiplayer/boss-room-contract";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {selectFrozenScoringVersion,mintMountedScoringCapability,sealedScoringPin,type FrozenScoringCapability} from "../../multiplayer/scoring-version";
 import { textFieldFocus } from "../textFieldFocus";
@@ -394,7 +395,7 @@ function statusLabel(participant: RoomParticipant) {
 }
 
 function modeLabel(modeId: string) {
-  return modeId === "solo-easy-battle" ? "Solo Easy" : modeId === "team-easy" ? "Team Easy" : modeId;
+  return modeId === BOSS_ROOM_MODE ? "Boss hiện đại" : modeId === "solo-easy-battle" ? "Solo Easy" : modeId === "team-easy" ? "Team Easy" : modeId;
 }
 
 function activePreloadExit(room: RoomState, participantId: string) {
@@ -424,7 +425,7 @@ function kickIntentKey(room: RoomState, actorParticipantId: string, targetPartic
     || targetParticipantId === actorParticipantId) return null;
   const actor = room.participants.find(item => item.participantId === actorParticipantId);
   const target = room.participants.find(item => item.participantId === targetParticipantId);
-  if (!actor || actor.kind !== "human" || actor.role !== "host" || !target || target.role !== "guest") return null;
+  if (!actor || actor.kind !== "human" || actor.role !== "host" || !target || target.role !== "guest" || (room.modeId===BOSS_ROOM_MODE&&target.kind==="bot")) return null;
   return JSON.stringify([room.roomId, room.revision, actorParticipantId, targetParticipantId,
     room.participants.map(item => [item.participantId, item.kind, item.role, item.displayName, item.slotIndex])]);
 }
@@ -3615,7 +3616,7 @@ function LegacyWaitingRoomPanel({
   };
 
   const changeModeQa = () => {
-    if (frozenMatchManifest) return;
+    if (frozenMatchManifest||room.modeId===BOSS_ROOM_MODE) return;
     const nextMode = room.modeId === "solo-easy-battle" ? "team-easy" : "solo-easy-battle";
     if (syncOptions) {
       void runServerMutation({
@@ -3706,7 +3707,8 @@ function LegacyWaitingRoomPanel({
     if (!goldenEntry || !canSelectGoldenSong || !syncOptions || songPendingRef.current
       || navigator.onLine === false || !songAuthority
       || current.status !== "waiting" || current.matchStart || current.roomId !== syncOptions.roomId
-      || current.hostParticipantId !== syncOptions.participantId || !SONGS.some(song => song.id === songId && song.playable)) return;
+      || current.hostParticipantId !== syncOptions.participantId || !SONGS.some(song => song.id === songId && song.playable)
+      || (current.modeId===BOSS_ROOM_MODE&&!isReviewedBossSong(songId))) return;
 
     if (songId === current.selectedSongId) {
       setPanel(active => active === "song" ? null : active);
@@ -3744,7 +3746,7 @@ function LegacyWaitingRoomPanel({
 
   const confirmSong = () => {
     const song = SONGS.find(item => item.id === songDraft);
-    if (!hostView || frozenMatchManifest || !song?.playable) return;
+    if (!hostView || frozenMatchManifest || !song?.playable || (room.modeId===BOSS_ROOM_MODE&&!isReviewedBossSong(song.id))) return;
 
     if (syncOptions) {
       void runServerMutation({
@@ -4376,7 +4378,7 @@ function LegacyWaitingRoomPanel({
                   <span>BPM⌄</span><span>Độ khó⌄</span><span>Mới nhất</span><span>↝</span>
                 </div>}
                 <div className={styles.songList}>
-                  {filteredSongs.map(song => (
+                  {filteredSongs.filter(song=>room.modeId!==BOSS_ROOM_MODE||isReviewedBossSong(song.id)).map(song => (
                     <button
                       className={(goldenEntry ? room.selectedSongId : songDraft) === song.id ? styles.songRowSelected : styles.songRow}
                       disabled={!song.playable || (goldenEntry && songPending)}
@@ -4676,7 +4678,7 @@ function LegacyWaitingRoomPanel({
                 })}
               </div>
             </div>
-            {hostView && !initialSync?.entryFlow && (
+            {hostView && !initialSync?.entryFlow && room.modeId!==BOSS_ROOM_MODE && (
               <button className={styles.settingsAction} onClick={changeModeQa} type="button">Switch mode QA</button>
             )}
             <div className={styles.settingsMeta}>

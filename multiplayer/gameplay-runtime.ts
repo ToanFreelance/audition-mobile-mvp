@@ -1,3 +1,8 @@
+import {isOfficialBossFrozenRoster} from "./boss-room-contract";
+import { SCORE_ZONE_START, SCORE_ZONE_END, JUDGEMENT_SEGMENTS } from "../game/rhythm";
+import { deriveDeterministicSeed } from "./determinism";
+import { REVIEWED_SCORING_POLICIES_V2 } from "./reviewed-scoring-policy";
+import type { ReviewedAudioIdentity } from "./types";
 import { getGaugeTiming } from "../game/gauge-timing";
 import { PERFECT_CENTER, RhythmEngine } from "../game/rhythm";
 import {MultiplayerScoringV2Engine} from "../game/multiplayer-scoring-v2-engine";
@@ -471,4 +476,192 @@ export class LocalBossPracticeRuntime extends SharedGameplayInputRuntime {
     assertRuntimeManifest(manifest,participantId);
     super(manifest,participantId,callbacks,"danceup-scoring-v2");
   }
+}
+
+/** Official Boss mode deterministic policy v1. Separate from the frame-driven
+ * local practice driver and from human capability/score submission paths.
+ * The server must call computeOfficialBossTranscript only for its OWN frozen
+ * verified manifest and reviewed media. Client-computed stats are projection only. */
+export const OFFICIAL_BOSS_INPUT_POLICY = "boss-mixed-authored-v1" as const;
+const OFFICIAL_BOSS_MODE = "boss-easy-battle";
+const OFFICIAL_BOSS_INTENTS = ["perfect", "perfect", "great", "cool", "bad", "miss", "great", "perfect"] as const;
+const OFFICIAL_BOSS_GAP_MS = 28;
+const OFFICIAL_BOSS_MAX_TURNS = 512;
+const OFFICIAL_BOSS_FRESH_MS = 950;
+
+type OfficialBossInput = Readonly<{ atSongTimeMs:number; absoluteTurn:number } &
+  ({kind:"direction";direction:Direction}|{kind:"space"})>;
+type OfficialBossResolved = Readonly<{
+  event: Readonly<MultiplayerGameplayJudgementEvent>;
+  stats: Readonly<GameStats>;
+  maxPerfectStreak: number;
+}>;
+export type OfficialBossTranscript = Readonly<{
+  policy: typeof OFFICIAL_BOSS_INPUT_POLICY;
+  roomId:string; matchId:string; bossId:string; durationMs:number; bpmExact:number;
+  finishRestTurns:number;
+  inputs: readonly OfficialBossInput[];
+  events: readonly OfficialBossResolved[];
+  finalStats: Readonly<GameStats>;
+  finalMaxPerfectStreak:number;
+}>;
+const issuedBossTranscripts = new WeakSet<OfficialBossTranscript>();
+
+function reviewedOfficialBossId(m:MatchManifest,media:ReviewedAudioIdentity) {
+  const bad=()=>{throw Error("Unreviewed official Boss manifest/content.");};
+  if(!m||!m.gameplay||!m.content||m.manifestVersion!==1||
+    typeof m.roomId!=="string"||m.roomId.length===0||m.roomId.length>128||m.roomId.startsWith("local-practice-")||
+    typeof m.matchId!=="string"||m.matchId.length===0||m.matchId.length>128||m.matchId.startsWith("practice-")||
+    !Number.isSafeInteger(m.roomRevision)||m.roomRevision<1||
+    m.gameplay.modeId!==OFFICIAL_BOSS_MODE||!Object.prototype.hasOwnProperty.call(m.gameplay,"scoringVersion")||m.gameplay.scoringVersion!=="danceup-scoring-v2"||
+    !Number.isSafeInteger(m.gameplay.seed)||m.gameplay.seed<0||m.gameplay.seed>0xffffffff||
+    !Array.isArray(m.participants)||m.participants.length<2||m.participants.length>5||!isOfficialBossFrozenRoster(m)) return bad();
+  const {gameplay:g,content:c}=m;
+  const equal=(a:readonly number[],b:readonly number[])=>Array.isArray(a)&&a.length===b.length&&b.every((v,i)=>a[i]===v);
+  // Same reviewed gameplay rules and media; only mode is explicitly distinct.
+  // No client-provided or ad hoc BPM, chart, duration, config or arbitrary song.
+  if(!media||!REVIEWED_SCORING_POLICIES_V2.some(p=>
+    p.songId===c.songId&&p.audioVersion===c.audioVersion&&p.audioHash===c.audioHash&&
+    p.chartVersion===c.chartVersion&&p.chartHash===c.chartHash&&
+    p.configVersion===g.configVersion&&p.configHash===g.configHash&&
+    p.bpmExact===g.bpmExact&&p.spaceStartMs===g.spaceStartMs&&
+    p.finishRestTurns===g.finishRestTurns&&equal(g.sequenceCounts,p.sequenceCounts)&&
+    equal(g.commandLengths,p.commandLengths)&&
+    p.reviewedAudio.sha256===media.sha256&&p.reviewedAudio.durationMs===media.durationMs)) return bad();
+  if(Math.ceil(media.durationMs/turnDurationMs(g.bpmExact))+3>OFFICIAL_BOSS_MAX_TURNS) return bad();
+  const ids=new Set<string>(),slots=new Set<number>();
+  let hosts=0,humans=0,bosses=0;
+  const bossId="boss-"+m.roomId;
+  for(const p of m.participants) {
+    if(!p||typeof p.participantId!=="string"||!p.participantId||p.participantId.length>160||
+      !Number.isInteger(p.slotIndex)||p.slotIndex<0||p.slotIndex>4||
+      ids.has(p.participantId)||slots.has(p.slotIndex)) return bad();
+    ids.add(p.participantId);slots.add(p.slotIndex);
+    if(p.kind==="bot") {
+      if(p.participantId!==bossId||p.role!=="guest"||p.slotIndex!==1||
+        p.botProfile!=="mixed"||p.accountLevel!==undefined||
+        p.avatar?.characterAssetId!=="m3-drophunter"||p.avatar?.characterId!=="m3-drophunter") return bad();
+      bosses++;
+    }else if(p.kind==="human") {
+      if((p.role!=="host"&&p.role!=="guest")||p.participantId.startsWith("boss-")||p.botProfile!==undefined) return bad();
+      humans++;if(p.role==="host")hosts++;
+    }else return bad();
+  }
+  if(hosts!==1||humans<1||humans>4||bosses!==1) return bad();
+  return bossId;
+}
+
+/** Pure, bounded simulation of authored INPUT times through the exact shared
+ * runtime and its V2 engine. No RAF, wall clock, timers, fake human ledger,
+ * scoring capability, socket, score evidence or submitted result is consulted.
+ * Planned miss issues no input; normal authored expiry resolves the miss.
+ * Server acceptance/finalization remains outside this computation. */
+export function computeOfficialBossTranscript(manifest:MatchManifest, media:ReviewedAudioIdentity):OfficialBossTranscript {
+  const bossId=reviewedOfficialBossId(manifest,media);
+  const durationMs=media.durationMs,bpm=manifest.gameplay.bpmExact,turnMs=turnDurationMs(bpm);
+  let now=0,ordinal=0;
+  const inputs:OfficialBossInput[]=[],events:OfficialBossResolved[]=[];
+  const runtime:SharedGameplayInputRuntime = new SharedGameplayInputRuntime(manifest,bossId,{
+    onJudgement(event){
+      const previous=events[events.length-1]?.event;
+      if(event.atSongTimeMs<0||event.atSongTimeMs>=durationMs||
+        (previous&&(event.absoluteTurn<=previous.absoluteTurn||event.atSongTimeMs<previous.atSongTimeMs))||
+        events.length>=OFFICIAL_BOSS_MAX_TURNS) throw Error("Official Boss event invariant.");
+      events.push(Object.freeze({event:Object.freeze({...event}),stats:Object.freeze(runtime.stats),
+        maxPerfectStreak:runtime.maxPerfectStreak}));
+    },
+  },"danceup-scoring-v2");
+  runtime.setTimeSource(()=>now);runtime.start();
+  const move=(time:number)=>{
+    if(!Number.isFinite(time)||time<now||time>durationMs)throw Error("Official Boss time invariant.");
+    now=time;runtime.advance();return runtime.snapshot();
+  };
+  // The real runtime resolves expiry strictly AFTER zoneExit; visit the next
+  // representable-enough instant (<.000001ms away), never schedule late input.
+  const expire=(exit:number)=>move(Math.min(durationMs,exit+0.000001));
+  for(let guard=0;now<durationMs;guard++){
+    if(guard>=OFFICIAL_BOSS_MAX_TURNS*3)throw Error("Official Boss simulation bound.");
+    let s=runtime.snapshot();
+    if(!s.commandVisible&&s.revealAtSongTimeMs>now)s=move(Math.min(durationMs,s.revealAtSongTimeMs));
+    if(now===durationMs)break;
+    const turn=describeSharedTurn(manifest,s.activeCommandTurn);
+    const exit=zoneExitMs(turn.targetSpaceMs,bpm);
+    if(!s.commandVisible){
+      if(exit<now)throw Error("Official Boss progress invariant.");
+      expire(exit);continue;
+    }
+    if(turn.roomRest||isSharedPreFinishRestTurn(manifest,turn.absoluteTurn)||
+      turn.commandHash!==s.activeCommandHash||turn.targetSpaceMs!==s.activeTargetSpaceMs)
+      throw Error("Official Boss command invariant.");
+    const intent=OFFICIAL_BOSS_INTENTS[ordinal++%OFFICIAL_BOSS_INTENTS.length];
+    if(intent==="miss"){expire(exit);continue;}
+    const offset=intent==="great"?1:intent==="cool"?2:intent==="bad"?3:0;
+    const seed=deriveDeterministicSeed(manifest.gameplay.seed,turn.absoluteTurn,"boss-input:"+bossId);
+    const band=(SCORE_ZONE_END-SCORE_ZONE_START)/JUDGEMENT_SEGMENTS;
+    const spaceAt=turn.targetSpaceMs+offset*band*(seed%2===0?-1:1)/100*turnMs;
+    // No judgement at/after AUDIO END; do not invent an ending Miss.
+    if(spaceAt>=durationMs){move(durationMs);break;}
+    if(spaceAt<zoneEntryMs(turn.targetSpaceMs,bpm)||spaceAt>exit||
+      now+(turn.command.length-1)*OFFICIAL_BOSS_GAP_MS>spaceAt)throw Error("Official Boss input window invariant.");
+    const first=now;
+    for(let i=0;i<turn.command.length;i++){
+      s=move(first+i*OFFICIAL_BOSS_GAP_MS);
+      if(!s.commandVisible||s.activeCommandTurn!==turn.absoluteTurn||s.completedDirections!==i)
+        throw Error("Official Boss direction cursor invariant.");
+      const direction=turn.command[i].requiredDirection;
+      if(!runtime.handleDirection(direction))throw Error("Official Boss direction invariant.");
+      inputs.push(Object.freeze({kind:"direction",atSongTimeMs:now,absoluteTurn:turn.absoluteTurn,direction}));
+    }
+    s=move(spaceAt);
+    if(!s.commandVisible||s.activeCommandTurn!==turn.absoluteTurn||!s.awaitingSpace)
+      throw Error("Official Boss space cursor invariant.");
+    inputs.push(Object.freeze({kind:"space",atSongTimeMs:now,absoluteTurn:turn.absoluteTurn}));
+    if(runtime.handleSpace()!==intent)throw Error("Official Boss judged input invariant.");
+    if(inputs.length>OFFICIAL_BOSS_MAX_TURNS*10)throw Error("Official Boss input bound.");
+  }
+  move(durationMs);runtime.markAudioEnded();runtime.setTimeSource(null);
+  const transcript=Object.freeze({policy:OFFICIAL_BOSS_INPUT_POLICY,roomId:manifest.roomId,
+    matchId:manifest.matchId,bossId,durationMs,bpmExact:bpm,finishRestTurns:manifest.gameplay.finishRestTurns,
+    inputs:Object.freeze(inputs),events:Object.freeze(events),finalStats:Object.freeze(runtime.stats),
+    finalMaxPerfectStreak:runtime.maxPerfectStreak});
+  issuedBossTranscripts.add(transcript);
+  return transcript;
+}
+
+/** Per-document, per-match observation only. Call with actual local song-time,
+ * and present only when the caller has a current, visible, actually playing
+ * schedule. Recompute transcript from frozen manifest, never admit serialized
+ * client score or remote bot events. A skip consumes older cues; a regression
+ * invalidates this projector rather than replaying a previous animation.
+ * The in-process provenance fence is not a server authority credential. */
+export function createOfficialBossProjection(transcript:OfficialBossTranscript) {
+  if(!issuedBossTranscripts.has(transcript))throw Error("Uncomputed Boss transcript.");
+  const zero:Readonly<GameStats>=Object.freeze({score:0,combo:0,maxCombo:0,perfect:0,great:0,cool:0,bad:0,miss:0});
+  let cursor=-1,lastTime=-1,closed=false;
+  return {
+    sample(nowSongTimeMs:number,allowPresentation:boolean,scope:Pick<OfficialBossTranscript,"roomId"|"matchId"|"bossId">){
+      if(closed)return null;
+      if(!scope||scope.roomId!==transcript.roomId||scope.matchId!==transcript.matchId||scope.bossId!==transcript.bossId||
+        !Number.isFinite(nowSongTimeMs)||nowSongTimeMs<0||nowSongTimeMs<lastTime||nowSongTimeMs>transcript.durationMs){
+        closed=true;return null;
+      }
+      lastTime=nowSongTimeMs;
+      const previous=cursor;
+      while(cursor+1<transcript.events.length&&transcript.events[cursor+1].event.atSongTimeMs<=nowSongTimeMs)cursor++;
+      const latest=cursor<0?undefined:transcript.events[cursor];
+      let presentation:Readonly<MultiplayerGameplayJudgementEvent>|null=null;
+      let actionUntilSongTimeMs:number|null=null;
+      if(latest&&cursor>previous&&allowPresentation&&nowSongTimeMs<transcript.durationMs){
+        const e=latest.event;
+        const until=Math.min(transcript.durationMs,zoneEntryMs(e.targetSpaceMs+
+          (1+(e.isFinish?transcript.finishRestTurns:0))*turnDurationMs(transcript.bpmExact),transcript.bpmExact));
+        if(nowSongTimeMs-e.atSongTimeMs<OFFICIAL_BOSS_FRESH_MS&&nowSongTimeMs<until){
+          presentation=e;actionUntilSongTimeMs=until;
+        }
+      }
+      return {stats:latest?.stats??zero,perfectStreak:latest?.event.perfectStreak??0,
+        maxPerfectStreak:latest?.maxPerfectStreak??0,presentation,actionUntilSongTimeMs};
+    },
+    close(){closed=true;},
+  };
 }

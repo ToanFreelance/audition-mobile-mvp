@@ -14,7 +14,9 @@ import { clearGamePrefs, GAME_PREFS_DEFAULTS, gamePrefsStorage, normalizeControl
 import { SCORE_ZONE_END, SCORE_ZONE_START } from "../../game/runtime";
 import { renderedArrowDirection } from "../../game/solo-easy";
 import type { WebAudioTransport } from "../../game/web-audio-transport";
-import type { Direction } from "../../game/types";
+import type { Direction,GameStats } from "../../game/types";
+import {BOSS_ROOM_MODE,isOfficialBossFrozenRoster} from "../../multiplayer/boss-room-contract";
+import {computeOfficialBossTranscript,createOfficialBossProjection,type OfficialBossTranscript} from "../../multiplayer/gameplay-runtime";
 import { resolveGameplayEnsemble } from "../character/gameplay-ensemble";
 import { createMultiplayerCharacterPresentationEvent } from "../character/choreography";
 import type { CharacterPresentationEvent } from "../character/character-types";
@@ -208,7 +210,7 @@ export default function LiveMultiplayerGameplay(props: {
   const frozenModeId = props.manifest.gameplay.modeId;
   const resultsTrackTitle = (props.resultsTrack?.songId === frozenSongId && props.resultsTrack.title)
     || "Chưa xác nhận tên bài";
-  const resultsModeLabel = frozenModeId === "solo-easy-battle" ? "Solo Easy"
+  const resultsModeLabel = frozenModeId === BOSS_ROOM_MODE ? "Boss hiện đại" : frozenModeId === "solo-easy-battle" ? "Solo Easy"
     : frozenModeId === "team-easy" ? "Team Easy" : "Chưa xác nhận chế độ";
   const [stagePresentationReady, setStagePresentationReady] = useState(false);
   const [stagePresentationError, setStagePresentationError] = useState<string | null>(null);
@@ -579,6 +581,47 @@ export default function LiveMultiplayerGameplay(props: {
     publishLocalScore();
   }, [legacyPeerScore, naturalEndObserved, props.transport, props.runtime, resultsScoreScopeKey, publishLocalScore]);
 
+  // Official AI projection is local presentation of the immutable, deterministic
+  // input transcript. No pretend socket sender or bot score submission. The
+  // server independently computes its terminal score after the real match end.
+  const bossOwnerRef=useRef<{key:string;runtime:MultiplayerGameplayRuntime;transport:WebAudioTransport;
+    transcript:OfficialBossTranscript;projector:ReturnType<typeof createOfficialBossProjection>}|null>(null);
+  const [bossStatsState,setBossStatsState]=useState<{key:string;runtime:MultiplayerGameplayRuntime;transport:WebAudioTransport;bossId:string;stats:GameStats}|null>(null);
+  const bossKey=retainedResultsBindingKey&&props.manifest.gameplay.modeId===BOSS_ROOM_MODE?
+    JSON.stringify([retainedResultsBindingKey,props.participantId]):null;
+  useEffect(()=>{
+    if(!bossKey||!retainedPin||!isOfficialBossFrozenRoster(props.manifest)){
+      bossOwnerRef.current=null;setBossStatsState(null);return;
+    }
+    let owned=bossOwnerRef.current;
+    if(!owned||owned.key!==bossKey||owned.runtime!==props.runtime||owned.transport!==props.transport){
+      try{
+        const transcript=computeOfficialBossTranscript(props.manifest,retainedPin.reviewedAudio);
+        owned={key:bossKey,runtime:props.runtime,transport:props.transport,transcript,projector:createOfficialBossProjection(transcript)};
+        bossOwnerRef.current=owned;
+        // Consume existing cues on a new observation; never replay old events.
+        owned.projector.sample(Math.min(transcript.durationMs,Math.max(0,props.transport.getCurrentTimeMs())),false,transcript);
+      }catch{bossOwnerRef.current=null;setBossStatsState(null);return;}
+    }
+    const t=owned.transcript;
+    const sample=owned.projector.sample(Math.min(t.durationMs,Math.max(0,props.transport.getCurrentTimeMs())),
+      !!v2BindingKey&&stagePresentationReady&&snapshot.started&&!snapshot.audioEnded&&
+      document.visibilityState==="visible",t);
+    if(!sample){setBossStatsState(null);return;}
+    setBossStatsState(previous=>previous?.key===bossKey&&previous.runtime===props.runtime&&previous.transport===props.transport&&previous.bossId===t.bossId&&
+      previous.stats.score===sample.stats.score&&previous.stats.miss===sample.stats.miss?previous:
+      {key:bossKey,runtime:props.runtime,transport:props.transport,bossId:t.bossId,stats:{...sample.stats}});
+    if(sample.presentation&&sample.actionUntilSongTimeMs!==null){
+      const e=sample.presentation;
+      const presentation=createMultiplayerCharacterPresentationEvent(e.absoluteTurn+1,e.judgement,
+        {atMs:e.atSongTimeMs,absoluteTurn:e.absoluteTurn,level:e.level,isFinish:e.isFinish},props.manifest.gameplay.seed);
+      remotePresentationDispatchRef.current?.(t.bossId,{...presentation,presentationPerfectStreak:e.perfectStreak,
+        remoteActionUntilSongTimeMs:sample.actionUntilSongTimeMs});
+    }
+  },[bossKey,retainedPin,v2BindingKey,props.manifest,props.runtime,props.transport,snapshot.songTimeMs,snapshot.started,
+     snapshot.audioEnded,stagePresentationReady]);
+  const bossStats=bossStatsState?.key===bossKey&&bossStatsState.runtime===props.runtime&&bossStatsState.transport===props.transport?bossStatsState:null;
+  const bossPresentation=bossStats&&bossKey?{roomId:props.manifest.roomId,matchId:props.manifest.matchId,bossId:bossStats.bossId,score:bossStats.stats.score}:undefined;
   const currentRemoteScores = scoreReceipts.matchId === props.manifest.matchId
     && (v2ScoreScopeKey ? scoreReceipts.v2ScopeKey===v2ScoreScopeKey
       : legacyPeerScore && !scoreReceipts.v2ScopeKey && scoreReceipts.v1ScopeKey===resultsScoreScopeKey)
@@ -587,7 +630,7 @@ export default function LiveMultiplayerGameplay(props: {
     participant,
     slot,
     stats: participant.participantId === props.participantId
-      ? snapshot.stats : currentRemoteScores[participant.participantId]?.stats ?? null,
+      ? snapshot.stats : participant.kind==="bot"&&bossStats?.bossId===participant.participantId?bossStats.stats:currentRemoteScores[participant.participantId]?.stats ?? null,
   })).sort((a, b) => {
     if (a.stats && b.stats) return b.stats.score - a.stats.score || a.slot - b.slot;
     if (a.stats) return -1;
@@ -1142,7 +1185,7 @@ export default function LiveMultiplayerGameplay(props: {
               <ResultsScoreboard
                 rows={projectUnrankedResults({ manifest: props.manifest, localParticipantId: props.participantId,
                   localNaturalScore: visibleResults.stats.score, scopeKey: resultsScoreScopeKey,
-                  terminal: scoreReceipts.terminal, verifiedReturnedPeerIds: [...returnedPeerProofRef.current.ids],
+                  terminal: scoreReceipts.terminal, bossPresentation, verifiedReturnedPeerIds: [...returnedPeerProofRef.current.ids],
                   legacyV1Live: legacyPeerScore ? { scopeKey: resultsScoreScopeKey,
                     matchId: props.manifest.matchId, byParticipant: currentRemoteScores } : undefined })}
                 legacyUnranked={legacyPeerScore}
@@ -1150,7 +1193,7 @@ export default function LiveMultiplayerGameplay(props: {
                 rankedDisplay={terminalRank&&terminalRank.key===terminalRankKey&&terminalRank.runtime===props.runtime
                   &&terminalRank.owner===props.rankOwner?projectRankResultsDraft({manifest:props.manifest,
                     expected:terminalRank.expected,projection:terminalRank.projection,localParticipantId:props.participantId,
-                    localNaturalScore:visibleResults.stats.score,scopeKey:resultsScoreScopeKey,terminal:scoreReceipts.terminal,
+                    localNaturalScore:visibleResults.stats.score,scopeKey:resultsScoreScopeKey,terminal:scoreReceipts.terminal,bossPresentation,
                     verifiedReturnedPeerIds:[...returnedPeerProofRef.current.ids]}):undefined} />
               <h2 className={transitionStyles.resultsStatsHeading}>Thống kê của bạn</h2>
               <dl className={transitionStyles.resultsJudgments} aria-label="Thống kê lượt nhảy">
@@ -1169,11 +1212,11 @@ export default function LiveMultiplayerGameplay(props: {
               <div className={transitionStyles.resultsRewardPending} aria-label="Phần thưởng chưa xác nhận">
                 <div className={transitionStyles.resultsRewardTile}>
                   <span className={`${transitionStyles.resultsRewardGlyph} ${transitionStyles.resultsRewardGlyphExp}`} aria-hidden="true">★</span>
-                  <span><strong>EXP</strong><small>Đang xác nhận</small></span>
+                  <span><strong>EXP</strong><small>{frozenModeId===BOSS_ROOM_MODE?"Không thưởng trong TEST":"Đang xác nhận"}</small></span>
                 </div>
                 <div className={transitionStyles.resultsRewardTile}>
                   <span className={`${transitionStyles.resultsRewardGlyph} ${transitionStyles.resultsRewardGlyphCoin}`} aria-hidden="true">★</span>
-                  <span><strong>Coin</strong><small>Đang xác nhận</small></span>
+                  <span><strong>Coin</strong><small>{frozenModeId===BOSS_ROOM_MODE?"Không thưởng trong TEST":"Đang xác nhận"}</small></span>
                 </div>
               </div>
               {resultsReturnEnabled ? (

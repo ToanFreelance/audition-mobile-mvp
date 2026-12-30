@@ -15,14 +15,14 @@ import RoomProfileAvatar from "./RoomProfileAvatar";
 import OwnProfileOverlay from "./OwnProfileOverlay";
 import EntryLoadingScreen from "./EntryLoadingScreen";
 import { readPerformanceDiagnosticsOptIn } from "../diagnostics/performance-diagnostics-opt-in";
-import { BOSS_PRACTICE_TEST_ENABLED } from "../../multiplayer/boss-practice-contract";
+import { BOSS_ROOM_MODE,BOSS_ROOM_PROTOCOL,BOSS_ONLINE_TEST_CLIENT_ENABLED } from "../../multiplayer/boss-room-contract";
 
 type RoomSummary = { roomId: string; roomName: string; modeId: string; playerCount: number; maxPlayers: number; openSlots: number };
 type RoomResponse = { ok: boolean; error?: string; conflict?: boolean; snapshot?: RoomState };
 type Section = "rooms" | "friends" | "shop" | "bag";
 type Filter = "all" | "solo" | "team" | "playing";
 type IconName = "home" | "shop" | "bag" | "friends" | "plus" | "person" | "refresh" | "enter" | "sparkle" | "music" | "settings";
-type DisplayRoom = { id: string; title: string; players: number; capacity: number; full: boolean; mode: "solo" | "team" };
+type DisplayRoom = { id: string; title: string; players: number; capacity: number; full: boolean; mode: "solo" | "team" | "boss" };
 const QA_M3_PROFILE_CACHE_WITNESS = process.env.NEXT_PUBLIC_VERCEL_ENV === "preview"
   && process.env.NEXT_PUBLIC_VERCEL_GIT_COMMIT_REF === "pc1-preview/dm37-qa-b920bc8"
   && process.env.NEXT_PUBLIC_VERCEL_GIT_REPO_ID === "1346275720";
@@ -38,7 +38,7 @@ const ACCOUNT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-
 const CREATE_MODES = [
   { id: "solo-easy-battle", label: "Pop tự do", note: "Solo Easy · Chơi được", available: true },
   { id: "ballroom-preview", label: "Khiêu vũ", note: "Mode mẫu · Sắp ra mắt", available: false },
-  { id: "boss-preview", label: "Boss hiện đại", note: BOSS_PRACTICE_TEST_ENABLED ? "AI Boss · Luyện tập" : "Mode mẫu · Sắp ra mắt", available: BOSS_PRACTICE_TEST_ENABLED },
+  { id: BOSS_ROOM_MODE, label: "Boss hiện đại", note: BOSS_ONLINE_TEST_CLIENT_ENABLED ? "Phòng Boss · Chơi được" : "Sắp ra mắt", available: BOSS_ONLINE_TEST_CLIENT_ENABLED },
 ] as const;
 type CreateModeId = (typeof CREATE_MODES)[number]["id"];
 const NAV: { id: Section; label: string; icon: IconName }[] = [
@@ -260,7 +260,7 @@ export default function RoomBrowser() {
       id: room.roomId, title: room.roomName,
       players: room.playerCount, capacity: room.maxPlayers,
       full: room.openSlots < 1,
-      mode: isTeamMode(room.modeId) ? "team" : "solo",
+      mode: room.modeId===BOSS_ROOM_MODE?"boss":isTeamMode(room.modeId) ? "team" : "solo",
     })).filter(room => filter === "all" || filter === room.mode);
   }, [rooms, filter]);
   const { scroller, stages, beginRefresh } = useVisibleRoomStages(rooms, displayRooms,
@@ -416,15 +416,9 @@ export default function RoomBrowser() {
   };
   const create = async () => {
     if (!identity || loading) return;
-    if (createMode === "boss-preview" && BOSS_PRACTICE_TEST_ENABLED) {
-      // Practice cannot resolve or replace a held ordinary admission intent.
-      if (mountedAdmissionRequested() && !mountedOwner()?.mayBegin()) {
-        setError("Cần kiểm tra biên nhận phòng cũ trước khi luyện tập.");return;
-      }
-      window.location.assign("/practice/boss");
-      return;
-    }
-    if (createMode !== "solo-easy-battle") return;
+    const officialBoss=createMode===BOSS_ROOM_MODE&&BOSS_ONLINE_TEST_CLIENT_ENABLED;
+    if (createMode !== "solo-easy-battle" && !officialBoss) return;
+    if(officialBoss&&!mountedAdmissionRequested()){setError("Phòng Boss cần luồng xác minh phòng mới.");return;}
     const title = roomName.trim() || `Phòng của ${identity.profile.name}`;
     setLoading(true); setError(""); setAdmissionNotice("");
     try {
@@ -433,7 +427,8 @@ export default function RoomBrowser() {
         if(!owner)throw Error("Chưa xác minh phiên tạo phòng.");
         finishMountedAdmission(owner,await owner.begin({operation:"create",roomId:null,expectedRevision:0,
           intent:{displayName:identity.profile.name,characterAssetId:identity.profile.characterAssetId,
-            m3Appearance:roomAvatarLook(),roomName:title,modeId:"solo-easy-battle"}}));return;
+            m3Appearance:roomAvatarLook(),roomName:title,modeId:officialBoss?BOSS_ROOM_MODE:"solo-easy-battle",
+             ...(officialBoss?{bossProtocol:BOSS_ROOM_PROTOCOL}:{})}}));return;
       }
       const result = await readResponse(await fetch(API, {
         method: "POST", headers: { "Content-Type": "application/json" },
@@ -486,13 +481,16 @@ export default function RoomBrowser() {
         if(!first||!stillCurrent()||!owner.mayBegin())throw Error("Chưa xác minh chế độ phòng.");
         if(first.mode.controlMode==="mounted"){
           const snapshot=first.snapshot;
+          const isBoss=snapshot.modeId===BOSS_ROOM_MODE;
+          if(isBoss&&!BOSS_ONLINE_TEST_CLIENT_ENABLED)throw Error("Bản này chưa hỗ trợ phòng Boss.");
           if(snapshot.status!=="waiting"||snapshot.participants.some(p=>p.participantId===identity.participantId))
             throw Error("Không thể cấp lại quyền tham gia. Hãy kiểm tra biên nhận gốc.");
           const free=snapshot.slots.find(slot=>slot.state==="open"&&slot.slotIndex>0&&slot.slotIndex<5);
           if(!free)throw Error("Phòng đã đầy hoặc không có slot mở.");
           finishMountedAdmission(owner,await owner.begin({operation:"join",roomId,expectedRevision:snapshot.revision,
             intent:{displayName:identity.profile.name,characterAssetId:identity.profile.characterAssetId,
-              m3Appearance:roomAvatarLook(),slotIndex:free.slotIndex}}));return;
+              m3Appearance:roomAvatarLook(),slotIndex:free.slotIndex,
+               ...(isBoss?{bossProtocol:BOSS_ROOM_PROTOCOL}:{})}}));return;
         }
       }
       for (let attempt = 0; attempt < 4; attempt++) {
@@ -639,7 +637,7 @@ export default function RoomBrowser() {
                 <div className={styles.roomList}>
                   {displayRooms.map(room => {
                     const stage = stages?.get(room.id);
-                    const modeLabel = room.mode === "team" ? "Team" : "Solo";
+                    const modeLabel = room.mode==="boss"?"Boss":room.mode === "team" ? "Team" : "Solo";
                     const unconfirmed = unconfirmedRooms.has(room.id);
                     const availabilityLabel = unconfirmed ? "Chưa xác nhận" : room.full ? "Đầy phòng" : "Còn chỗ";
                     const availabilityStyle = unconfirmed ? styles.unknownTag : room.full ? styles.fullTag : styles.waitTag;
@@ -713,16 +711,16 @@ export default function RoomBrowser() {
                     onClick={() => setCreateMode(mode.id)} data-testid={`entry-mode-${mode.id}`}>
                     <Icon name={index === 0 ? "music" : index === 1 ? "sparkle" : "settings"} size={24} />
                     <strong>{mode.label}</strong>
-                    <small>{mode.id==="boss-preview" && BOSS_PRACTICE_TEST_ENABLED ? "Luyện tập" : mode.available ? "Chơi được" : "Sắp ra mắt"}</small>
+                    <small>{mode.available ? "Chơi được" : "Sắp ra mắt"}</small>
                   </button>
                 ))}
               </div>
-              {createMode === "boss-preview" && BOSS_PRACTICE_TEST_ENABLED ?
-                <p className={styles.modeNotice} role="status">Một người + AI Boss. Luyện tập cục bộ, không tạo phòng online hoặc thưởng.</p>
+              {createMode === BOSS_ROOM_MODE && BOSS_ONLINE_TEST_CLIENT_ENABLED ?
+                <p className={styles.modeNotice} role="status">Phòng 5 chỗ: AI Boss tự Ready, có thể mời thêm 3 người.</p>
                 : createMode !== "solo-easy-battle" &&
                 <p className={styles.modeNotice} role="status">Chế độ này sắp ra mắt. Chọn Pop tự do để tạo phòng.</p>}
             </fieldset>
-            {!(createMode === "boss-preview" && BOSS_PRACTICE_TEST_ENABLED) && <div className={styles.nameField} {...textFieldFocus}>
+            {<div className={styles.nameField} {...textFieldFocus}>
               <label htmlFor="roomName">Tên phòng</label>
               <div>
                 <input id="roomName" data-testid="entry-room-name" maxLength={32} disabled={loading}
@@ -735,8 +733,8 @@ export default function RoomBrowser() {
             {admissionNotice&&<p role="status">{admissionNotice}</p>}
               {mountedAdmissionRequested()&&!loading&&error&&<button type="button" data-testid="entry-reconcile-admission" onClick={()=>void reconcileMountedAdmission()}>Kiểm tra biên nhận gốc</button>}
             <button className={styles.createCard} data-testid="entry-create-room" ref={createSubmitRef} type="submit"
-              disabled={loading || (createMode !== "solo-easy-battle" && !(createMode === "boss-preview" && BOSS_PRACTICE_TEST_ENABLED))}>
-              <Icon name="plus" size={22} /> {loading ? "Đang xác minh…" : createMode === "boss-preview" && BOSS_PRACTICE_TEST_ENABLED ? "Vào luyện tập" : "Tạo phòng"}
+              disabled={loading || (createMode !== "solo-easy-battle" && !(createMode === BOSS_ROOM_MODE && BOSS_ONLINE_TEST_CLIENT_ENABLED))}>
+              <Icon name="plus" size={22} /> {loading ? "Đang xác minh…" : "Tạo phòng"}
             </button>
           </form>
           {loading && createOpen && <p className={styles.admissionBusy} role="status" aria-live="polite" aria-atomic="true">{admissionBusyText}</p>}

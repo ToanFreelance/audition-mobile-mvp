@@ -1,3 +1,4 @@
+import {BOSS_ROOM_MODE,isOfficialBossFrozenRoster} from "./boss-room-contract";
 import type { MatchManifest } from "./types";
 import type { LiveScoreSnapshot } from "./live-score";
 
@@ -42,7 +43,8 @@ export type ResultsScoreRow = UnrankedResultsScoreRow | FinalResultsScoreRow;
 /** Actual frozen human roster only, shown in manifest order (NOT rank order).
  * No authority for rank or economy exists in the current data contract. */
 export function projectUnrankedResults(input: {
-  manifest: Pick<MatchManifest, "participants"> & Partial<Pick<MatchManifest, "matchId">>;
+  manifest: Pick<MatchManifest, "participants"> & Partial<Pick<MatchManifest, "matchId"|"roomId"|"gameplay">>;
+  bossPresentation?: Readonly<{roomId:string;matchId:string;bossId:string;score:number}>;
   localParticipantId: string;
   localNaturalScore: number;
   scopeKey: string;
@@ -52,8 +54,10 @@ export function projectUnrankedResults(input: {
    * A nonterminal sample is a visibly provisional fallback, never latched as END. */
   legacyV1Live?: Readonly<{ scopeKey: string; matchId: string; byParticipant: Readonly<Record<string, LiveScoreSnapshot>> }>;
 }): readonly UnrankedResultsScoreRow[] {
-  const participants = input.manifest.participants.filter(participant => participant.kind === "human");
-  if (!participants.some(p => p.participantId === input.localParticipantId) ||
+  const m=input.manifest;
+  const boss=m.gameplay?.modeId===BOSS_ROOM_MODE&&m.roomId&&m.matchId&&isOfficialBossFrozenRoster(m as MatchManifest);
+  const participants = m.participants.filter(participant => participant.kind === "human" || (boss&&participant.kind==="bot"));
+  if (!participants.some(p => p.kind==="human"&&p.participantId === input.localParticipantId) ||
     participants.some(p => !p.participantId?.trim() || !p.displayName?.trim()) ||
     new Set(participants.map(p => p.participantId)).size !== participants.length) return [];
   const terminal = input.terminal.scopeKey === input.scopeKey ? input.terminal.byParticipant : {};
@@ -69,6 +73,13 @@ export function projectUnrankedResults(input: {
       && !("scoringVersion" in live) && live.audioEnded === false && validScore(live.stats.score)
       ? live.stats.score : null;
     const terminalScore = peer && validScore(peer.score) ? peer.score : null;
+    const presentation=input.bossPresentation;
+    if(participant.kind==="bot"){
+      const score=presentation?.roomId===m.roomId&&presentation?.matchId===m.matchId&&presentation?.bossId===id&&validScore(presentation.score)
+        ?presentation.score:null;
+      return Object.freeze({participantId:id,displayName:participant.displayName,local:false,score,
+        status:score===null?"pending" as const:"provisional" as const,returned:false,rank:null});
+    }
     const score = local
       ? validScore(input.localNaturalScore) ? input.localNaturalScore : null
       : terminalScore ?? liveScore;

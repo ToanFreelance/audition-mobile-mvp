@@ -1,7 +1,7 @@
 // Coordinated local signed WAITING control contract. Active/preload/START
 // explicitly unsupported until the full active stage fence is implemented.
 type Operation="ready"|"song"|"stage"|"mode"|"open-slot"|"close-slot"|"kick";
-export type MountedControlRequest={action:"mounted-control";mode:"mutate"|"reconcile";roomId:string;incarnation:string;entryOperationId:string;sessionScope:string;revision:number;generation:number;version:number;role:"host"|"guest";requestId:string;operation:Operation;intent:Record<string,unknown>};
+export type MountedControlRequest={bossProtocol?:"boss-room-v1";action:"mounted-control";mode:"mutate"|"reconcile";roomId:string;incarnation:string;entryOperationId:string;sessionScope:string;revision:number;generation:number;version:number;role:"host"|"guest";requestId:string;operation:Operation;intent:Record<string,unknown>};
 export type MountedControlReceipt={operation:Operation;requestId:string;revision:number;generation:number;version:number;role:"host"|"guest";incarnation:string};
 const object=(x:unknown):x is Record<string,unknown>=>!!x&&typeof x==="object"&&!Array.isArray(x);
 const keys=(x:Record<string,unknown>,ks:string[])=>Object.keys(x).length===ks.length&&ks.every(k=>Object.prototype.hasOwnProperty.call(x,k));
@@ -21,15 +21,15 @@ export function controlIntent(payload:unknown):{operation:Operation;intent:Recor
  }
 }
 export function makeMountedControlRequest(payload:Record<string,unknown>,fence:Omit<MountedControlRequest,"action"|"mode"|"operation"|"intent"|"requestId">,requestId:string):MountedControlRequest|null{
- if(!uuid(requestId)||!uuid(fence.incarnation)||!uuid(fence.entryOperationId)||!/^mvp-[A-Za-z0-9_-]{1,60}$/.test(fence.roomId)||!/^[a-f0-9]{64}$/.test(fence.sessionScope)
+ if((Object.prototype.hasOwnProperty.call(fence,"bossProtocol")&&fence.bossProtocol!=="boss-room-v1")||!uuid(requestId)||!uuid(fence.incarnation)||!uuid(fence.entryOperationId)||!/^mvp-[A-Za-z0-9_-]{1,60}$/.test(fence.roomId)||!/^[a-f0-9]{64}$/.test(fence.sessionScope)
  ||!int32(fence.revision,1)||!int32(fence.generation,0)||!Number.isSafeInteger(fence.version)||fence.version<0
  ||(fence.role!=="host"&&fence.role!=="guest")||payload.expectedRevision!==fence.revision)return null;
- const parsed=controlIntent(payload);if(!parsed)return null;
+ const parsed=controlIntent(payload);if(!parsed||fence.bossProtocol&&parsed.operation==="mode")return null;
  if((parsed.operation==="ready")!==(fence.role==="guest"))return null;
  return {action:"mounted-control",mode:"mutate",...fence,requestId,...parsed};
 }
 export function parseMountedControlReceipt(raw:unknown,q:MountedControlRequest):{disposition:"active"|"historical";receipt:MountedControlReceipt}|null{
- if(!object(raw)||!keys(raw,["ok","disposition","receipt","sessionScope"])||raw.ok!==true||raw.sessionScope!==q.sessionScope
+ if(!object(raw)||!keys(raw,["ok","disposition","receipt","sessionScope",...(q.bossProtocol?["bossProtocol"]:[])])||raw.bossProtocol!==q.bossProtocol||raw.ok!==true||raw.sessionScope!==q.sessionScope
  ||(raw.disposition!=="active"&&raw.disposition!=="historical")||!object(raw.receipt))return null;
  const r=raw.receipt;
  if(!keys(r,["operation","requestId","revision","generation","version","role","incarnation"])

@@ -1,4 +1,5 @@
 import { WAITING_ROOM_MAX_PLAYERS } from "./types";
+import { BOSS_ROOM_MODE, BOSS_ROOM_SLOT, createReservedBoss, bossRoomRosterValid, isReviewedBossSong } from "./boss-room-contract";
 import type {
   BotParticipant,
   HumanGuestParticipant,
@@ -61,6 +62,20 @@ export function createRoomState(input: {
   };
 }
 
+/** Server-owned atomic initial room, revision 1 (no fake second admission). */
+export function createOfficialBossRoomState(input: Parameters<typeof createRoomState>[0]):RoomState {
+  if(input.modeId!==BOSS_ROOM_MODE||input.host.slotIndex!==0||
+    (input.maxPlayers!==undefined&&input.maxPlayers!==5)||
+    !isReviewedBossSong(input.selectedSongId??null))throw Error("Invalid Boss create request.");
+  const initial=createRoomState({...input,maxPlayers:5});
+  const boss=createReservedBoss(initial.roomId);
+  const room:RoomState={...initial,participants:[input.host,boss],
+    slots:initial.slots.map(s=>s.slotIndex===BOSS_ROOM_SLOT
+      ?{slotIndex:BOSS_ROOM_SLOT,state:"occupied",participantId:boss.participantId}:s)};
+  if(!bossRoomRosterValid(room))throw Error("Invalid canonical Boss room.");
+  return room;
+}
+
 export function occupiedParticipants(room: RoomState): RoomParticipant[] {
   const occupiedIds = new Set(
     room.slots.filter(slot => slot.state === "occupied").map(slot => slot.participantId),
@@ -71,6 +86,8 @@ export function occupiedParticipants(room: RoomState): RoomParticipant[] {
 export function canStartRoom(room: RoomState): { allowed: boolean; reason: string | null } {
   if (room.status !== "waiting") return { allowed: false, reason: "room-not-waiting" };
   if (!room.selectedSongId) return { allowed: false, reason: "song-required" };
+  if (room.modeId===BOSS_ROOM_MODE && (!bossRoomRosterValid(room)||!isReviewedBossSong(room.selectedSongId)))
+    return {allowed:false,reason:"boss-roster-or-song-invalid"};
 
   const occupied = occupiedParticipants(room);
   const host = occupied.find(participant => participant.participantId === room.hostParticipantId);
@@ -102,6 +119,7 @@ export function canStartRoom(room: RoomState): { allowed: boolean; reason: strin
 
 export function addParticipant(room: RoomState, participant: HumanGuestParticipant | BotParticipant): RoomState {
   if (room.status !== "waiting") throw new Error("Participants can only join a waiting room.");
+  if(room.modeId===BOSS_ROOM_MODE&&(!bossRoomRosterValid(room)||participant.kind!=="human"||participant.slotIndex<2||participant.slotIndex>4))throw Error("Boss slot is reserved.");
   if (room.participants.some(item => item.participantId === participant.participantId)) {
     throw new Error(`Duplicate participant ${participant.participantId}.`);
   }
@@ -120,6 +138,7 @@ export function removeParticipant(room: RoomState, participantId: string): RoomS
   if (participantId === room.hostParticipantId) throw new Error("Host removal requires a host-transfer/room-close flow.");
   const participant = room.participants.find(item => item.participantId === participantId);
   if (!participant) return room;
+  if(room.modeId===BOSS_ROOM_MODE&&participant.kind==="bot")throw Error("AI Boss cannot be removed.");
 
   const slots = room.slots.map(slot => slot.state === "occupied" && slot.participantId === participantId
     ? { slotIndex: slot.slotIndex, state: "open" as const }
@@ -150,6 +169,7 @@ export function setGuestReady(room: RoomState, participantId: string, ready: boo
 export function changeSong(room: RoomState, hostParticipantId: string, songId: string): RoomState {
   if (hostParticipantId !== room.hostParticipantId) throw new Error("Only the host can change song.");
   if (room.status !== "waiting") throw new Error("Song can only change while waiting.");
+  if (room.modeId===BOSS_ROOM_MODE&&!isReviewedBossSong(songId))throw Error("Bài nhạc Boss chưa được xác minh.");
   if (room.selectedSongId === songId) return room;
   return bump(room, { selectedSongId: songId });
 }
@@ -165,12 +185,14 @@ export function changeMode(room: RoomState, hostParticipantId: string, modeId: s
   if (hostParticipantId !== room.hostParticipantId) throw new Error("Only the host can change mode.");
   if (room.status !== "waiting") throw new Error("Mode can only change while waiting.");
   if (room.modeId === modeId) return room;
+  if(room.modeId===BOSS_ROOM_MODE||modeId===BOSS_ROOM_MODE)throw Error("Boss mode is fixed when the room is created.");
   return bump(room, { modeId, participants: resetHumanGuests(room.participants) });
 }
 
 export function closeSlot(room: RoomState, hostParticipantId: string, slotIndex: RoomSlotIndex): RoomState {
   if (hostParticipantId !== room.hostParticipantId) throw new Error("Only the host can close slots.");
   if (room.status !== "waiting") throw new Error("Slots can only change while waiting.");
+  if(room.modeId===BOSS_ROOM_MODE&&slotIndex===BOSS_ROOM_SLOT)throw Error("Boss slot is reserved.");
   const slot = room.slots.find(item => item.slotIndex === slotIndex);
   if (!slot) throw new Error(`Unknown slot ${slotIndex + 1}.`);
   if (slot.state === "occupied") throw new Error("Occupied slots cannot be closed.");
@@ -182,6 +204,7 @@ export function closeSlot(room: RoomState, hostParticipantId: string, slotIndex:
 export function openSlot(room: RoomState, hostParticipantId: string, slotIndex: RoomSlotIndex): RoomState {
   if (hostParticipantId !== room.hostParticipantId) throw new Error("Only the host can open slots.");
   if (room.status !== "waiting") throw new Error("Slots can only change while waiting.");
+  if(room.modeId===BOSS_ROOM_MODE&&slotIndex===BOSS_ROOM_SLOT)throw Error("Boss slot is reserved.");
   const slot = room.slots.find(item => item.slotIndex === slotIndex);
   if (!slot) throw new Error(`Unknown slot ${slotIndex + 1}.`);
   if (slot.state === "occupied") return room;

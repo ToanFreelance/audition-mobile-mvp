@@ -1,4 +1,5 @@
 import type { MatchManifest, M3LobbyAppearance } from "../../multiplayer/types";
+import {BOSS_ROOM_MODE,isOfficialBossFrozenRoster} from "../../multiplayer/boss-room-contract";
 import { assertLocalBossPracticeManifest } from "../../multiplayer/boss-practice-contract";
 import { avatarCharacterAssetId } from "../../multiplayer/avatar-character";
 import { deriveDeterministicSeed } from "../../multiplayer/determinism";
@@ -43,19 +44,21 @@ function resolveEnsemble(manifest: MatchManifest, localParticipantId: string, pr
       if (!manifest.participants.some(p => p.participantId === localParticipantId && p.kind === "human"))
         throw Error("Missing practice human.");
     }
+    const officialBoss=!practice&&manifest.gameplay.modeId===BOSS_ROOM_MODE;
+    if(officialBoss&&(!isOfficialBossFrozenRoster(manifest)||!manifest.participants.some(p=>p.participantId===localParticipantId&&p.kind==="human")))throw Error("Invalid official Boss roster.");
     if (!manifest.matchId || !Number.isInteger(manifest.gameplay.seed) || manifest.gameplay.seed < 0 || manifest.gameplay.seed > 0xffffffff ||
       !Number.isInteger(manifest.content.animationReleaseVersion) || manifest.content.animationReleaseVersion < 0 ||
       manifest.participants.length < 1 || manifest.participants.length > 5) throw Error("Invalid frozen gameplay roster.");
     const ids = new Set<string>(), slots = new Set<number>();
     const identities = manifest.participants.map(p => {
-      if ((p.kind !== "human" && !(practice && p.kind === "bot")) || !p.participantId?.trim() || !p.displayName?.trim() || ids.has(p.participantId) ||
+      if ((p.kind !== "human" && !((practice||officialBoss) && p.kind === "bot")) || !p.participantId?.trim() || !p.displayName?.trim() || ids.has(p.participantId) ||
         !Number.isInteger(p.slotIndex) || p.slotIndex < 0 || p.slotIndex > 5 || slots.has(p.slotIndex)) throw Error("Invalid frozen human identity/slot.");
       ids.add(p.participantId); slots.add(p.slotIndex);
       if (!p.avatar || (p.avatar.characterAssetId !== undefined && (typeof p.avatar.characterAssetId !== "string" || !p.avatar.characterAssetId.trim())) || (p.avatar.characterAssetId === undefined && (typeof p.avatar.characterId !== "string" || !p.avatar.characterId.trim()))) throw Error("Frozen character identity is missing or invalid.");
       const assetId = avatarCharacterAssetId(p.avatar);
       if (!isCharacterAssetId(assetId)) throw Error("Unknown frozen character.");
       const m3 = resolveM3Stage3dAvatar(p.avatar);
-      if (practice && !m3) throw Error("Practice actor requires a valid M3 appearance.");
+      if ((practice||officialBoss) && !m3) throw Error("Practice actor requires a valid M3 appearance.");
       const appearance = m3 ? Object.freeze({ ...m3.appearance, m3Outfit: Object.freeze({ ...m3.appearance.m3Outfit }) }) : null;
       const accountLevel = p.kind === "human" && accountIdFromParticipant(p.participantId) ? parseAccountLevel(p.accountLevel) : null;
       return { actor: Object.freeze({ participantId: p.participantId, displayName: p.displayName, slotIndex: p.slotIndex,

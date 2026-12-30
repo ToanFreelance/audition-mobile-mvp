@@ -9,7 +9,7 @@ type Phase=ActiveAdmissionProof["phase"];
 type Match=NonNullable<ActiveAdmissionProof["match"]>;
 type Content=NonNullable<ActiveAdmissionProof["loadedContent"]>;
 type Member={participantId:string;kind:string;role:string;loadState?:string};
-type ActiveSnapshot={roomId:string;revision:number;status:string;participants:readonly Member[];matchStart?:unknown};
+type ActiveSnapshot={modeId?:unknown;roomId:string;revision:number;status:string;participants:readonly Member[];matchStart?:unknown};
 const obj=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==="object"&&!Array.isArray(v);
 const exact=(v:Record<string,unknown>,ks:string[])=>Object.keys(v).length===ks.length&&ks.every(k=>Object.prototype.hasOwnProperty.call(v,k));
 const uuid=(v:unknown):v is string=>typeof v==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(v);
@@ -42,9 +42,14 @@ export function parseMountedPhaseResponse(v:unknown,pin:OwnPin):ActiveAdmissionP
  }
  return {...p,sessionScope:pin.sessionScope} as ActiveAdmissionProof;
 }
+// Only a verified canonical snapshot can select the distinct Boss mutation wire.
+// Ordinary Solo keeps the exact historical shape (no undefined marker key).
+export function mountedBossProtocolFields(snapshot:{modeId?:unknown}):{bossProtocol?:"boss-room-v1"}{
+ return snapshot.modeId==="boss-easy-battle"?{bossProtocol:"boss-room-v1"}:{};
+}
 const sameRecord=(a:unknown,b:unknown)=>a===null||b===null?a===b:obj(a)&&obj(b)&&Object.keys(a).length===Object.keys(b).length&&Object.keys(a).every(k=>a[k]===b[k]);
 export function sameMountedPhase(a:ActiveAdmissionProof,b:ActiveAdmissionProof){
- return a.roomId===b.roomId&&a.incarnation===b.incarnation&&a.entryOperationId===b.entryOperationId&&a.sessionScope===b.sessionScope
+ return a.bossProtocol===b.bossProtocol&&a.roomId===b.roomId&&a.incarnation===b.incarnation&&a.entryOperationId===b.entryOperationId&&a.sessionScope===b.sessionScope
  &&a.role===b.role&&a.revision===b.revision&&a.generation===b.generation&&a.version===b.version&&a.phase===b.phase&&a.allLoaded===b.allLoaded
  &&sameRecord(a.match,b.match)&&sameRecord(a.loadedContent,b.loadedContent);
 }
@@ -55,7 +60,7 @@ function contentFromSnapshot(binding:Record<string,unknown>):Content|null{
  gameplayConfigVersion:m.gameplay.configVersion,gameplayConfigHash:m.gameplay.configHash,characterRuntimeVersion:m.content.characterRuntimeVersion,animationReleaseHash:m.content.animationReleaseHash,...("scoringVersion" in m.gameplay?{scoringVersion:m.gameplay.scoringVersion}:{})});
 }
 export function mountedPhaseMatchesSnapshot(p:ActiveAdmissionProof,s:ActiveSnapshot,pin:OwnPin){
- if(s.roomId!==p.roomId||s.revision!==p.revision||s.status!==p.phase||!s.participants.some(m=>m.participantId===pin.actorId&&m.kind==="human"&&m.role===p.role))return false;
+ if(mountedBossProtocolFields(s).bossProtocol!==p.bossProtocol||s.roomId!==p.roomId||s.revision!==p.revision||s.status!==p.phase||!s.participants.some(m=>m.participantId===pin.actorId&&m.kind==="human"&&m.role===p.role))return false;
  if(p.phase==="waiting")return s.matchStart===null&&p.match===null;
  const b=s.matchStart;if(!obj(b)||!p.match||b.matchId!==p.match.matchId||b.roomRevision!==p.match.roomRevision||b.startRevision!==p.match.startRevision
  ||(b.startAtServerMs??null)!==p.match.epochMs||b.phase!==(p.phase==="preloading"?"preloading":"countdown")||!sameRecord(contentFromSnapshot(b),p.loadedContent))return false;
@@ -95,13 +100,13 @@ export function createMountedPhaseReader<S extends ActiveSnapshot>(ports:Ports<S
    if(!a){if(rawA!==null)ports.denied?.();return null;}
    if(ports.readPair&&!obj(pairedSnapshot))return null;
    const snapshot=ports.readPair?pairedSnapshot as unknown as S:await ports.readPublic(pin,signal);
-   if(!current()||!ports.canonical(snapshot,pin)||!mountedPhaseMatchesSnapshot(a,snapshot,pin))return null;
+   if(!current()||!ports.canonical(snapshot,pin)||!mountedPhaseMatchesSnapshot({...a,...mountedBossProtocolFields(snapshot)},snapshot,pin))return null;
    const rawB=await ports.readPrivate(pin,signal);
    if(!current())return null;
    const b=parseMountedPhaseResponse(rawB,pin);
    if(!b){if(rawB!==null)ports.denied?.();return null;}
    if(!sameMountedPhase(a,b))return null;
-   return {snapshot,proof:b};
+   return {snapshot,proof:{...b,...mountedBossProtocolFields(snapshot)}};
   }catch{return null;}
  }
  function read():Promise<Verified<S>|null>{
@@ -135,13 +140,14 @@ export function makeMountedActiveRequest(payload:Record<string,unknown>,p:Active
   }
  }
  const w=parseActiveControlOriginal({action:"mounted-control",mode:"mutate",roomId:p.roomId,incarnation:p.incarnation,entryOperationId:p.entryOperationId,sessionScope:p.sessionScope,
- revision:p.revision,generation:p.generation,version:p.version,role:p.role,requestId,operation,match:p.match,intent},validateManifest);
+ revision:p.revision,generation:p.generation,version:p.version,role:p.role,requestId,operation,match:p.match,intent,...(p.bossProtocol?{bossProtocol:p.bossProtocol}:{})},validateManifest);
  return w&&authorizeActiveMutation(w,p)?w:null;
 }
 export type MountedActiveReceipt={operation:MountedActiveRequest["operation"];requestId:string;revision:number;generation:number;version:number;role:"host"|"guest";incarnation:string;phase:Phase;match:Match|null};
 export function parseMountedActiveReceipt(v:unknown,q:MountedActiveRequest):{disposition:"active"|"historical";receipt:MountedActiveReceipt;results?:unknown}|null{
  if(!obj(v)||v.ok!==true||v.sessionScope!==q.sessionScope||(v.disposition!=="active"&&v.disposition!=="historical")||!obj(v.receipt))return null;
- const base=["ok","disposition","receipt","sessionScope"];
+ const base=["ok","disposition","receipt","sessionScope",...(q.bossProtocol?["bossProtocol"]:[])];
+ if(v.bossProtocol!==q.bossProtocol)return null;
  const isResult=q.operation.startsWith("results-");
  if(!exact(v,base)&&!(isResult&&q.mode==="mutate"&&exact(v,[...base,"results"])))return null;
  const r=v.receipt;
@@ -174,8 +180,8 @@ function missingNaturalOriginal(v:unknown,q:MountedActiveRequest){
  if(q.mode!=="reconcile"||!q.operation.startsWith("results-")||!obj(v)||!exact(v,["ok","code","sessionScope","original"])
   ||v.ok!==false||v.code!=="receipt-unknown"||v.sessionScope!==q.sessionScope||!obj(v.original))return false;
  const o=v.original;
- return exact(o,["roomId","incarnation","entryOperationId","revision","generation","version","role","requestId","operation","match"])
-  &&o.roomId===q.roomId&&o.incarnation===q.incarnation&&o.entryOperationId===q.entryOperationId
+ return exact(o,["roomId","incarnation","entryOperationId","revision","generation","version","role","requestId","operation","match",...(q.bossProtocol?["bossProtocol"]:[])])
+  &&o.bossProtocol===q.bossProtocol&&o.roomId===q.roomId&&o.incarnation===q.incarnation&&o.entryOperationId===q.entryOperationId
   &&o.revision===q.revision&&o.generation===q.generation&&o.version===q.version&&o.role===q.role
   &&o.requestId===q.requestId&&o.operation===q.operation&&sameRecord(o.match,q.match);
 }
@@ -188,7 +194,7 @@ export function parseLoadedRecovery(raw:unknown,q:MountedActiveRequest){
  if(receipt)return {receipt:receipt.receipt,revision:raw.eligibilityRevision};
  if(!obj(value)||!exact(value,["ok","code","sessionScope","original"])||value.ok!==false||value.code!=="receipt-unknown"||value.sessionScope!==q.sessionScope||!obj(value.original))return null;
  const o=value.original;
- if(!exact(o,["roomId","incarnation","entryOperationId","revision","generation","version","role","requestId","operation","match","intent"])||!obj(o.intent)||!obj(q.intent)||!exact(o.intent,["content"])||!exact(q.intent,["content"])||!sameRecord(o.intent.content,q.intent.content)||!sameRecord(o.match,q.match))return null;
+ if(!exact(o,["roomId","incarnation","entryOperationId","revision","generation","version","role","requestId","operation","match","intent",...(q.bossProtocol?["bossProtocol"]:[])])||o.bossProtocol!==q.bossProtocol||!obj(o.intent)||!obj(q.intent)||!exact(o.intent,["content"])||!exact(q.intent,["content"])||!sameRecord(o.intent.content,q.intent.content)||!sameRecord(o.match,q.match))return null;
  if(!["roomId","incarnation","entryOperationId","revision","generation","version","role","requestId","operation"].every(k=>o[k]===(q as unknown as Record<string,unknown>)[k]))return null;
  return {receipt:null,revision:raw.eligibilityRevision};
 }
@@ -200,14 +206,14 @@ export function parseCountdownRecovery(raw:unknown,q:MountedActiveRequest){
  if(r)return {receipt:r.receipt,revision:raw.eligibilityRevision};
  if(!obj(value)||!exact(value,["ok","code","sessionScope","original"])||value.ok!==false||value.code!=="receipt-unknown"||value.sessionScope!==q.sessionScope||!obj(value.original))return null;
  const o=value.original;
- if(!exact(o,["roomId","incarnation","entryOperationId","revision","generation","version","role","requestId","operation","match","intent"])
-   ||!obj(o.intent)||!exact(o.intent,[])||!sameRecord(o.match,q.match)
+ if(!exact(o,["roomId","incarnation","entryOperationId","revision","generation","version","role","requestId","operation","match","intent",...(q.bossProtocol?["bossProtocol"]:[])])
+   ||o.bossProtocol!==q.bossProtocol||!obj(o.intent)||!exact(o.intent,[])||!sameRecord(o.match,q.match)
    ||!["roomId","incarnation","entryOperationId","revision","generation","version","role","requestId","operation"].every(k=>o[k]===(q as unknown as Record<string,unknown>)[k]))return null;
  return {receipt:null,revision:raw.eligibilityRevision};
 }
 export function countdownRecoveryPhase<S extends ActiveSnapshot>(q:MountedActiveRequest,pin:OwnPin,v:Verified<S>,r:MountedActiveReceipt|null,eligibleRevision:number){
  const p=v.proof,m=q.match;
- if(q.operation!=="issue-countdown"||!m||m.epochMs!==null||!obj(q.intent)||!exact(q.intent,[])
+ if(q.bossProtocol!==p.bossProtocol||q.operation!=="issue-countdown"||!m||m.epochMs!==null||!obj(q.intent)||!exact(q.intent,[])
    ||!p.match||(p.phase!=="countdown"&&p.phase!=="playing")||p.allLoaded!==true
    ||!int(p.match.epochMs,1)||p.revision!==eligibleRevision||p.revision<q.revision+(p.phase==="playing"?2:1)
    ||p.roomId!==q.roomId||p.incarnation!==q.incarnation||p.entryOperationId!==q.entryOperationId
@@ -221,7 +227,7 @@ export function countdownRecoveryPhase<S extends ActiveSnapshot>(q:MountedActive
 }
 function loadedRecoveryPhase<S extends ActiveSnapshot>(q:MountedActiveRequest,pin:OwnPin,v:Verified<S>,r:MountedActiveReceipt|null,eligibleRevision:number){
  const p=v.proof;
- if(!p.match||p.revision!==eligibleRevision||
+ if(q.bossProtocol!==p.bossProtocol||!p.match||p.revision!==eligibleRevision||
    !(r?p.revision>=r.revision:p.revision>q.revision)||!mountedPhaseMatchesSnapshot(p,v.snapshot,pin))return null;
  if(p.phase==="countdown"||p.phase==="playing"){
    // Only the verified positive original may cross the phase boundary.
@@ -246,7 +252,7 @@ function loadedRecoveryPhase<S extends ActiveSnapshot>(q:MountedActiveRequest,pi
    own[0].loadState==="idle"||own[0].loadState==="loading"?"retry":null;
 }
 function naturalRecoveryPhase(q:MountedActiveRequest,p:ActiveAdmissionProof,r:MountedActiveReceipt|null){
- return p.roomId===q.roomId&&p.incarnation===q.incarnation&&p.entryOperationId===q.entryOperationId
+ return p.bossProtocol===q.bossProtocol&&p.roomId===q.roomId&&p.incarnation===q.incarnation&&p.entryOperationId===q.entryOperationId
   &&p.sessionScope===q.sessionScope&&p.role===q.role&&p.generation===q.generation&&p.version===q.version
   &&(r?p.revision>=r.revision:p.revision>q.revision)
   &&(p.phase==="playing"&&sameRecord(p.match,q.match)||p.phase==="waiting"&&p.match===null);
@@ -288,7 +294,7 @@ export function createMountedActiveMutation<S extends ActiveSnapshot>(ports:Acti
    if(!receipt||receipt.disposition!=="active")return null;
    if(retained.operation.startsWith("results-")&&!ports.validateNatural?.(retained,receipt.receipt,receipt.results))return null;
    const after=await ports.readVerified(signal);
-   if(signal?.aborted||!current(n,pin)||original!==retained||!ports.ready()||!after||!receiptMatchesPhase(receipt.receipt,after.proof))return null;
+   if(signal?.aborted||!current(n,pin)||original!==retained||!ports.ready()||!after||retained.bossProtocol!==after.proof.bossProtocol||!receiptMatchesPhase(receipt.receipt,after.proof))return null;
    const result={snapshot:after.snapshot,proof:after.proof,receipt:receipt.receipt,results:receipt.results};
    if(commit&&!commit(result))return null;
    if(!current(n,pin)||original!==retained)return null;
@@ -340,7 +346,7 @@ export function createMountedActiveMutation<S extends ActiveSnapshot>(ports:Acti
  function convergePlaying(payload:Record<string,unknown>,verified:Verified<S>,accept:()=>boolean):boolean{
   const retained=playingOriginal(payload);if(!retained||!ports.ready())return false;
   const {q,pin}=retained,p=verified.proof;
-  if(p.roomId!==q.roomId||p.incarnation!==q.incarnation||p.entryOperationId!==q.entryOperationId||p.sessionScope!==q.sessionScope
+  if(p.bossProtocol!==q.bossProtocol||p.roomId!==q.roomId||p.incarnation!==q.incarnation||p.entryOperationId!==q.entryOperationId||p.sessionScope!==q.sessionScope
    ||p.role!==q.role||p.version!==q.version||p.generation!==q.generation||p.phase!=="playing"||!p.allLoaded
    ||p.revision<q.revision+1||!sameRecord(q.match,p.match)||verified.snapshot.status!=="playing"||verified.snapshot.roomId!==q.roomId
    ||verified.snapshot.revision!==p.revision)return false;

@@ -1,3 +1,4 @@
+import {BOSS_ROOM_MODE,isOfficialBossFrozenRoster} from "./boss-room-contract";
 import type { MatchManifest } from "./types";
 import { projectUnrankedResults, type ResultsRankingStatus, type ResultsScoreRow } from "./results-scoreboard";
 
@@ -32,7 +33,7 @@ const projectionKeys = ["ok","projectionVersion","roomId","matchId","generation"
 const rowKeys = ["participantId","score","rank"] as const;
 
 function rosterKey(manifest: RankRead["manifest"]): string {
-  return JSON.stringify(manifest.participants.filter(p=>p.kind==="human")
+  return JSON.stringify(manifest.participants.filter(p=>p.kind==="human"||(manifest.gameplay.modeId===BOSS_ROOM_MODE&&isOfficialBossFrozenRoster(manifest)&&p.kind==="bot"))
     .map(p=>[p.participantId,p.kind,p.role,p.slotIndex,p.displayName]));
 }
 function sameExpected(value: RankDisplayScope, expected: RankDisplayScope): boolean {
@@ -52,12 +53,15 @@ function validateRankProjection(input: RankRead & { raw: unknown }): ValidatedRa
     || !positive(expected.generation) || !positive(expected.epochMs)
     || expected.scoringVersion !== "danceup-scoring-v2" || manifest.gameplay.scoringVersion !== "danceup-scoring-v2") return null;
   const humans = manifest.participants.filter(p => p.kind === "human");
-  const roster = new Set(humans.map(p => p.participantId));
-  if (humans.length < 1 || humans.length > 5 || roster.size !== humans.length
+  const boss=manifest.gameplay.modeId===BOSS_ROOM_MODE;
+  if(boss&&!isOfficialBossFrozenRoster(manifest))return null;
+  const roster = new Set((boss?manifest.participants:humans).map(p => p.participantId));
+  const humanIds=new Set(humans.map(p=>p.participantId));
+  if (humans.length < 1 || humans.length > 5 || humanIds.size !== humans.length
     || humans.some(p => typeof p.participantId !== "string"
       || !/^player-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(p.participantId)
       || !p.displayName?.trim())
-    || !roster.has(expected.actorParticipantId)) return null;
+    || !humanIds.has(expected.actorParticipantId)) return null;
   if (!record(raw) || !exactKeys(raw,projectionKeys) || raw.ok !== true || raw.projectionVersion !== 1
     || raw.roomId !== expected.roomId || raw.matchId !== expected.matchId
     || raw.generation !== expected.generation || raw.epochMs !== expected.epochMs

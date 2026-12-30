@@ -7,7 +7,7 @@ import {parseSignedWaitingState,parseSignedOriginalReceipt,makeOriginalReconcile
 import type {WaitingReceipt} from "./waiting-lifecycle-contract";
 import {createMountedPlayingObservation,type PlayingSnapshot} from "./mounted-playing-observation";
 import {readOwnActiveBinding} from "./active-binding-draft";
-import {createMountedPhaseReader,createMountedActiveMutation,makeMountedPhaseRead,mountedActiveClientReleased,sameMountedPhase,type MountedActiveRequest,type MountedActiveReceipt,type LoadedRecoveryScope} from "./mounted-active-client";
+import {createMountedPhaseReader,createMountedActiveMutation,makeMountedPhaseRead,mountedActiveClientReleased,sameMountedPhase,mountedBossProtocolFields,type MountedActiveRequest,type MountedActiveReceipt,type LoadedRecoveryScope} from "./mounted-active-client";
 import {parseResultsReturnResponse,parseUnmarkedStartManifestDraft,type ResultsReturnScope,type ResultsReturnState,type NaturalResultReadScope,type NaturalResultReadResponse} from "./results-return-contract";
 import {createMountedPersistentStage,type MountedStageConsumer,type NaturalReturnWitness,type WaitingRebindFence} from "./mounted-persistent-stage";
 import type {ActiveAdmissionProof} from "./mounted-active-wire";
@@ -22,7 +22,7 @@ const MOUNTED_ACTIVE_STAGE_OWNER_READY=true as const;
 const enabled=()=>Boolean(MOUNTED_PROVIDER_DISPATCH_RELEASED&&DM43_MOUNTED_GATE_ENABLED);
 export const mountedAdmissionRequested=()=>enabled();
 type StageLease<S extends Snapshot>=NonNullable<ReturnType<ReturnType<typeof createMountedPersistentStage<S>>["register"]>>;
-type Snapshot={roomId:string;revision:number;status:string;matchStart?:unknown;participants:readonly {participantId:string;kind:string;role:string}[]};
+type Snapshot={modeId?:unknown;roomId:string;revision:number;status:string;matchStart?:unknown;participants:readonly {participantId:string;kind:string;role:string}[]};
 type ScopeProof=Omit<OwnPin,"bindingEpoch">;
 type Identity<S extends Snapshot>={actorId:string;validateOwnSnapshot:(snapshot:S)=>boolean};
 type IdentityRead<S extends Snapshot>=()=>Promise<Identity<S>|null>;
@@ -100,7 +100,7 @@ type DispatchDeps<S extends Snapshot>={
  makeControl?:(payload:Record<string,unknown>)=>MountedControlRequest|null;
  checkControl?:(request:MountedControlRequest)=>Promise<boolean>;
  sendControl?:(request:MountedControlRequest)=>Promise<{disposition:"active"|"historical";receipt:MountedControlReceipt}|null>;
- verifyControl?:(receipt:MountedControlReceipt)=>boolean;
+ verifyControl?:(receipt:MountedControlReceipt,request:MountedControlRequest)=>boolean;
 };
 export function createMountedDispatcherCore<S extends Snapshot>(deps:DispatchDeps<S>){
  let serial=0,busy=false,pendingControl:MountedControlRequest|null=null;
@@ -138,7 +138,7 @@ export function createMountedDispatcherCore<S extends Snapshot>(deps:DispatchDep
      if(!current(n)||!result||result.disposition!=="active")return null;
      await deps.gate.readOnlyReconcile();
      const view=deps.gate.getView();
-     if(!current(n)||view.kind!=="active"||view.snapshot.revision!==result.receipt.revision||!deps.verifyControl(result.receipt)){
+     if(!current(n)||view.kind!=="active"||view.snapshot.revision!==result.receipt.revision||!deps.verifyControl(result.receipt,request)){
        if(n===serial)deps.gate.invalidate();return null;
      }
      pendingControl=null;busy=false;deps.publish(view);return view.snapshot;
@@ -378,16 +378,16 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
    const q=makeOriginalReconcileRequest(req);
    return q?parseSignedReconcileReceipt(await postSigned(q),req,seeded.sessionScope):null;
   },
-  makeControl:payload=>makeMountedControlRequest(payload,{roomId:seeded.roomId,incarnation:seeded.incarnation,entryOperationId:seeded.entryOperationId,sessionScope:seeded.sessionScope,
-    role,revision:lastSigned.state.revision,generation:lastSigned.state.generation,version:lastSigned.state.version},crypto.randomUUID()),
+  makeControl:payload=>{const view=gate.getView();return view.kind==="active"?makeMountedControlRequest(payload,{roomId:seeded.roomId,incarnation:seeded.incarnation,entryOperationId:seeded.entryOperationId,sessionScope:seeded.sessionScope,
+    role,revision:lastSigned.state.revision,generation:lastSigned.state.generation,version:lastSigned.state.version,...mountedBossProtocolFields(view.snapshot)},crypto.randomUUID()):null;},
   checkControl:async req=>{
     const proof=await signedState(req.roomId,req.incarnation);
     return !!proof&&proof.sessionScope===req.sessionScope&&proof.role===req.role&&proof.state.lifecycle==="open"&&proof.state.revision===req.revision
       &&proof.state.generation===req.generation&&proof.state.version===req.version&&bindingCurrent(seeded,seeded);
   },
   sendControl:postMountedControl,
-  verifyControl:r=>bindingCurrent(seeded,seeded)&&lastSigned.state.lifecycle==="open"&&lastSigned.state.revision===r.revision
-    &&lastSigned.state.generation===r.generation&&lastSigned.state.version===r.version&&lastSigned.role===r.role&&lastSigned.state.incarnation===r.incarnation,
+  verifyControl:(r,q)=>{const view=gate.getView();return view.kind==="active"&&mountedBossProtocolFields(view.snapshot).bossProtocol===q.bossProtocol&&bindingCurrent(seeded,seeded)&&lastSigned.state.lifecycle==="open"&&lastSigned.state.revision===r.revision
+    &&lastSigned.state.generation===r.generation&&lastSigned.state.version===r.version&&lastSigned.role===r.role&&lastSigned.state.incarnation===r.incarnation;},
   publish:(view,diagnostic)=>{
     // On every attempted active paint, require exact latest signed role and
     // same owner. Current shell intentionally does not mount legacy stage.
@@ -742,7 +742,7 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
      const initialProof:ActiveAdmissionProof=Object.freeze({roomId:seeded.roomId,incarnation:seeded.incarnation,
        entryOperationId:seeded.entryOperationId,sessionScope:seeded.sessionScope,role:initialSigned.role,
        revision:initialSigned.state.revision,generation:initialSigned.state.generation,version:initialSigned.state.version,
-       phase:"waiting",match:null,loadedContent:null,allLoaded:false});
+       phase:"waiting",match:null,loadedContent:null,allLoaded:false,...mountedBossProtocolFields(own.snapshot)});
      let prior:S|null=null;
      const registered=persistentStage.register({...consumer,detach:()=>{persistentRevoked=true;stopEligibilityPulse();consumer.detach();input.detach();input.publish({kind:"blocked"});},adopt:snapshot=>{
        const before=prior;prior=snapshot;consumer.adopt(snapshot);if(before?.status!==snapshot.status)eligibilityPulse?.invalidateAttempt();
@@ -855,14 +855,14 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
          const p=before.proof;
          if(readyProof&&(!sameMountedPhase(readyProof,p)||registered.verifiedSocket()!==readySocket))return null;
          const q=makeMountedControlRequest(payload,{roomId:p.roomId,incarnation:p.incarnation,entryOperationId:p.entryOperationId,sessionScope:p.sessionScope,
-           role:p.role,revision:p.revision,generation:p.generation,version:p.version},crypto.randomUUID());
+           role:p.role,revision:p.revision,generation:p.generation,version:p.version,...(p.bossProtocol?{bossProtocol:p.bossProtocol}:{})},crypto.randomUUID());
          if(!q)return null;
          waitingOriginal=structuredClone(q);
          const receipt=await postMountedControl(waitingOriginal);
          if(!receipt||receipt.disposition!=="active"||!bindingCurrent(seeded,seeded)||stageRegistration!==registered)return null;
          const post=await phaseReader.read(),r=receipt.receipt;
          if(!post||!bindingCurrent(seeded,seeded)||stageRegistration!==registered||post.proof.phase!=="waiting"||post.proof.revision!==r.revision
-           ||post.proof.generation!==r.generation||post.proof.version!==r.version||post.proof.incarnation!==r.incarnation||post.proof.role!==r.role||!registered.accept(post))return null;
+           ||post.proof.generation!==r.generation||post.proof.version!==r.version||post.proof.incarnation!==r.incarnation||post.proof.role!==r.role||post.proof.bossProtocol!==q.bossProtocol||!registered.accept(post))return null;
          waitingOriginal=null;return post.snapshot;
        }catch{return null;}finally{stageBusy=false;if(waitingOriginal&&bindingCurrent(seeded,seeded))input.publish({kind:"unknown"});}
      }

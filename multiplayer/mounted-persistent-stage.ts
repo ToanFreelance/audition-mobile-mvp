@@ -13,7 +13,7 @@ export function detectWaitingRebind<S extends MountedStageSnapshot>(actorId:stri
   &&v.snapshot.participants.filter(p=>p.participantId===actorId).length===1
   &&v.snapshot.participants.some(p=>p.participantId===actorId&&p.kind==="human"&&p.role===v.proof.role);
  if(!exactWaiting(prior)||!exactWaiting(fresh)||a.roomId!==b.roomId||a.incarnation!==b.incarnation
-  ||a.entryOperationId!==b.entryOperationId||a.sessionScope!==b.sessionScope||a.role!==b.role||a.generation!==b.generation
+  ||a.entryOperationId!==b.entryOperationId||a.sessionScope!==b.sessionScope||a.role!==b.role||a.generation!==b.generation||a.bossProtocol!==b.bossProtocol
   ||b.version!==a.version+1||b.revision<=a.revision)return null;
  return Object.freeze({actorId,proof:Object.freeze({...b})});
 }
@@ -23,7 +23,7 @@ export type MountedStageConsumer<S>={
  socket:()=>{owner:object;connected:boolean}|null;detach:()=>void;cancelRecovery?:()=>void;onPlayingVerified?:()=>void;
 };
 function sameOwner(a:ActiveAdmissionProof,b:ActiveAdmissionProof){
- return a.roomId===b.roomId&&a.incarnation===b.incarnation&&a.entryOperationId===b.entryOperationId&&a.sessionScope===b.sessionScope&&a.role===b.role&&a.version===b.version;
+ return a.bossProtocol===b.bossProtocol&&a.roomId===b.roomId&&a.incarnation===b.incarnation&&a.entryOperationId===b.entryOperationId&&a.sessionScope===b.sessionScope&&a.role===b.role&&a.version===b.version;
 }
 const sameFrozen=(a:ActiveAdmissionProof,b:ActiveAdmissionProof)=>!!a.match&&!!b.match&&a.match.matchId===b.match.matchId&&a.match.roomRevision===b.match.roomRevision&&a.match.startRevision===b.match.startRevision&&a.generation===b.generation;
 const sameContent=(a:ActiveAdmissionProof,b:ActiveAdmissionProof)=>!!a.loadedContent&&!!b.loadedContent&&Object.keys(a.loadedContent).length===Object.keys(b.loadedContent).length&&Object.entries(a.loadedContent).every(([k,v])=>(b.loadedContent as Record<string,unknown>)[k]===v);

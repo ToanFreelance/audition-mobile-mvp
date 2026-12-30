@@ -1,7 +1,8 @@
 import type {MatchManifest,RoomState} from "./types";
 import type {ActiveAdmissionProof} from "./mounted-active-wire";
 import {matchesReviewedScoringPolicy,scoringPinDraftEnabled,deriveCanonicalFrozenScoringPin,type CanonicalFrozenScoringPin} from "./scoring-pin";
-import {REVIEWED_SCORING_POLICIES_V2} from "./reviewed-scoring-policy";
+import {BOSS_ROOM_MODE,isOfficialBossFrozenRoster} from "./boss-room-contract";
+import {REVIEWED_SCORING_POLICIES_V2,REVIEWED_BOSS_SCORING_POLICIES_V2} from "./reviewed-scoring-policy";
 import {isV2WirePreflightEligible} from "./scoring-evidence-budget";
 export type ScoringVersion="danceup-scoring-v1"|"danceup-scoring-v2";
 declare const capabilityBrand:unique symbol;
@@ -29,7 +30,9 @@ export function mintMountedScoringCapability(input:{read:()=>Evidence|null;curre
  !s.participants.some(x=>x.participantId===input.actorId&&x.kind==="human"&&x.role===p.role)||!m.participants.some(x=>x.participantId===input.actorId&&x.kind==="human"&&x.role===p.role))return null;
  const c=m.content,g=m.gameplay,loaded=p.loadedContent;
  if(loaded.manifestVersion!==m.manifestVersion||loaded.audioVersion!==c.audioVersion||loaded.audioHash!==c.audioHash||loaded.chartVersion!==c.chartVersion||loaded.chartHash!==c.chartHash||loaded.gameplayConfigVersion!==g.configVersion||loaded.gameplayConfigHash!==g.configHash||loaded.characterRuntimeVersion!==c.characterRuntimeVersion||loaded.animationReleaseVersion!==c.animationReleaseVersion||loaded.animationReleaseHash!==c.animationReleaseHash)return null;
- if(!REVIEWED_SCORING_POLICIES_V2.some(policy=>matchesReviewedScoringPolicy(m,media,policy))||!isV2WirePreflightEligible(m,media)||!input.transport.matchesReviewedTransportIdentity({...media,audioVersion:c.audioVersion})||!Number.isFinite(input.transport.durationMs)||Math.abs(input.transport.durationMs-media.durationMs)>1)return null;
+ const bossMode=m.gameplay.modeId===BOSS_ROOM_MODE;
+ if(bossMode&&!isOfficialBossFrozenRoster(m))return null;
+ if(!(bossMode?REVIEWED_BOSS_SCORING_POLICIES_V2:REVIEWED_SCORING_POLICIES_V2).some(policy=>matchesReviewedScoringPolicy(m,media,policy))||!isV2WirePreflightEligible(m,media)||!input.transport.matchesReviewedTransportIdentity({...media,audioVersion:c.audioVersion})||!Number.isFinite(input.transport.durationMs)||Math.abs(input.transport.durationMs-media.durationMs)>1)return null;
  const pre=phase==="preloading",epoch=b.startAtServerMs??null;
  if(pre?(epoch!==null||b.phase!=="preloading"):(typeof epoch!=="number"||!Number.isSafeInteger(epoch)||epoch<=0||b.phase!=="countdown"||!p.allLoaded))return null;
  const seal:Seal={manifest:key(m),owner:key([p.roomId,p.sessionScope,p.incarnation,p.entryOperationId,p.role,p.version]),match:key([b.matchId,b.roomRevision,b.startRevision]),actor:input.actorId,epoch,media:key(media),pin:null};
