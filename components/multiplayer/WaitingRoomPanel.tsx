@@ -1500,6 +1500,38 @@ function LegacyWaitingRoomPanel({
   const pendingHistoricalReadback = Boolean(resultsReturn.current && room.status === "waiting" && !ownReturned);
   const resultsReadOnly = returnedWhilePeersResolve || pendingHistoricalReadback;
 
+  // A detached, authenticated RETURN deliberately installs WAITING without
+  // minting a verified realtime socket. Transport loss during PLAYING did
+  // not schedule Waiting recovery; explicitly wake that existing read/ACK
+  // lane once after our own exact canonical returned snapshot is adopted.
+  const returnedWitness = resultsReturn.current?.state;
+  const postReturnReproofKey = mountedControl && syncOptions && returnedWitness?.phase === "returned"
+    && returnedWitness.roomStatus === "waiting" && room.status === "waiting" && room.matchStart === null
+    && returnedWitness.roomId === room.roomId && returnedWitness.actorParticipantId === syncOptions.participantId
+    && returnedWitness.snapshotRevision === room.revision
+    ? JSON.stringify([returnedWitness.roomId, returnedWitness.actorParticipantId, returnedWitness.incarnation,
+      returnedWitness.matchId, returnedWitness.startRevision, returnedWitness.epochMs, returnedWitness.snapshotRevision])
+    : null;
+  const postReturnReproofAttemptRef = useRef<string | null>(null);
+  const recoverPostReturn = useCallback((automatic: boolean) => {
+    if (!postReturnReproofKey || !mountedControl || !syncOptions || canonicalVerified || !browserOnline
+      || !allowRoomRecoveryRef.current || navigator.onLine === false || document.visibilityState !== "visible"
+      || roomRef.current !== room || room.status !== "waiting" || room.matchStart !== null
+      || mountedControl.verifiedForRender()?.snapshot === room) return;
+    const observed = mountedControl.renderCurrent();
+    const recover = recoverRoomSyncRef.current;
+    if (!recover || observed?.snapshot !== room || observed.actorId !== syncOptions.participantId
+      || observed.role !== syncOptions.role) return;
+    if (automatic) {
+      if (postReturnReproofAttemptRef.current === postReturnReproofKey) return;
+      postReturnReproofAttemptRef.current = postReturnReproofKey;
+    }
+    // Existing coalesced recovery does signed pre/post reads and a real ACK
+    // probe; it owns bounded retry/backoff. No START or room mutation here.
+    void recover();
+  }, [postReturnReproofKey, mountedControl, syncOptions, canonicalVerified, browserOnline, room]);
+  useEffect(() => { recoverPostReturn(true); }, [recoverPostReturn]);
+
   // Room GET is public. Only a previously observed genuine Entry Guest and
   // a current authenticated identity can turn a later absence into local exit.
   entryRemovalContextRef.current = {
@@ -4582,7 +4614,15 @@ function LegacyWaitingRoomPanel({
             <button className={styles.iconButton} data-testid="room-settings-button" onClick={() => setSettingsOpen(open => !open)} type="button" aria-label="Room settings">⚙</button>
             <small data-testid="sync-status" className={syncOptions ? (syncStatus === "connected" ? styles.syncLive : styles.syncOffline) : ""}>{syncOptions ? `${syncStatus === "connected" ? "●" : "○"} ${hostView ? "Host" : "Guest"}` : hostView ? "Host" : "Guest"}</small>
             {syncOptions && room.status === "waiting" && (
-              <span className={styles.syncIndicator}
+              postReturnReproofKey && !canonicalVerified ? (
+                <button className={styles.syncIndicator} type="button" data-testid="post-return-retry"
+                  style={{ pointerEvents: "auto", minHeight: 28, minWidth: 64 }}
+                  data-sync-state={!browserOnline ? "offline" : canonicalSync?.state === "checking" ? "syncing" : "reconnecting"} aria-label="Đồng bộ lại phòng sau khi kết thúc trận"
+                  title="Xác minh lại kết nối phòng, không bắt đầu trận."
+                  disabled={!browserOnline || canonicalSync?.state === "checking"}
+                  onClick={() => recoverPostReturn(false)}
+                >{!browserOnline ? "○ OFFLINE" : canonicalSync?.state === "checking" ? "↻ SYNC" : "↻ RETRY"}</button>
+              ) : <span className={styles.syncIndicator}
                 data-testid="room-sync-indicator" data-sync-state={roomSyncVisual}
                 role="status" aria-live="polite"
                 title={canonicalVerified ? "Trạng thái đồng bộ phòng đã xác minh" : canonicalSync?.message ?? "Trạng thái đồng bộ phòng"}
