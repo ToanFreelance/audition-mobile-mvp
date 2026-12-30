@@ -16,16 +16,17 @@
 .judgement-v2-fallback{
   display:block;min-height:100%;padding-inline:10px;
   font:italic 900 clamp(18px,7vw,38px)/1 Arial,sans-serif;
-  text-align:center;letter-spacing:-.035em;
-  -webkit-text-stroke:1px #321829;
+  text-align:center;letter-spacing:-.035em;white-space:nowrap;
+  -webkit-text-stroke:1px #211329;
+  text-shadow:0 2px 0 #100b23;
   paint-order:stroke fill;
 }
-.judgement-v2-fallback b{font:inherit;color:#ff86e9;}
-.judgement-v2.judgement-perfect{color:#ffd83a;}
-.judgement-v2.judgement-great{color:#a6f45b;}
-.judgement-v2.judgement-cool{color:#67dfff;}
-.judgement-v2.judgement-bad{color:#e78a62;}
-.judgement-v2.judgement-miss{color:#ff5d66;}
+.judgement-v2-fallback b{font:inherit;font-size:.74em;color:inherit;}
+.judgement-v2.judgement-perfect{color:#ffd537;}
+.judgement-v2.judgement-great{color:#9af047;}
+.judgement-v2.judgement-cool{color:#56ddf4;}
+.judgement-v2.judgement-bad{color:#ff995f;}
+.judgement-v2.judgement-miss{color:#ff495a;}
 @keyframes judgement-v2-pop{
   0%{opacity:0;transform:translate(-50%,-50%) scale(.94);}
   11%{opacity:1;transform:translate(-50%,-50%) scale(1.025);}

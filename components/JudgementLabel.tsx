@@ -24,11 +24,15 @@ export default function JudgementLabel({ judgement, perfectStreak }: JudgementLa
     } catch { setRendered(false); }
   },[judgement,perfectStreak]);
   const label=multiplier?word+" "+multiplier:word;
+  // Same color/weight and a width-bound fallback even for long genuine streaks.
+  const fallbackUnits=Math.max(1,word.length+(multiplier?multiplier.length*.72+.5:0));
+  const fallbackSize=`min(7vw, 38px, ${64/fallbackUnits}vw, ${340/fallbackUnits}px)`;
+
   return (
     <div className={"judgement judgement-v2 judgement-"+judgement} role="status" aria-live="polite" aria-label={label}>
       <canvas ref={canvasRef} className="judgement-v2-canvas" width={JUDGEMENT_CANVAS_WIDTH} height={JUDGEMENT_CANVAS_HEIGHT}
         aria-hidden="true" hidden={!rendered}/>
-      {!rendered&&<span className="judgement-v2-fallback" aria-hidden="true">{word}{multiplier&&<b> {multiplier}</b>}</span>}
+      {!rendered&&<span className="judgement-v2-fallback" style={{fontSize:fallbackSize}} aria-hidden="true">{word}{multiplier&&<b> {multiplier}</b>}</span>}
     </div>
   );
 }

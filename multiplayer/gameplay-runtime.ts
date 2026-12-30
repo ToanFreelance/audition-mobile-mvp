@@ -68,6 +68,11 @@ export type MultiplayerGameplaySnapshot = {
   stats: GameStats;
 };
 
+/** Identity of the command actually committed by the local gameplay view.
+ * A presentation guard only: it cannot select a turn or confer scoring authority. */
+export type VisibleGameplayInputTarget = Readonly<Pick<MultiplayerGameplaySnapshot,
+  "matchId" | "participantId" | "activeCommandTurn" | "activeCommandHash">>;
+
 export type MultiplayerGameplayCallbacks = {
   onJudgement?: (event: MultiplayerGameplayJudgementEvent) => void;
 };
@@ -228,9 +233,29 @@ class SharedGameplayInputRuntime {
     this.updateVisibility(now);
   }
 
-  handleDirection(direction: Direction) {
+  private acceptsVisibleInput(target: VisibleGameplayInputTarget | null | undefined) {
+    // No target is the existing deterministic/runtime caller contract. The
+    // view always supplies a committed visible target, or explicit null.
+    return target === undefined || (target !== null
+      && target.matchId === this.manifest.matchId && target.participantId === this.participantId
+      && target.activeCommandTurn === this.activeCommandTurn
+      && target.activeCommandHash === this.activeSharedTurn().commandHash);
+  }
+
+  handleVisibleDirection(direction: Direction, target: VisibleGameplayInputTarget | null) {
+    return this.consumeDirection(direction, target ?? null);
+  }
+
+  handleVisibleSpace(target: VisibleGameplayInputTarget | null): Judgement | null {
+    return this.consumeSpace(target ?? null);
+  }
+
+  handleDirection(direction: Direction) { return this.consumeDirection(direction, undefined); }
+
+  private consumeDirection(direction: Direction, target: VisibleGameplayInputTarget | null | undefined) {
     this.advance();
-    if (!this.started || this.audioEnded || !this.commandVisible || this.awaitingSpace) return false;
+    if (!this.started || this.audioEnded || !this.commandVisible || this.awaitingSpace
+        || !this.acceptsVisibleInput(target)) return false;
     const active = this.activeSharedTurn();
     const token = active.command[this.commandIndex];
     if (!token) return false;
@@ -244,9 +269,11 @@ class SharedGameplayInputRuntime {
     return true;
   }
 
-  handleSpace(): Judgement | null {
+  handleSpace(): Judgement | null { return this.consumeSpace(undefined); }
+
+  private consumeSpace(target: VisibleGameplayInputTarget | null | undefined): Judgement | null {
     this.advance();
-    if (!this.started || this.audioEnded || !this.commandVisible) return null;
+    if (!this.started || this.audioEnded || !this.commandVisible || !this.acceptsVisibleInput(target)) return null;
 
     const now = this.songTimeMs;
     const active = this.activeSharedTurn();

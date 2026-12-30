@@ -1,20 +1,19 @@
 import type { Judgement } from "../game/types";
 
-/** Golden 09 typography and ring; local and remote use the exact same painter.
- * No external font, image, canvas-per-frame or score calculation. */
+/** Golden Sport typography: the same transparent painter for the main player
+ * and every guest. No image/font fetch, particles or per-frame canvas work. */
 export const JUDGEMENT_CANVAS_WIDTH = 768;
 export const JUDGEMENT_CANVAS_HEIGHT = 192;
 export const REMOTE_JUDGEMENT_CANVAS_WIDTH = 384;
 export const REMOTE_JUDGEMENT_CANVAS_HEIGHT = 96;
 const palettes = {
-  perfect: { light: "#fff9b8", color: "#ffd83a", dark: "#ec9227", rim: "#fff087", edge: "#793619" },
-  great: { light: "#efffc3", color: "#a6f45b", dark: "#43b936", rim: "#a3ff67", edge: "#1e5d27" },
-  cool: { light: "#ecfeff", color: "#67dfff", dark: "#198edc", rim: "#79eaff", edge: "#164785" },
-  bad: { light: "#ffe6c2", color: "#e78a62", dark: "#a8442b", rim: "#ffac87", edge: "#67251f" },
-  miss: { light: "#fff1ec", color: "#ff5d66", dark: "#e32336", rim: "#ff6474", edge: "#70132f" },
+  perfect: { light: "#fff9c7", color: "#ffd537", dark: "#be6b12", rim: "#fff6d3" },
+  great: { light: "#ebffca", color: "#9af047", dark: "#287e18", rim: "#ecffd7" },
+  cool: { light: "#ddfbff", color: "#56ddf4", dark: "#146db9", rim: "#e4fbff" },
+  bad: { light: "#ffe4bd", color: "#ff995f", dark: "#963e2b", rim: "#ffe3cd" },
+  miss: { light: "#ffe0e1", color: "#ff495a", dark: "#a71734", rim: "#ffe6e8" },
 } as const;
-const multiplierPalette = { light: "#ffe8fc", color: "#ff74e6", dark: "#e12ab3", rim: "#ffc2f9", edge: "#802057" } as const;
-type Palette = { light: string; color: string; dark: string; rim: string; edge: string };
+type Palette = { light: string; color: string; dark: string; rim: string };
 
 export function judgementVisualText(judgement: Judgement, perfectStreak?: number) {
   const multiplier = judgement === "perfect" && typeof perfectStreak === "number" &&
@@ -22,54 +21,67 @@ export function judgementVisualText(judgement: Judgement, perfectStreak?: number
   return { word: judgement.toUpperCase(), multiplier };
 }
 
-const font = (size: number) => `italic 900 ${size}px "Arial Black", Arial, sans-serif`;
-/** One bounded drawing for an actual event. The caller alone controls expiry. */
+const font = (size: number) => `900 ${size}px "Arial Black", Arial, sans-serif`;
+// Font choice is system-local. Condense and skew the outline explicitly so a
+// device without Arial Black still retains the same sports-letter silhouette.
+const squeeze = .80, skew = -.15;
+const wordSize = 132, multiplierSize = 98;
+function glyphMetrics(ctx: CanvasRenderingContext2D, text: string, size: number) {
+  ctx.font=font(size);
+  const m=ctx.measureText(text);
+  const positive=(v:number|undefined,fallback:number)=>typeof v==="number"&&Number.isFinite(v)&&v>=0?v:fallback;
+  const ascent=positive(m.actualBoundingBoxAscent,size*.82)||size*.82;
+  const descent=positive(m.actualBoundingBoxDescent,size*.15);
+  const left=positive(m.actualBoundingBoxLeft,0);
+  const right=Math.max(positive(m.width,size),positive(m.actualBoundingBoxRight,0));
+  return {left,right,ascent,descent,width:left+right};
+}
+
+/** One bounded drawing for each actual event. The caller alone controls expiry.
+ * Original 4:1 geometry, alpha, label timing, actor anchor and streak authority
+ * are unchanged. Measurement fits every accepted integer streak as text. */
 export function paintJudgementVisual(ctx: CanvasRenderingContext2D, judgement: Judgement, perfectStreak?: number) {
-  const width = ctx.canvas.width, height = ctx.canvas.height;
-  if (!width || !height) return;
-  const palette = palettes[judgement], { word, multiplier } = judgementVisualText(judgement, perfectStreak);
+  const width=ctx.canvas.width,height=ctx.canvas.height;
+  if(!width||!height)return;
+  const palette=palettes[judgement],{word,multiplier}=judgementVisualText(judgement,perfectStreak);
   ctx.save();
   try {
     ctx.clearRect(0,0,width,height);
-    ctx.scale(width / JUDGEMENT_CANVAS_WIDTH, height / JUDGEMENT_CANVAS_HEIGHT);
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-    // A narrow, transparent elliptical neon accent instead of a large painted backdrop.
-    const ring = ctx.createLinearGradient(44,152,724,36);
-    ring.addColorStop(0,palette.rim); ring.addColorStop(.26,palette.color);
-    ring.addColorStop(.57,palette.light); ring.addColorStop(.9,palette.color); ring.addColorStop(1,palette.rim);
-    ctx.strokeStyle=ring; ctx.shadowColor=palette.rim; ctx.shadowBlur=10; ctx.lineWidth=3.6;
-    ctx.beginPath();ctx.ellipse(384,101,332,69,-.085,0,Math.PI*2);ctx.stroke();
-    ctx.shadowBlur=0;
-    const sparkle=(x:number,y:number,r:number)=>{
-      ctx.fillStyle=palette.light;ctx.beginPath();
-      ctx.moveTo(x,y-r);ctx.lineTo(x+r*.24,y-r*.21);ctx.lineTo(x+r,y);
-      ctx.lineTo(x+r*.24,y+r*.21);ctx.lineTo(x,y+r);ctx.lineTo(x-r*.24,y+r*.21);
-      ctx.lineTo(x-r,y);ctx.lineTo(x-r*.24,y-r*.21);ctx.closePath();ctx.fill();
+    ctx.scale(width/JUDGEMENT_CANVAS_WIDTH,height/JUDGEMENT_CANVAS_HEIGHT);
+    ctx.textAlign="left";ctx.textBaseline="alphabetic";
+    ctx.lineCap="round";ctx.lineJoin="round";ctx.shadowBlur=0;
+    const w=glyphMetrics(ctx,word,wordSize),m=multiplier?glyphMetrics(ctx,multiplier,multiplierSize):null;
+    const gap=m?17:0,groupWidth=w.width+gap+(m?.width??0);
+    const ascent=Math.max(w.ascent,m?.ascent??0),descent=Math.max(w.descent,m?.descent??0);
+    const heightInk=ascent+descent;
+    // Include explicit shear overhang, thick outline and short extruded shadow.
+    // Keep them inside the existing local/remote packed rectangle.
+    const fitted=Math.min(1, (JUDGEMENT_CANVAS_WIDTH-68)/Math.max(1,squeeze*groupWidth+Math.abs(skew)*heightInk),
+      (JUDGEMENT_CANVAS_HEIGHT-36)/Math.max(1,heightInk));
+    const logicalWidth=squeeze*groupWidth+Math.abs(skew)*heightInk;
+    const centerX=JUDGEMENT_CANVAS_WIDTH/2;
+    const baseline=(JUDGEMENT_CANVAS_HEIGHT-heightInk*fitted)/2+ascent*fitted-3;
+    ctx.translate(centerX-logicalWidth*fitted/2+Math.abs(skew)*descent*fitted,baseline);
+    ctx.scale(fitted,fitted);
+    ctx.transform(squeeze,0,skew,1,0,0);
+    const draw=(text:string,size:number,x:number,metrics:ReturnType<typeof glyphMetrics>)=>{
+      ctx.font=font(size);
+      // Compact depth plus a crisp, light outline: no enclosing ellipse/glow.
+      ctx.strokeStyle="#100b23";ctx.lineWidth=Math.max(7,size*.12);
+      ctx.fillStyle="#100b23";
+      ctx.strokeText(text,x+3,7);ctx.fillText(text,x+3,7);
+      ctx.strokeStyle="#211329";ctx.lineWidth=Math.max(6,size*.10);
+      ctx.strokeText(text,x,0);
+      ctx.strokeStyle=palette.rim;ctx.lineWidth=Math.max(2,size*.065);
+      ctx.strokeText(text,x,0);
+      const fill=ctx.createLinearGradient(0,-metrics.ascent,0,metrics.descent);
+      fill.addColorStop(0,palette.light);fill.addColorStop(.40,palette.color);fill.addColorStop(1,palette.dark);
+      ctx.strokeStyle=fill;ctx.lineWidth=Math.max(1.5,size*.023);ctx.strokeText(text,x,0);
+      ctx.fillStyle=fill;ctx.fillText(text,x,0);
     };
-    sparkle(76,45,12);sparkle(690,48,9);sparkle(658,151,7);
-    const wordSize=102, multiplierSize=98, gap=multiplier ? 16 : 0, available=638;
-    ctx.font=font(wordSize);const nominalWord=ctx.measureText(word).width;
-    ctx.font=font(multiplierSize);const nominalMultiplier=multiplier?ctx.measureText(multiplier).width:0;
-    const fitted=Math.min(1,(available-gap)/Math.max(1,nominalWord+nominalMultiplier));
-    const actualWord=wordSize*fitted,actualMultiplier=multiplierSize*fitted;
-    ctx.font=font(actualWord);const wordWidth=ctx.measureText(word).width;
-    ctx.font=font(actualMultiplier);const multiplierWidth=multiplier?ctx.measureText(multiplier).width:0;
-    const start=(JUDGEMENT_CANVAS_WIDTH-wordWidth-multiplierWidth-gap)/2;
-    const draw=(text:string,size:number,x:number,colors:Palette)=>{
-      ctx.font=font(size);ctx.textBaseline="alphabetic";ctx.textAlign="left";
-      ctx.strokeStyle=colors.edge;ctx.lineWidth=Math.max(3,size*.10);
-      ctx.strokeText(text,x,133);
-      ctx.strokeStyle=colors.rim;ctx.lineWidth=Math.max(1,size*.028);
-      ctx.strokeText(text,x,133);
-      const fill=ctx.createLinearGradient(0,133-size,0,135);
-      fill.addColorStop(0,colors.light);fill.addColorStop(.32,colors.color);
-      fill.addColorStop(.52,colors.light);fill.addColorStop(.57,colors.color);fill.addColorStop(1,colors.dark);
-      ctx.fillStyle=fill;ctx.fillText(text,x,133);
-    };
-    draw(word,actualWord,start,palette);
-    if(multiplier) draw(multiplier,actualMultiplier,start+wordWidth+gap,multiplierPalette);
-  } finally {ctx.restore();}
+    draw(word,wordSize,w.left,w);
+    if(m)draw(multiplier,multiplierSize,w.width+gap+m.left,m);
+  } finally { ctx.restore(); }
 }
 
 export type JudgementRect={x:number;y:number;w:number;h:number};

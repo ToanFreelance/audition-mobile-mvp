@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import NextImage from "next/image";
 import AuditionGauge from "../AuditionGauge";
 import GameCommandTokenVisual from "../GameCommandTokenVisual";
@@ -34,6 +34,7 @@ import type {
   MultiplayerGameplayJudgementEvent,
   MultiplayerGameplayRuntime,
   MultiplayerGameplaySnapshot,
+  VisibleGameplayInputTarget,
 } from "../../multiplayer/gameplay-runtime";
 import type { MatchManifest } from "../../multiplayer/types";
 import { localResultsAtEnd, rememberNaturalResultsEnd, sameLocalResultsScope,
@@ -328,7 +329,7 @@ export default function LiveMultiplayerGameplay(props: {
   const v1TerminalSentRef = useRef<string | null>(null);
   const [audioClockStalled, setAudioClockStalled] = useState(false);
   const [activeDirection, setActiveDirection] = useState<Direction | null>(null);
-  const [wrongDirection, setWrongDirection] = useState<Direction | null>(null);
+  const [wrongDirectionFeedback, setWrongDirectionFeedback] = useState<{target: VisibleGameplayInputTarget; direction: Direction} | null>(null);
   const [spacePressed, setSpacePressed] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const menuTriggerRef = useRef<HTMLButtonElement>(null);
@@ -348,7 +349,7 @@ export default function LiveMultiplayerGameplay(props: {
     menuOpen: boolean;
     audioEnded: boolean;
     diagnostics: boolean;
-  }>({ pressSpace: () => undefined, pressDirection: () => undefined, menuOpen: false, audioEnded: false, diagnostics: false });
+  } | null>(null);
 
   useEffect(() => { props.performanceDiagnostics?.hudCommitted(); });
   useEffect(() => {
@@ -827,6 +828,20 @@ export default function LiveMultiplayerGameplay(props: {
   );
   const arrowCommand = snapshot.commandVisible ? active.command : [];
   const finishCommandVisible = snapshot.commandVisible && active.isFinish;
+  // Capture only the command represented by this rendered view. The runtime
+  // advances independently and will compare this identity before consuming input.
+  const inputTarget: VisibleGameplayInputTarget | null = snapshot.started && !snapshot.audioEnded
+    && snapshot.commandVisible && snapshot.matchId === props.manifest.matchId
+    && snapshot.participantId === props.participantId && active.commandHash === snapshot.activeCommandHash
+    ? { matchId: snapshot.matchId, participantId: snapshot.participantId,
+        activeCommandTurn: snapshot.activeCommandTurn, activeCommandHash: snapshot.activeCommandHash }
+    : null;
+  const wrongDirection = wrongDirectionFeedback && inputTarget
+    && wrongDirectionFeedback.target.matchId === inputTarget.matchId
+    && wrongDirectionFeedback.target.participantId === inputTarget.participantId
+    && wrongDirectionFeedback.target.activeCommandTurn === inputTarget.activeCommandTurn
+    && wrongDirectionFeedback.target.activeCommandHash === inputTarget.activeCommandHash
+      ? wrongDirectionFeedback.direction : null;
   const nextArrow = arrowCommand[snapshot.completedDirections]?.requiredDirection ?? null;
   const audioInterrupted = Boolean(
     (props.audioContextState && props.audioContextState !== "running") || audioClockStalled,
@@ -841,8 +856,8 @@ export default function LiveMultiplayerGameplay(props: {
     setActiveDirection(direction);
     if (activeDirectionTimerRef.current !== null) window.clearTimeout(activeDirectionTimerRef.current);
     activeDirectionTimerRef.current = window.setTimeout(() => setActiveDirection(null), 110);
-    setWrongDirection(nextArrow && nextArrow !== direction ? direction : null);
-    props.runtime.handleDirection(direction);
+    setWrongDirectionFeedback(inputTarget && nextArrow && nextArrow !== direction ? {target: inputTarget, direction} : null);
+    props.runtime.handleVisibleDirection(direction, inputTarget);
   };
   const pressSpace = (eventTimeStamp?: number, kind: "keyboard" | "pointer" = "keyboard", enteredAtMs?: number) => {
     const diagnostics = props.performanceDiagnostics;
@@ -852,23 +867,30 @@ export default function LiveMultiplayerGameplay(props: {
     if (pressTimerRef.current !== null) window.clearTimeout(pressTimerRef.current);
     pressTimerRef.current = window.setTimeout(() => setSpacePressed(false), 110);
     diagnostics?.beginInput(eventTimeStamp, kind, props.transport.getCurrentTimeMs(), snapshot.activeTargetSpaceMs, handlerEntryMs);
-    const result = props.runtime.handleSpace();
+    const result = props.runtime.handleVisibleSpace(inputTarget);
     diagnostics?.endInput(result);
   };
 
-  keyboardInputRef.current = {
-    pressSpace, pressDirection, menuOpen, audioEnded: snapshot.audioEnded,
-    diagnostics: Boolean(props.performanceDiagnostics),
-  };
+  // Keyboard is a native listener, unlike the React pointer handlers. Publish
+  // the callback only after commit; abandoned/concurrent renders cannot replace
+  // the target that matches the currently committed arrows.
+  useLayoutEffect(() => {
+    keyboardInputRef.current = {
+      pressSpace, pressDirection, menuOpen, audioEnded: snapshot.audioEnded,
+      diagnostics: Boolean(props.performanceDiagnostics),
+    };
+    return () => { keyboardInputRef.current = null; };
+  });
   useEffect(() => {
     // Runtime snapshots may render every RAF. Never rebind a global listener
     // each frame just because HUD numbers/gauge changed.
     const onKey = (event: KeyboardEvent) => {
-      const handlerEntryMs = keyboardInputRef.current.diagnostics ? performance.now() : undefined;
-      if (event.repeat || keyboardInputRef.current.menuOpen || keyboardInputRef.current.audioEnded) return;
+      const committed = keyboardInputRef.current;
+      if (!committed || event.repeat || committed.menuOpen || committed.audioEnded) return;
+      const handlerEntryMs = committed.diagnostics ? performance.now() : undefined;
       if (event.code === "Space") {
         event.preventDefault();
-        keyboardInputRef.current.pressSpace(event.timeStamp, "keyboard", handlerEntryMs);
+        committed.pressSpace(event.timeStamp, "keyboard", handlerEntryMs);
         return;
       }
       const map: Record<string, Direction> = {
@@ -877,7 +899,7 @@ export default function LiveMultiplayerGameplay(props: {
       const direction = map[event.code];
       if (direction) {
         event.preventDefault();
-        keyboardInputRef.current.pressDirection(direction);
+        committed.pressDirection(direction);
       }
     };
     window.addEventListener("keydown", onKey);
