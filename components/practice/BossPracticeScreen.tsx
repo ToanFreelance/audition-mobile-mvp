@@ -17,7 +17,7 @@ import { renderedArrowDirection } from "../../game/solo-easy";
 import type { Direction } from "../../game/types";
 import { configureSharedPlaybackSession, createWebAudioContext, primeReviewedAudioContext,
   verifyReviewedAudioGestureClock, WebAudioTransport } from "../../game/web-audio-transport";
-import { BOSS_PRACTICE_REVIEWED_AUDIO, BOSS_PRACTICE_STAGE_ID, prepareBossPracticeContent } from "./boss-practice-content";
+import { BOSS_PRACTICE_REVIEWED_AUDIO, BOSS_PRACTICE_STAGE_ID, prepareBossPracticeContent, runBossPreparationStep, BOSS_PREPARATION_STEP_LABELS, type BossPreparationStep } from "./boss-practice-content";
 import styles from "../multiplayer/LiveMultiplayerGameplay.module.css";
 import practiceStyles from "./BossPracticeScreen.module.css";
 
@@ -36,10 +36,12 @@ export default function BossPracticeScreen(){
 
 function PracticeLifetime(){
   const [attempt,setAttempt]=useState(0),[phase,setPhase]=useState<Phase>("loading"),[content,setContent]=useState<Content|null>(null);
+  const [step,setStep]=useState<BossPreparationStep>("profile");
   const [error,setError]=useState(""),[scene,setScene]=useState<"loading"|"ready"|"unavailable">("loading");
   const [snapshots,setSnapshots]=useState<Snapshots|null>(null),[result,setResult]=useState<BossPracticeResult|null>(null);
   const [humanEvent,setHumanEvent]=useState<CharacterPresentationEvent|null>(null),[stall,setStall]=useState(false);
   const generation=useRef(0),runRef=useRef<OwnedRun|null>(null),starting=useRef(false),routeActive=useRef(false);
+  const prepareAbort=useRef<AbortController|null>(null);
   const bossDispatch=useRef<((id:string,event:CharacterPresentationEvent)=>void)|null>(null);
   const cleanup=useCallback(()=>{
     starting.current=false;
@@ -52,20 +54,22 @@ function PracticeLifetime(){
   },[]);
   useEffect(()=>{
     const id=++generation.current;let active=true,pageHidden=false;routeActive.current=true;
+    const controller=new AbortController();prepareAbort.current=controller;
     const current=()=>active&&routeActive.current&&generation.current===id;
-    setPhase("loading");setContent(null);setError("");setScene("loading");setSnapshots(null);setResult(null);setHumanEvent(null);setStall(false);
+    setStep("profile");setPhase("loading");setContent(null);setError("");setScene("loading");setSnapshots(null);setResult(null);setHumanEvent(null);setStall(false);
     void (async()=>{
       try{
-        const own=await resolveWaitingRoomIdentity();
+        const onStep=(next:BossPreparationStep)=>{if(current())setStep(next);};
+        const own=await runBossPreparationStep("profile",controller.signal,resolveWaitingRoomIdentity,onStep);
         if(!current())return;
         if(own.kind!=="account"){window.location.replace("/auth?next="+encodeURIComponent("/practice/boss"));return;}
         if(!own.identity)throw Error("Hãy tạo nhân vật trước khi luyện tập.");
-        const next=await prepareBossPracticeContent(own.identity);
+        const next=await prepareBossPracticeContent(own.identity,controller.signal,onStep);
         if(!current())return;
         setContent(next);setPhase("ready");
       }catch(cause){if(current()){setError(cause instanceof Error?cause.message:"Không chuẩn bị được luyện tập.");setPhase("error");}}
     })();
-    const pagehide=()=>{pageHidden=true;active=false;routeActive.current=false;sceneScope.current=null;generation.current++;cleanup();};
+    const pagehide=()=>{pageHidden=true;controller.abort();active=false;routeActive.current=false;sceneScope.current=null;generation.current++;cleanup();};
     const pageshow=()=>{
       if(!pageHidden)return;
       pageHidden=false;
@@ -78,10 +82,22 @@ function PracticeLifetime(){
       active=false;routeActive.current=false;generation.current++;cleanup();setError("Luyện tập bị gián đoạn khi rời màn hình. Hãy bắt đầu lại.");setPhase("error");
     };
     window.addEventListener("pagehide",pagehide);window.addEventListener("pageshow",pageshow);document.addEventListener("visibilitychange",visibility);
-    return()=>{active=false;routeActive.current=false;generation.current++;window.removeEventListener("pagehide",pagehide);window.removeEventListener("pageshow",pageshow);document.removeEventListener("visibilitychange",visibility);cleanup();};
+    return()=>{controller.abort();if(prepareAbort.current===controller)prepareAbort.current=null;active=false;routeActive.current=false;generation.current++;window.removeEventListener("pagehide",pagehide);window.removeEventListener("pageshow",pageshow);document.removeEventListener("visibilitychange",visibility);cleanup();};
   },[attempt,cleanup]);
   const ensemble=useMemo(()=>content?resolveBossPracticeEnsemble(content.manifest,"practice-human"):null,[content]);
   const sceneScope=useRef<string|null>(null);sceneScope.current=content?.manifest.matchId??null;
+  useEffect(()=>{
+    if(phase!=="ready"||scene!=="loading"||!content)return;
+    const id=generation.current,scope=content.manifest.matchId;
+    const timer=setTimeout(()=>{
+      if(routeActive.current&&generation.current===id&&sceneScope.current===scope){
+        // Never pretend 3D ready on a timeout. An explicit failed scene is
+        // still handled by the existing truthful non-3D practice fallback.
+        sceneScope.current=null;routeActive.current=false;setError("Quá thời gian tải sân khấu và hai nhân vật. Hãy thử lại.");setPhase("error");
+      }
+    },90_000);
+    return()=>clearTimeout(timer);
+  },[phase,scene,content]);
   const getSongTimeMs=useCallback(()=>runRef.current?.transport?.getCurrentTimeMs()??0,[]);
   const start=async()=>{
     if(!routeActive.current||starting.current||runRef.current||phase!=="ready"||!content||scene==="loading"||
@@ -155,9 +171,9 @@ function PracticeLifetime(){
     };
     window.addEventListener("keydown",onKey);return()=>window.removeEventListener("keydown",onKey);
   },[]);
-  const back=()=>{routeActive.current=false;sceneScope.current=null;generation.current++;cleanup();window.location.replace("/rooms");};
-  const replay=()=>{routeActive.current=false;sceneScope.current=null;generation.current++;cleanup();setContent(null);setPhase("loading");setAttempt(x=>x+1);};
-  if(phase==="loading")return <main className={practiceStyles.loading}><section className={practiceStyles.loadingCard}><strong role="status">Đang chuẩn bị luyện tập AI Boss…</strong><p>Đang kiểm tra bài nhạc và hai nhân vật.</p><button onClick={back}>Về danh sách phòng</button></section></main>;
+  const back=()=>{prepareAbort.current?.abort();routeActive.current=false;sceneScope.current=null;generation.current++;cleanup();window.location.replace("/rooms");};
+  const replay=()=>{prepareAbort.current?.abort();routeActive.current=false;sceneScope.current=null;generation.current++;cleanup();setContent(null);setPhase("loading");setAttempt(x=>x+1);};
+  if(phase==="loading")return <main className={practiceStyles.loading}><section className={practiceStyles.loadingCard}><strong role="status">Đang chuẩn bị luyện tập AI Boss…</strong><p>{BOSS_PREPARATION_STEP_LABELS[step]}…</p><button onClick={back}>Về danh sách phòng</button></section></main>;
   if(!content||!ensemble||ensemble.error||phase==="error")return <main className={practiceStyles.shell}>
     <h1>Luyện tập · AI Boss</h1><p role="alert">{error||ensemble?.error||"Không thể tải luyện tập."}</p>
     <button onClick={replay}>Thử lại</button><button onClick={back}>Về danh sách phòng</button></main>;
@@ -174,7 +190,7 @@ function PracticeLifetime(){
           getSongTimeMs={getSongTimeMs} bpm={content.manifest.gameplay.bpmExact}
           isPlaying={phase==="playing"} matchCameraMode="auto" cameraPreset="center" skipIntroCamera
           cinematicMatchId={content.manifest.matchId}
-          onPresentationReady={()=>{if(sceneScope.current===content.manifest.matchId)setScene(previous=>previous==="unavailable"?previous:"ready");}} onPresentationFailure={()=>{if(sceneScope.current===content.manifest.matchId)setScene("unavailable");}}/>
+          onPresentationReady={()=>{if(routeActive.current&&sceneScope.current===content.manifest.matchId)setScene(previous=>previous==="unavailable"?previous:"ready");}} onPresentationFailure={()=>{if(routeActive.current&&sceneScope.current===content.manifest.matchId)setScene("unavailable");}}/>
       </div>
       <div className={practiceStyles.top}>
         <strong>Luyện tập · AI Boss</strong><span>Flying Temple · {fmt(human?.songTimeMs??0)} / {fmt(BOSS_PRACTICE_REVIEWED_AUDIO.durationMs)}</span>

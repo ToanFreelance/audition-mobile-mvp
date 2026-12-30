@@ -16,17 +16,17 @@ export type WaitingRoomIdentity = {
  * Waiting Room MUST resolve that same identity instead of reading the
  * legacy guest-only localStorage identity (which caused Creator redirects).
  */
-export async function resolveWaitingRoomIdentity(): Promise<WaitingRoomIdentity> {
+export async function resolveWaitingRoomIdentity(signal?: AbortSignal): Promise<WaitingRoomIdentity> {
   // This own-profile endpoint already verifies the account session and
   // returns the owner ID from that same server-authorized session.
   const response = await fetch("/api/account/character", {
-    credentials: "same-origin", cache: "no-store",
+    credentials: "same-origin", cache: "no-store", signal,
   });
   if (response.status === 401) {
     // Preserve the existing signed-out/cookie-clear distinction. An
     // authenticated reply after a denied profile must never mint identity.
     const authResponse = await fetch("/api/auth", {
-      credentials: "same-origin", cache: "no-store",
+      credentials: "same-origin", cache: "no-store", signal,
     });
     if (!authResponse.ok) throw new Error("Không thể kiểm tra phiên tài khoản.");
     const auth = await authResponse.json() as { authenticated?: boolean; user?: unknown } | null;

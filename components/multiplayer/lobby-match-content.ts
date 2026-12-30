@@ -124,11 +124,12 @@ export async function prepareLobbyMatchFreezeInput(input: {
   songId: string;
   containsM3?: boolean;
   serverOwnsSeed?: boolean;
+  signal?: AbortSignal;
 }): Promise<LobbyMatchFreezeInput> {
   // Independent lightweight authoritative metadata reads; neither waits
   // for the other's network round trip. No use of speculative metadata.
   const [music, publishedIdentity] = await Promise.all([
-    fetchPlayableMusicConfig(input.songId),
+    fetchPlayableMusicConfig(input.songId, input.signal),
     loadPublishedDanceReleaseIdentity(),
   ]);
 
@@ -318,9 +319,9 @@ export function resolveFrozenLobbyMusic(manifest: MatchManifest): Promise<MusicC
   return task;
 }
 
-async function verifyFrozenLobbyMusic(manifest: MatchManifest) {
+async function verifyFrozenLobbyMusic(manifest: MatchManifest, signal?: AbortSignal) {
   let unique=false;
-  const music = await fetchPlayableMusicConfig(manifest.content.songId,undefined,
+  const music = await fetchPlayableMusicConfig(manifest.content.songId,signal,
     WAITING_REVIEWED_AUDIO_CLIENT_ENABLED?(value=>{unique=value;}):undefined);
   const audioIdentity = {
     songId: music.id,
@@ -353,6 +354,37 @@ async function verifyFrozenLobbyMusic(manifest: MatchManifest) {
     throw new Error("Frozen gameplay timing no longer matches the MatchManifest.");
   }
   if (unique) frozenUniqueLobbyMusic.set(music,manifest.content.songId);
+  return music;
+}
+
+/**
+ * Isolated local Boss practice: verify the same frozen music and published
+ * release identity, but let the actual Stage3D actors own wardrobe/rig/base
+ * animation acquisition. No duplicate serial byte preloader, no LOADED
+ * receipt or change to the canonical multiplayer resource gate.
+ */
+export async function verifyFrozenBossPracticeContent(manifest: MatchManifest, signal: AbortSignal) {
+  if (manifest.gameplay.modeId !== "boss-practice" ||
+      !manifest.roomId.startsWith("local-practice-") ||
+      manifest.content.characterRuntimeVersion !== M3_STAGE3D_RUNTIME_VERSION ||
+      manifest.participants.length !== 2 ||
+      !manifest.participants.every(p => isM3CatalogAvatar(p.avatar))) {
+    throw new Error("Invalid local Boss practice content.");
+  }
+  const checkCurrent = () => {
+    if (signal.aborted) throw new Error("Đã hủy chuẩn bị luyện tập.");
+  };
+  checkCurrent();
+  const [music, published] = await Promise.all([
+    verifyFrozenLobbyMusic(manifest, signal),
+    manifest.content.animationReleaseVersion > 0
+      ? loadPublishedDanceRelease(false, manifest.content.animationReleaseVersion, manifest.content.animationReleaseHash)
+      : Promise.resolve(null),
+  ]);
+  checkCurrent();
+  const identity = await frozenContentIdentity(music, published, M3_STAGE3D_RUNTIME_VERSION);
+  checkCurrent();
+  assertFrozenContent(manifest, identity);
   return music;
 }
 

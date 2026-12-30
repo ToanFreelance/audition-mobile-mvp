@@ -5,7 +5,7 @@ import { getCharacterCatalogEntry } from "../character/character-catalog";
 import { defaultM3CreatorOutfit } from "../character/m3-creator-outfits";
 import { parseM3LobbyAppearance } from "../character/m3-lobby-appearance";
 import { resolveBossPracticeEnsemble } from "../character/gameplay-ensemble";
-import { prepareLobbyMatchFreezeInput, resolveFrozenLobbyMusic, isUniqueFreshFrozenLobbyMusic, preloadFrozenLobbyMatch } from "../multiplayer/lobby-match-content";
+import { prepareLobbyMatchFreezeInput, isUniqueFreshFrozenLobbyMusic, verifyFrozenBossPracticeContent } from "../multiplayer/lobby-match-content";
 import type { LobbyMatchFreezeInput } from "../../multiplayer/lobby-match-freeze";
 import type { MatchManifest } from "../../multiplayer/types";
 import { BOSS_PRACTICE_MODE, freezeLocalBossPracticeManifest } from "../../multiplayer/boss-practice-contract";
@@ -56,18 +56,57 @@ export function buildBossPracticeManifest(identity: EntryIdentity, freeze: Lobby
   return manifest;
 }
 
-/** Metadata only, no audio context or playback. Must be tied to current authenticated route lifetime. */
-export async function prepareBossPracticeContent(identity: EntryIdentity) {
+export type BossPreparationStep = "profile" | "metadata" | "reviewed-content";
+const STEP_LABELS: Record<BossPreparationStep,string> = {
+  profile:"Kiểm tra tài khoản và nhân vật",
+  metadata:"Kiểm tra danh mục bài nhạc",
+  "reviewed-content":"Xác minh bài nhạc và phiên bản animation",
+};
+export const BOSS_PREPARATION_STEP_LABELS = STEP_LABELS;
+const STEP_TIMEOUT_MS: Record<BossPreparationStep,number> = {
+  profile:15_000,metadata:20_000,"reviewed-content":45_000,
+};
+
+/** Bounded route-owned wait: abort fetch/body where supported. A nonabortable
+ * shared native release request may finish, but cannot continue this attempt.
+ */
+export async function runBossPreparationStep<T>(step:BossPreparationStep,parent:AbortSignal,
+  work:(signal:AbortSignal)=>Promise<T>,onStep:(step:BossPreparationStep)=>void):Promise<T> {
+  if(parent.aborted)throw Error("Đã hủy chuẩn bị luyện tập.");
+  onStep(step);
+  const child=new AbortController();
+  let timer:ReturnType<typeof setTimeout>|undefined;
+  let rejectWait:(cause:Error)=>void=()=>{};
+  const cancellation=new Promise<never>((_,reject)=>{rejectWait=reject;});
+  const cancel=()=>{rejectWait(Error("Đã hủy chuẩn bị luyện tập."));child.abort();};
+  parent.addEventListener("abort",cancel,{once:true});
+  timer=setTimeout(()=>{rejectWait(Error(STEP_LABELS[step]+" quá thời gian. Hãy thử lại."));child.abort();},STEP_TIMEOUT_MS[step]);
+  try {
+    const result=await Promise.race([Promise.resolve().then(()=>{
+      if(child.signal.aborted)throw Error("Đã hủy chuẩn bị luyện tập.");
+      return work(child.signal);
+    }),cancellation]);
+    if(parent.aborted||child.signal.aborted)throw Error("Đã hủy chuẩn bị luyện tập.");
+    return result;
+  }finally{
+    if(timer!==undefined)clearTimeout(timer);
+    parent.removeEventListener("abort",cancel);
+  }
+}
+
+/** Metadata and frozen release only. Actual scene is the single owner of
+ * selected wardrobe/retarget/base animations, with real readiness callbacks.
+ * Reviewed audio bytes/hash/duration/decode remain mandatory at user START.
+ */
+export async function prepareBossPracticeContent(identity: EntryIdentity, signal:AbortSignal,
+  onStep:(step:BossPreparationStep)=>void) {
   const nonce=crypto.randomUUID();
-  const freeze=await prepareLobbyMatchFreezeInput({roomId:"local-practice-"+nonce,roomRevision:0,
-    songId:BOSS_PRACTICE_SONG_ID,containsM3:true});
+  const freeze=await runBossPreparationStep("metadata",signal,child=>prepareLobbyMatchFreezeInput({
+    roomId:"local-practice-"+nonce,roomRevision:0,songId:BOSS_PRACTICE_SONG_ID,containsM3:true,signal:child
+  }),onStep);
   const manifest=buildBossPracticeManifest(identity,freeze,nonce);
-  // Both read the exact same frozen identity concurrently; the existing
-  // frozen-music helper coalesces that in-flight request. This branch warms
-  // presentation resources only; reviewed audio bytes/decode still required.
-  const [music,readiness]=await Promise.all([resolveFrozenLobbyMusic(manifest),preloadFrozenLobbyMatch(manifest,"reviewed-mounted")]);
-  if(readiness.characterReadiness!=="ready"||readiness.animationReadiness!=="ready")
-    throw Error("Tài nguyên nhân vật/animation chưa sẵn sàng.");
+  const music=await runBossPreparationStep("reviewed-content",signal,
+    child=>verifyFrozenBossPracticeContent(manifest,child),onStep);
   if(!isUniqueFreshFrozenLobbyMusic(music,BOSS_PRACTICE_SONG_ID)||
     music.durationMs!==policy.reviewedAudio.durationMs)
       throw Error("Bài luyện tập không còn khớp danh mục đã xác minh.");
