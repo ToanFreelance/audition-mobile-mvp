@@ -43,7 +43,7 @@ export function stampReviewedScoringAtStart(next:RoomState,policy:unknown,metada
  if(policy===null)return next; // OFF/V1 historical path, unchanged
  if(!SCORING_V2_SERVER_IMPLEMENTATION_RELEASED||!approvedPolicy(policy)||!verifyMetadata(metadata,policy)
   ||!b.reviewedAudio||!matchesReviewedScoringPolicy(b.manifest,b.reviewedAudio,boss?
-    (REVIEWED_BOSS_SCORING_POLICIES_V2.find(p=>p.songId===policy.songId)??policy):policy)
+    (REVIEWED_BOSS_SCORING_POLICIES_V2.find(p=>p.songId===policy.songId&&p.configVersion===policy.configVersion&&p.configHash===policy.configHash)??policy):policy)
   ||!isV2WirePreflightEligible(b.manifest,b.reviewedAudio))throw Error("Reviewed scoring policy unavailable.");
  const manifest=Object.freeze({...b.manifest,gameplay:Object.freeze({...b.manifest.gameplay,scoringVersion:"danceup-scoring-v2"})});
  // Only this reviewed mounted V2 allocator chooses the longer immutable

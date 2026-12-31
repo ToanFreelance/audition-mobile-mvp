@@ -5,6 +5,28 @@ export const SOLO_SEQUENCE_COUNTS = [1, 2, 3, 4, 5, 6, 6, 6, 6] as const;
 // Each value is the total global-turn budget for its level. Command length is
 // independent from that budget; hidden and penalty turns consume it too.
 export const SOLO_COMMAND_LENGTHS = [1, 2, 3, 4, 5, 6, 7, 8, 9] as const;
+
+// Golden Gameplay V15 removes the old shared pre-Finish slot. Keep the
+// historical/default Solo settings unchanged for old frozen matches.
+export const GOLDEN_V15_CONFIG_VERSION = "solo-easy-locked-v2";
+export const GOLDEN_V15_CONFIG_HASH = "sha256:c8c03c4b61fb9ee93eb62a3231713650c884d45c11ac7fb988eac950246ce729";
+export const GOLDEN_V15_SEQUENCE_COUNTS = [1, 2, 3, 4, 5, 6, 6, 6, 5] as const;
+
+/** A new cadence must carry the exact new frozen config identity and shape. */
+export function isGoldenV15Cadence(config: {
+  configVersion: string; configHash: string;
+  sequenceCounts: readonly number[]; commandLengths: readonly number[]; finishRestTurns: number;
+}): boolean {
+  const sameList = (actual: readonly number[], expected: readonly number[]) => Array.isArray(actual)
+    && actual.length === expected.length && expected.every((value, i) => actual[i] === value);
+  const version = config.configVersion === GOLDEN_V15_CONFIG_VERSION;
+  const hash = config.configHash === GOLDEN_V15_CONFIG_HASH;
+  const counts = sameList(config.sequenceCounts, GOLDEN_V15_SEQUENCE_COUNTS);
+  if (!version && !hash && !counts) return false;
+  if (!version || !hash || !counts || !sameList(config.commandLengths, SOLO_COMMAND_LENGTHS)
+      || config.finishRestTurns !== 4) throw new Error("Invalid Golden V15 frozen cadence.");
+  return true;
+}
 export const ENDING_RESERVE_TURNS = 2;
 export type SoloSettings = {
   sequenceCounts: readonly number[];

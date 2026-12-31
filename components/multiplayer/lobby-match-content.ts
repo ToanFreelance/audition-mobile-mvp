@@ -1,6 +1,6 @@
 "use client";
 
-import { DEFAULT_SOLO_SETTINGS } from "../../game/solo-easy";
+import { DEFAULT_SOLO_SETTINGS, GOLDEN_V15_CONFIG_VERSION, GOLDEN_V15_SEQUENCE_COUNTS, isGoldenV15Cadence } from "../../game/solo-easy";
 import {
   isPlayableMusicConfig,
   type MusicConfig,
@@ -28,7 +28,8 @@ import type { PresentationResourceReadiness } from "../../multiplayer/match-star
 import { selectLobbyMusicConfig } from "../../multiplayer/lobby-song-config";
 import { WAITING_REVIEWED_AUDIO_CLIENT_ENABLED } from "../../multiplayer/waiting-reviewed-audio-contract";
 
-const GAMEPLAY_CONFIG_VERSION = "solo-easy-locked-v1";
+const LEGACY_GAMEPLAY_CONFIG_VERSION = "solo-easy-locked-v1";
+const GAMEPLAY_CONFIG_VERSION = GOLDEN_V15_CONFIG_VERSION;
 const QA_PINNED_RELEASE_WARMUP = process.env.NEXT_PUBLIC_VERCEL_ENV === "preview"
   && process.env.NEXT_PUBLIC_VERCEL_GIT_COMMIT_REF === "pc1-preview/dm37-qa-b920bc8"
   && process.env.NEXT_PUBLIC_VERCEL_GIT_REPO_ID === "1346275720";
@@ -157,7 +158,7 @@ export async function prepareLobbyMatchFreezeInput(input: {
       };
   const gameplayIdentity = {
     version: GAMEPLAY_CONFIG_VERSION,
-    sequenceCounts: DEFAULT_SOLO_SETTINGS.sequenceCounts,
+    sequenceCounts: GOLDEN_V15_SEQUENCE_COUNTS,
     commandLengths: DEFAULT_SOLO_SETTINGS.commandLengths,
     finishRestTurns: DEFAULT_SOLO_SETTINGS.finishRestTurns,
   };
@@ -182,7 +183,7 @@ export async function prepareLobbyMatchFreezeInput(input: {
     seed: input.serverOwnsSeed ? 0 : generateLobbyMatchSeed(),
     bpmExact: music.BPM_exact as number,
     spaceStartMs: music.spaceStartMs,
-    sequenceCounts: DEFAULT_SOLO_SETTINGS.sequenceCounts,
+    sequenceCounts: GOLDEN_V15_SEQUENCE_COUNTS,
     commandLengths: DEFAULT_SOLO_SETTINGS.commandLengths,
     finishRestTurns: DEFAULT_SOLO_SETTINGS.finishRestTurns,
   };
@@ -233,6 +234,7 @@ async function frozenContentIdentity(
   music: MusicConfig,
   published: Awaited<ReturnType<typeof loadPublishedDanceRelease>>,
   characterRuntimeVersion: string,
+  gameplay: MatchManifest["gameplay"],
 ) {
   const audioIdentity = {
     songId: music.id,
@@ -256,9 +258,13 @@ async function frozenContentIdentity(
         releaseVersion: 0,
         fallback: "built-in-human-animation-library",
       };
+  // Verify the frozen identity, not the current START default. Existing
+  // legacy matches retain their original config and new matches require V15.
+  const golden = isGoldenV15Cadence(gameplay);
+  const version = golden ? GAMEPLAY_CONFIG_VERSION : LEGACY_GAMEPLAY_CONFIG_VERSION;
   const gameplayIdentity = {
-    version: GAMEPLAY_CONFIG_VERSION,
-    sequenceCounts: DEFAULT_SOLO_SETTINGS.sequenceCounts,
+    version,
+    sequenceCounts: golden ? GOLDEN_V15_SEQUENCE_COUNTS : DEFAULT_SOLO_SETTINGS.sequenceCounts,
     commandLengths: DEFAULT_SOLO_SETTINGS.commandLengths,
     finishRestTurns: DEFAULT_SOLO_SETTINGS.finishRestTurns,
   };
@@ -271,7 +277,7 @@ async function frozenContentIdentity(
     characterRuntimeVersion,
     animationReleaseVersion: published?.info.releaseVersion ?? 0,
     animationReleaseHash: await sha256(animationIdentity),
-    gameplayConfigVersion: GAMEPLAY_CONFIG_VERSION,
+    gameplayConfigVersion: version,
     gameplayConfigHash: await sha256(gameplayIdentity),
   };
 }
@@ -382,7 +388,7 @@ export async function verifyFrozenBossPracticeContent(manifest: MatchManifest, s
       : Promise.resolve(null),
   ]);
   checkCurrent();
-  const identity = await frozenContentIdentity(music, published, M3_STAGE3D_RUNTIME_VERSION);
+  const identity = await frozenContentIdentity(music, published, M3_STAGE3D_RUNTIME_VERSION, manifest.gameplay);
   checkCurrent();
   assertFrozenContent(manifest, identity);
   return music;
@@ -428,7 +434,7 @@ export async function preloadFrozenLobbyMatch(
       : Promise.resolve(null),
   ]);
   await traceFrozenQa("identity", async () => {
-    const identity = await frozenContentIdentity(music, published, characterRuntimeVersion);
+    const identity = await frozenContentIdentity(music, published, characterRuntimeVersion, manifest.gameplay);
     assertFrozenContent(manifest, identity);
   });
   // The reviewed mounted caller already verified/decode-pinned this exact audio

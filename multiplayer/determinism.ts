@@ -1,4 +1,4 @@
-import { createArrowCommand, soloCycle, targetSpaceMs, type SoloSettings } from "../game/solo-easy";
+import { createArrowCommand, isGoldenV15Cadence, soloCycle, targetSpaceMs, type SoloSettings } from "../game/solo-easy";
 import type { ArrowToken } from "../game/types";
 import type { MatchManifest } from "./types";
 
@@ -36,6 +36,7 @@ export function deriveDeterministicSeed(matchSeed: number, absoluteTurn: number,
 }
 
 export function soloSettingsFromManifest(manifest: MatchManifest): SoloSettings {
+  isGoldenV15Cadence(manifest.gameplay);
   return {
     sequenceCounts: manifest.gameplay.sequenceCounts,
     commandLengths: manifest.gameplay.commandLengths,
@@ -53,9 +54,10 @@ export function sharedAppearanceAtTurn(manifest: MatchManifest, absoluteTurn: nu
   return repeatCycle[(absoluteTurn - firstCycle.length) % repeatCycle.length];
 }
 
-/** Reserve the existing last ordinary L9 slot; never move the Finish target. */
+/** Historical frozen cadence reserved the last ordinary L9 slot. V15 removes it. */
 export function isSharedPreFinishRestTurn(manifest: MatchManifest, absoluteTurn: number) {
   const appearance = sharedAppearanceAtTurn(manifest, absoluteTurn);
+  if (isGoldenV15Cadence(manifest.gameplay)) return false;
   return appearance.level === 9 && !appearance.isFinish
     && appearance.sequenceIndex === manifest.gameplay.sequenceCounts[8] - 2;
 }

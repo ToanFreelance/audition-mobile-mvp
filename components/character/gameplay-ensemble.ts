@@ -79,7 +79,7 @@ function resolveEnsemble(manifest: MatchManifest, localParticipantId: string, pr
   }
 }
 
-/** Slot zero is the front center. Seed purpose separate from shared commands. */
+/** Slot zero is the leader in the front row. Seed purpose separate from shared commands. */
 export function initialEnsembleOrder(ids: readonly string[], seed: number): string[] {
   const order = [...ids].sort();
   if (order.length > 1) {
@@ -100,15 +100,16 @@ export function updateEnsembleOrder(order: readonly string[], scores: EnsembleSc
   if (!best) return order;
   const next = [...order]; [next[0],next[best]]=[next[best],next[0]]; return next;
 }
-/** Slot zero stays the stage's front center. Frozen count selects the layout,
- * never the local account, current scores, connection state, or animated bones.
- * Even groups use staggered balanced rows around their horizontal envelope. */
+/** Center the group, not one account. Keep slot 0 in front; on paired
+ * fronts it is the right member. Rear row spread compensates perspective
+ * (~19.5 stage units to the camera), keeping projected gaps nearly equal.
+ * Five: three behind, two in the gaps. No camera or identity dependency. */
 const POSITIONS: Readonly<Record<number, readonly (readonly [number, number])[]>> = {
   1: [[0,0]],
-  2: [[0,0],[-1.65,-.45]],
-  3: [[0,0],[-1.5,-.65],[1.5,-.65]],
-  4: [[0,0],[-1.5,-.6],[1.5,-.6],[-2.8,-.9]],
-  5: [[0,0],[-1.5,-.65],[1.5,-.65],[-2.8,-1.2],[2.8,-1.2]],
+  2: [[1.22,0],[-1.22,0]],
+  3: [[0,0],[-1.95,-.95],[1.95,-.95]],
+  4: [[.871,0],[-.871,0],[2.7,-.7],[-2.7,-.7]],
+  5: [[1.331,0],[-1.331,0],[0,-1.1],[-2.8,-1.1],[2.8,-1.1]],
 };
 export function ensemblePosition(index: number, count = 5): readonly [number, number] {
   const positions = Number.isInteger(count) ? POSITIONS[count] : undefined;
@@ -117,7 +118,7 @@ export function ensemblePosition(index: number, count = 5): readonly [number, nu
 }
 
 /** Reframe the frozen group's horizontal envelope, WITHOUT translating
- * its front-center actor or changing the authored camera position/rail. */
+ * the formation or changing the authored camera position/rail. */
 export function ensembleCenterX(count: number): number {
   const positions = Number.isInteger(count) ? POSITIONS[count] : undefined;
   if (!positions) throw Error("Invalid ensemble formation count.");

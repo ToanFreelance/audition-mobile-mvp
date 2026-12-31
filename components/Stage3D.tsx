@@ -863,7 +863,10 @@ export default function Stage3D({
           const ctx = canvas.getContext("2d");
           if (!ctx) return;
           const texture = new THREE.CanvasTexture(canvas);
-          const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, transparent:true, depthTest:false, depthWrite:false }));
+          // The shared painter emits display sRGB colors, like the main DOM canvas.
+          // Keep UI artwork out of the stage lighting/tone-mapping pipeline.
+          texture.colorSpace = THREE.SRGBColorSpace;
+          const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, transparent:true, depthTest:false, depthWrite:false, toneMapped:false, fog:false }));
           sprite.renderOrder=101;
           sprite.scale.set(1.9,.475,1); sprite.visible=false;
           stage.add(sprite);
