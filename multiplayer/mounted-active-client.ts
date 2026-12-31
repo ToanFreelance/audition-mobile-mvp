@@ -278,18 +278,20 @@ export function createMountedActiveMutation<S extends ActiveSnapshot>(ports:Acti
  const invalidate=()=>{generation++;busy=false;original=null;owner=null};
  const current=(n:number,pin:OwnPin)=>n===generation&&ports.current(pin);
  type Commit=(result:{snapshot:S;proof:ActiveAdmissionProof;receipt:MountedActiveReceipt;results?:unknown})=>boolean;
- type ReportedReturn={proof:ActiveAdmissionProof;current:()=>boolean};
- async function mutateCore(payload:Record<string,unknown>,requestId:string,commit:Commit|undefined,signal:AbortSignal|undefined,onNotSent:(()=>void)|undefined,reportedReturn?:ReportedReturn){
-  // Only the distinct own RETURN entry point can use an authenticated
-  // reported-result witness. The generic operation path stays socket-fenced.
-  const ready=reportedReturn?()=>payload.action==="results-return"&&reportedReturn.current():ports.ready;
+ type NaturalWitness={proof:ActiveAdmissionProof;current:()=>boolean};
+ type DetachedNatural=NaturalWitness&{operation:"results-report"|"results-return"};
+ async function mutateCore(payload:Record<string,unknown>,requestId:string,commit:Commit|undefined,signal:AbortSignal|undefined,onNotSent:(()=>void)|undefined,detachedNatural?:DetachedNatural){
+  // Only the distinct own natural REPORT/RETURN entry points may use
+  // their exact authenticated Results witness. Generic controls remain
+  // socket-fenced, and SQL still requires current P2 and natural END.
+  const ready=detachedNatural?()=>payload.action===detachedNatural.operation&&detachedNatural.current():ports.ready;
   if(signal?.aborted||!ready()||busy||original||payload.action==="leave-preload")return null;
   const pin=ports.pin();if(!pin||!ports.current(pin))return null;
   const n=++generation;busy=true;let retainedForSend=false;
   try{
    const before=await ports.readVerified(signal);
    if(signal?.aborted||!current(n,pin)||!ready()||!before
-      ||reportedReturn&&!sameMountedPhase(before.proof,reportedReturn.proof))return null;
+      ||detachedNatural&&!sameMountedPhase(before.proof,detachedNatural.proof))return null;
    const request=makeMountedActiveRequest(payload,before.proof,pin,requestId,m=>ports.validateManifest(m,before.snapshot));
    if(!request)return null;
    // Save immutable original before any potentially committing request.
@@ -312,8 +314,10 @@ export function createMountedActiveMutation<S extends ActiveSnapshot>(ports:Acti
  }
  const mutate=(payload:Record<string,unknown>,requestId:string,commit?:Commit,signal?:AbortSignal,onNotSent?:()=>void)=>
   mutateCore(payload,requestId,commit,signal,onNotSent);
- const mutateReportedReturn=(payload:Omit<Record<string,unknown>,"action">,requestId:string,reported:ReportedReturn,commit:Commit,signal:AbortSignal)=>
-  mutateCore({...payload,action:"results-return"},requestId,commit,signal,undefined,reported);
+ const mutatePendingReport=(payload:Omit<Record<string,unknown>,"action">,requestId:string,pending:NaturalWitness,commit:Commit,signal:AbortSignal)=>
+  mutateCore({...payload,action:"results-report"},requestId,commit,signal,undefined,{...pending,operation:"results-report"});
+ const mutateReportedReturn=(payload:Omit<Record<string,unknown>,"action">,requestId:string,reported:NaturalWitness,commit:Commit,signal:AbortSignal)=>
+  mutateCore({...payload,action:"results-return"},requestId,commit,signal,undefined,{...reported,operation:"results-return"});
  /** Exact confirmed guest exit is the only active operation that must not
   * demand a subsequent active-member read: its successful write removes
   * the caller from that authority. Receipt-only terminal compare-clear. */
@@ -453,5 +457,5 @@ export function createMountedActiveMutation<S extends ActiveSnapshot>(ports:Acti
    return q.operation==="loaded"||q.operation==="issue-countdown"?parseMountedActiveReceipt(obj(raw)?raw.outcome:null,lookup):parseMountedActiveReceipt(raw,lookup);
   }catch{return null;}finally{if(n===generation)busy=false;}
  }
- return {mutate,mutateReportedReturn,leavePreload,reconcile,convergePlaying,retainedPlayingPayload,canConvergePlaying:(payload:Record<string,unknown>)=>!!playingOriginal(payload),recoverLoaded,canRecoverLoaded:(scope:LoadedRecoveryScope)=>!!loadedOriginal(scope),recoverCountdown,countdownRecoveryKey:(scope:LoadedRecoveryScope)=>retainedCountdown(scope)?.q.requestId??null,recoverNatural,canRecoverNatural:(scope:NaturalResultReadScope)=>!!naturalOriginal(scope),invalidate,unknown:()=>original!==null,blocked:()=>busy||original!==null};
+ return {mutate,mutatePendingReport,mutateReportedReturn,leavePreload,reconcile,convergePlaying,retainedPlayingPayload,canConvergePlaying:(payload:Record<string,unknown>)=>!!playingOriginal(payload),recoverLoaded,canRecoverLoaded:(scope:LoadedRecoveryScope)=>!!loadedOriginal(scope),recoverCountdown,countdownRecoveryKey:(scope:LoadedRecoveryScope)=>retainedCountdown(scope)?.q.requestId??null,recoverNatural,canRecoverNatural:(scope:NaturalResultReadScope)=>!!naturalOriginal(scope),invalidate,unknown:()=>original!==null,blocked:()=>busy||original!==null};
 }

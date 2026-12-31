@@ -1,5 +1,7 @@
 "use client";
 import { useState,useEffect,useRef,useCallback } from "react";
+import {useRouter} from "next/navigation";
+import {useRoomDepartureLoading} from "./RoomDepartureLoadingProvider";
 import type { RoomState } from "../../multiplayer/types";
 import type { GateView } from "../../multiplayer/mounted-waiting-gate";
 import { mountedUnavailableView } from "../../multiplayer/mounted-waiting-adapter";
@@ -17,12 +19,16 @@ export default function MountedWaitingRoomEntry({roomId}:{roomId:string}){
 type MountedDispatcher=NonNullable<Awaited<ReturnType<typeof createBrowserMountedDispatcher<RoomState>>>>;
 type ConfirmedDeparture={owner:MountedDispatcher;acknowledged:boolean};
 function MountedWaitingRoomLifetime({roomId}:{roomId:string}){
+ const router=useRouter();
+ const departureLoading=useRoomDepartureLoading();
+ const clearDepartureLoading=departureLoading?.clear;
  // While the first signed room check is pending, do not display a failure.
  const [view,setView]=useState<GateView<RoomState>>(()=>({kind:"checking"}));
  const latestViewKindRef=useRef<GateView<RoomState>["kind"]>("checking");
  const publishView=useCallback((next:GateView<RoomState>)=>{latestViewKindRef.current=next.kind;setView(next);},[]);
  const [departureNavigationFailed,setDepartureNavigationFailed]=useState(false);
  const departureIntentRef=useRef<ConfirmedDeparture|null>(null);
+ const departureNavigatedRef=useRef<ConfirmedDeparture|null>(null);
  const [departureIntentVersion,bumpDepartureIntentVersion]=useState(0);
  const [lookupNotice,setLookupNotice]=useState("");
  const [waitingPaintEpoch,setWaitingPaintEpoch]=useState(0);
@@ -54,7 +60,7 @@ function MountedWaitingRoomLifetime({roomId}:{roomId:string}){
      const root=mountedRootRef.current;if(root){root.hidden=true;root.inert=true;}
      if(alive)publishView({kind:"checking"});
    };
-   const onPageHide=()=>revoke(true);
+   const onPageHide=()=>{clearDepartureLoading?.();revoke(true);};
    window.addEventListener("pagehide",onPageHide);
    void createBrowserMountedDispatcher<RoomState>({
      roomId,active:()=>alive,rebindFence,
@@ -64,6 +70,7 @@ function MountedWaitingRoomLifetime({roomId}:{roomId:string}){
        if(!alive||!assigned||dispatcherRef.current!==assigned||fence.proof.roomId!==roomId
          ||fence.proof.version<=highestRebindVersion.current)return;
        highestRebindVersion.current=fence.proof.version;
+       clearDepartureLoading?.();
        revoke(false);
        setLookupNotice("");
        publishView({kind:"checking"});
@@ -89,7 +96,7 @@ function MountedWaitingRoomLifetime({roomId}:{roomId:string}){
      if(alive&&!initialViewPublished)publishView(mountedUnavailableView<RoomState>());
    }).catch(()=>{if(alive)publishView({kind:"blocked"});});
    return()=>{window.removeEventListener("pagehide",onPageHide);revoke(false);};
- },[roomId,rebindFence,publishView]);
+ },[roomId,rebindFence,publishView,clearDepartureLoading]);
  // Keep the local explicit confirmation across normal Panel detach, but
  // revoke it on owner/lifetime invalidation. Neither an unknown historical
  // receipt, another actor's exit nor a terminal view alone grants navigation.
@@ -99,11 +106,13 @@ function MountedWaitingRoomLifetime({roomId}:{roomId:string}){
      ||document.visibilityState!=="visible"||navigator.onLine===false)return null;
    const intent:ConfirmedDeparture={owner,acknowledged:false};
    departureIntentRef.current=intent;
+   departureLoading?.begin();
    return (accepted:boolean)=>{
      if(departureIntentRef.current!==intent||dispatcherRef.current!==owner)return;
      if(!accepted||(latestViewKindRef.current!=="left"&&latestViewKindRef.current!=="closed")){
        departureIntentRef.current=null;
-     }else{intent.acknowledged=true;}
+       departureLoading?.clear();
+     }else{intent.acknowledged=true;departureLoading?.confirm();}
      bumpDepartureIntentVersion(value=>value+1);
    };
  };
@@ -111,20 +120,18 @@ function MountedWaitingRoomLifetime({roomId}:{roomId:string}){
    const owner=dispatcherRef.current;
    return owner&&owner.panelControl===port&&latestViewKindRef.current==="active"?beginConfirmedDeparture(owner):null;
  };
- // An acknowledged local leave displays the shared lobby Yuna screen briefly,
- // then navigates exactly once. No new mutation, replay or public room lookup.
+ // After the exact local terminal acknowledgement, navigate once. The
+ // /rooms layout keeps the same loading overlay until the lobby is ready.
  useEffect(()=>{
    const kind=view.kind,departure=departureIntentRef.current;
    if((kind!=="left"&&kind!=="closed")||!departure?.acknowledged
-     ||dispatcherRef.current!==departure.owner||latestViewKindRef.current!==kind)return;
-   let live=true;
+     ||dispatcherRef.current!==departure.owner||latestViewKindRef.current!==kind
+     ||departureNavigatedRef.current===departure)return;
+   departureNavigatedRef.current=departure;
    setDepartureNavigationFailed(false);
-   const timer=window.setTimeout(()=>{
-     if(!live||departureIntentRef.current!==departure||dispatcherRef.current!==departure.owner||latestViewKindRef.current!==kind)return;
-     try{window.location.replace("/rooms");}catch{setDepartureNavigationFailed(true);}
-   },500);
-   return()=>{live=false;window.clearTimeout(timer);};
- },[view.kind,roomId,rebindFence,departureIntentVersion]);
+   try{if(departureLoading)router.replace("/rooms");else window.location.replace("/rooms");}
+   catch{clearDepartureLoading?.();setDepartureNavigationFailed(true);}
+ },[view.kind,roomId,rebindFence,departureIntentVersion,router,clearDepartureLoading,departureLoading]);
  const act=(action:"leave"|"recover")=>{
    const dispatcher=dispatcherRef.current;if(!dispatcher)return;
    if(action==="leave"){
@@ -156,13 +163,14 @@ function MountedWaitingRoomLifetime({roomId}:{roomId:string}){
  const departure=departureIntentRef.current;
  if(departure&&departure.owner===dispatcherRef.current&&!departureNavigationFailed
     &&(view.kind==="checking"||view.kind==="left"||view.kind==="closed"))
-   return <EntryLoadingScreen phase="session" mountedDeparture={view.kind} departurePending={!departure.acknowledged}/>;
+   if(departureLoading?.active)return null;
+   else if(!departureLoading)return <EntryLoadingScreen phase="session" mountedDeparture={view.kind} departurePending={!departure.acknowledged}/>;
  // Same geometry and status as the classifier; keep only actual mounted proof
  // and recovery actions authoritative. Nothing about the read lifecycle changes.
- if(view.kind==="checking")return <EntryLoadingScreen phase="room" mountedChecking lookupNotice={lookupNotice}/>;
+ if(view.kind==="checking"&&!departure)return <EntryLoadingScreen phase="room" mountedChecking lookupNotice={lookupNotice}/>;
  // Pending recovery-only, closed/unknown hidden. No auto writes.
  const heading=view.kind==="pending-host"?"CHỜ KHÔI PHỤC HOST":view.kind==="closed"?"PHÒNG ĐÃ ĐÓNG":
-  view.kind==="left"?"ĐÃ RỜI PHÒNG":"CHƯA THỂ MỞ PHÒNG";
+  view.kind==="left"?"ĐÃ RỜI PHÒNG":view.kind==="checking"?"ĐANG KIỂM TRA PHÒNG":"CHƯA THỂ MỞ PHÒNG";
  const departing=(view.kind==="left"||view.kind==="closed")&&departureIntentRef.current!==null
    &&departureIntentRef.current.owner===dispatcherRef.current;
  return <main className={styles.gate} data-testid="mounted-waiting-gate" data-gate-kind={view.kind}>
@@ -176,6 +184,7 @@ function MountedWaitingRoomLifetime({roomId}:{roomId:string}){
      {(!departing||departureNavigationFailed)&&<div className={styles.actions}>
        {view.kind==="pending-host"&&<><button onClick={()=>act("recover")} type="button">Khôi phục Host</button><button onClick={()=>act("leave")} type="button">Rời phòng</button></>}
        {view.kind==="unknown"&&<button onClick={()=>void dispatcherRef.current?.reconcileUnknown()} type="button">Kiểm tra biên nhận cũ</button>}
+       {(view.kind==="checking"||view.kind==="blocked"||view.kind==="active")&&<button onClick={()=>void dispatcherRef.current?.refresh()} type="button">Kiểm tra trạng thái phòng</button>}
        <a href="/rooms">← Quay lại sảnh phòng</a>
      </div>}
    </section>

@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { textFieldFocus } from "../textFieldFocus";
 import type { RoomState } from "../../multiplayer/types";
 import { getCharacterCatalogEntry } from "../character/character-catalog";
@@ -14,6 +14,7 @@ import styles from "./RoomBrowser.module.css";
 import RoomProfileAvatar from "./RoomProfileAvatar";
 import OwnProfileOverlay from "./OwnProfileOverlay";
 import EntryLoadingScreen from "./EntryLoadingScreen";
+import {useRoomDepartureLoading} from "./RoomDepartureLoadingProvider";
 import { readPerformanceDiagnosticsOptIn } from "../diagnostics/performance-diagnostics-opt-in";
 import { BOSS_ROOM_MODE,BOSS_ROOM_PROTOCOL,BOSS_ONLINE_TEST_CLIENT_ENABLED } from "../../multiplayer/boss-room-contract";
 
@@ -142,11 +143,14 @@ async function readResponse(response: Response): Promise<RoomResponse> {
 const isTeamMode = (modeId: string) => modeId.toLowerCase().includes("team");
 
 export default function RoomBrowser() {
+  const departureLoading=useRoomDepartureLoading();
+  const clearDepartureLoading=departureLoading?.clear;
   const roomDescriptionPrefix = useId();
   const [identity, setIdentity] = useState<EntryIdentity | null>(null);
   const [qaM3Warmup, setQaM3Warmup] = useState<QaM3WarmupWitness | null>(null);
   const [accountState, setAccountState] = useState<"checking" | "account" | "error">("checking");
   const [initialized, setInitialized] = useState(false);
+  useLayoutEffect(()=>{if(initialized)clearDepartureLoading?.();},[initialized,clearDepartureLoading]);
   const [rooms, setRooms] = useState<RoomSummary[]>([]);
   const [unconfirmedRooms, setUnconfirmedRooms] = useState<Map<string, number>>(() => new Map());
   const [roomName, setRoomName] = useState("");
@@ -541,7 +545,7 @@ export default function RoomBrowser() {
     }
   };
 
-  if (!initialized) return <EntryLoadingScreen phase="session" />;
+  if (!initialized) return departureLoading?.active?null:<EntryLoadingScreen phase="session" />;
   // Keep the original launcher and its modal mounted during admission. The
   // destination document owns the single room-loading artwork.
   if (!identity) return (

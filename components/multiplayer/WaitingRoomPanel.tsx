@@ -83,7 +83,7 @@ import type { WaitingPresentation } from "../../multiplayer/waiting-preparation-
 import { useLobbyAudioWarmup } from "./useLobbyAudioWarmup";
 import { useLobbyClockWarmup } from "./useLobbyClockWarmup";
 import { lobbyAudioWarmupIdentity, usableWarmClock, warmClockMatchesProbe } from "../../multiplayer/lobby-media-warmup";
-import StageLaunchArtwork from "./StageLaunchArtwork";
+import StageLaunchArtwork, {chooseLoadingArtwork,type LoadingArtworkVariant} from "./StageLaunchArtwork";
 import PreparingStagePanel from "./PreparingStagePanel";
 import { recordC3StartCheckpoint } from "./c3-start-trace";
 import { PerformanceDiagnostics } from "../diagnostics/performance-diagnostics";
@@ -1639,6 +1639,10 @@ function LegacyWaitingRoomPanel({
       return null;
     }
   }, [room.matchStart, room.participants]);
+  const launchArtworkRef=useRef<LoadingArtworkVariant|null>(null);
+  if((startIntentPending||matchStartSession)&&launchArtworkRef.current===null)launchArtworkRef.current=chooseLoadingArtwork();
+  else if(!startIntentPending&&!matchStartSession&&room.status==="waiting"&&!room.matchStart)launchArtworkRef.current=null;
+  const launchArtwork=launchArtworkRef.current??"yuna";
   const allParticipantsLoaded = matchStartSession ? allClientsLoaded(matchStartSession) : false;
   const localPreloadLoaded = matchStartSession?.participants.some(
     participant => participant.participantId === viewer.participantId && participant.state === "loaded",
@@ -4160,6 +4164,7 @@ function LegacyWaitingRoomPanel({
     const canonicalScoringPin=room.matchStart?deriveCanonicalFrozenScoringPin(room.matchStart,room.roomId):null;
     return (
       <LiveMultiplayerGameplay
+        launchArtwork={launchArtwork}
         rankOwner={mountedControl?.rankOwner}
         retainedScheduledScoringPin={gameplaySchedule.retainedScoringPin}
         verifiedScoringPin={canonicalScoringPin?.scoringVersion==="danceup-scoring-v2"?{...canonicalScoringPin,scoringVersion:"danceup-scoring-v2"}:null}
@@ -4836,15 +4841,17 @@ function LegacyWaitingRoomPanel({
           <div className={`${styles.preloadOverlay} ${styles.stageLaunchOverlay}`} data-testid="start-intent-overlay"
             role="dialog" aria-modal="true" aria-label="Đang xác nhận bắt đầu trận đấu">
             {startGestureProofPending ? (
-              <p role="status">Đang xác minh âm thanh…</p>
+              <section className={styles.preloadBanner} role="status">
+                <strong>PREPARING STAGE</strong><small>Đang xác minh âm thanh…</small>
+              </section>
             ) : (
               <>
-                <StageLaunchArtwork />
+                <StageLaunchArtwork variant={launchArtwork}/>
                 <PreparingStagePanel
                   phase="start-intent" room={room} session={null}
                   localParticipantId={syncOptions?.participantId ?? viewer.participantId}
                   progressPercent={0} allParticipantsLoaded={false}
-                  audioScheduled={false} startDetail={syncDetail}
+                  audioScheduled={false} startDetail="Đang xác minh phòng và chuẩn bị trận đấu…"
                 />
               </>
             )}
@@ -4853,7 +4860,7 @@ function LegacyWaitingRoomPanel({
         {matchStartSession && !returnedWhilePeersResolve && (
           <div className={`${styles.preloadOverlay} ${styles.stageLaunchOverlay}`} data-testid="preload-overlay"
             role="dialog" aria-modal="true" aria-label="Đang chuẩn bị trận đấu">
-          <StageLaunchArtwork />
+          <StageLaunchArtwork variant={launchArtwork}/>
           {activeMissedMountedStart?<section className={styles.preloadBanner} role="alert" data-testid="mounted-start-observation-terminal">
             <h2>KHÔNG XÁC MINH ĐƯỢC MỐC BẮT ĐẦU</h2>
             <p>Máy chủ đã chuyển sang Playing, nhưng thiết bị không xác minh được mốc Countdown của trận này. Không thể phát lại từ đầu hoặc đổi giờ bắt đầu.</p>

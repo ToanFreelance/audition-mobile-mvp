@@ -46,7 +46,7 @@ import {
 import type { PerformanceDiagnostics } from "../diagnostics/performance-diagnostics";
 import PerformanceDiagnosticsOverlay from "../diagnostics/PerformanceDiagnosticsOverlay";
 import transitionStyles from "./LiveMultiplayerGameplay.module.css";
-import StageLaunchArtwork from "./StageLaunchArtwork";
+import StageLaunchArtwork, {type LoadingArtworkVariant} from "./StageLaunchArtwork";
 import PreparingStagePanel from "./PreparingStagePanel";
 import { recordC3StartCheckpoint } from "./c3-start-trace";
 import { localLaunchElapsedMs } from "../../multiplayer/lobby-launch-observation";
@@ -63,6 +63,7 @@ const formatTime = (timeMs: number) => {
  * No locally generated gameplay timeline, fake opponents or CSS gauge clock.
  */
 export default function LiveMultiplayerGameplay(props: {
+  launchArtwork?: LoadingArtworkVariant;
   manifest: MatchManifest;
   resultsTrack?: { songId: string; title?: string };
   participantId: string;
@@ -977,7 +978,7 @@ export default function LiveMultiplayerGameplay(props: {
           data-epoch-handoff-health={epochHandoffHealth}
           aria-hidden="true"
         >
-          <StageLaunchArtwork />
+          <StageLaunchArtwork variant={props.launchArtwork}/>
           <PreparingStagePanel
             phase="playing"
             room={null}

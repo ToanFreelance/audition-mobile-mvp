@@ -11,7 +11,6 @@
   color: #f9f4ff;
   background:
     linear-gradient(0deg, rgba(7, 8, 27, .88), transparent 41%),
-    url("/images/dance-up-yuna-loading-v2.webp") center / auto 100% no-repeat,
     radial-gradient(ellipse at 45% -10%, #44236e 0%, #12132b 43%, #070b1b 100%);
   font-family: Inter, ui-sans-serif, system-ui, sans-serif;
 }
@@ -37,3 +36,8 @@
 .notice { color: #ffd48a !important; }
 .back { display: flex; align-items: center; justify-content: center; box-sizing: border-box; min-height: 44px; margin-top: 9px; padding: 8px 10px; border: 1px solid #a895f8; border-radius: 10px; background: linear-gradient(145deg,#434c95,#242552); color: #fff; font-size: 13px; font-weight: 700; text-decoration: none; }
 .back:focus-visible { outline: 3px solid #8ef5ff; outline-offset: 3px; }
+
+.screen{isolation:isolate;}
+.screen[data-persistent-departure="1"]{z-index:10000;}
+.screen::after{content:"";position:absolute;inset:0;z-index:1;pointer-events:none;background:linear-gradient(0deg,rgba(7,8,27,.88),transparent 41%);}
+.card{position:relative;z-index:2;}

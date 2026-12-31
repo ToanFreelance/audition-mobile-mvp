@@ -94,6 +94,7 @@ type DispatchDeps<S extends Snapshot>={
  verifiedCurrent:()=>boolean;
  // fresh signed state must still equal exact original action fence.
  checkOriginal:(request:OriginalAction)=>Promise<boolean>;
+ allowLeaveDispatch?:()=>boolean;
  sendOriginal:(request:OriginalAction)=>Promise<WaitingReceipt|null>;
  lookupOriginal:(request:OriginalAction)=>Promise<OriginalDiagnostic|null>;
  publish:(view:DispatcherView<S>,diagnostic?:OriginalDiagnostic)=>void;
@@ -112,13 +113,46 @@ export function createMountedDispatcherCore<S extends Snapshot>(deps:DispatchDep
    try{await deps.gate.readOnlyReconcile();if(current(n)){busy=false;deps.publish(deps.gate.getView());}}
    finally{if(n===serial)busy=false;}
  }
- async function explicit(action:"leave"|"recover",requestId:string){
+ // Read-only pre-dispatch work has one bounded deadline; do not turn a
+ // late private/public read into permission for a stale Leave.
+ const LEAVE_PREFLIGHT_MS=8_000;
+ async function beforeLeaveDeadline<T>(deadline:number,read:()=>Promise<T>):Promise<{ok:true;value:T}|{ok:false}>{
+   if(!Number.isFinite(deadline)||performance.now()>=deadline)return {ok:false};
+   let timer:ReturnType<typeof setTimeout>|undefined;
+   try{
+     const result=await Promise.race([
+       Promise.resolve().then(read).then(value=>({ok:true as const,value}),()=>({ok:false as const})),
+       new Promise<{ok:false}>(resolve=>{timer=setTimeout(()=>resolve({ok:false}),Math.max(0,deadline-performance.now()));}),
+     ]);
+     return result.ok&&performance.now()<deadline?result:{ok:false};
+   }finally{if(timer!==undefined)clearTimeout(timer);}
+ }
+ async function refreshForLeave(deadline:number){
+   if(busy||pendingControl||deps.gate.pendingRequest()||!deps.verifiedCurrent())return false;
+   const n=++serial;busy=true;
+   try{
+     const result=await beforeLeaveDeadline(deadline,()=>deps.gate.readOnlyReconcile());
+     if(!result.ok){if(n===serial)invalidate();return false;}
+     if(!current(n))return false;
+     busy=false;deps.publish(deps.gate.getView());
+     return current(n)&&deps.gate.getView().kind==="active";
+   }finally{if(n===serial)busy=false;}
+ }
+ async function explicit(action:"leave"|"recover",requestId:string,leaveDeadline=performance.now()+LEAVE_PREFLIGHT_MS){
    if(busy||pendingControl||!deps.verifiedCurrent())return false;
    const request=deps.gate.planExplicit(action,requestId);
    if(!request)return false;
    const n=++serial;busy=true;deps.publish(deps.gate.getView());
    try{
-     if(!await deps.checkOriginal(request)||!current(n)){if(n===serial)deps.gate.markUnknown(request);return false;}
+     if(action==="leave"){
+       const verified=await beforeLeaveDeadline(leaveDeadline,()=>deps.checkOriginal(request));
+       if(!verified.ok||!verified.value||!current(n)||deps.allowLeaveDispatch?.()===false){
+         // No send has occurred. Only the exact planned, awaiting Leave may
+         // be discarded; never clear a sent or uncertain original.
+         if(n===serial){if(!deps.gate.abandonUnsentLeave(request))deps.gate.markUnknown(request);}
+         return false;
+       }
+     }else if(!await deps.checkOriginal(request)||!current(n)){if(n===serial)deps.gate.markUnknown(request);return false;}
      const receipt=await deps.sendOriginal(request); // once; NEVER replay automatically
      if(!current(n))return false;
      if(!receipt){deps.gate.markUnknown(request);return false;}
@@ -168,7 +202,7 @@ export function createMountedDispatcherCore<S extends Snapshot>(deps:DispatchDep
    }catch{return null;}
    finally{if(n===serial)busy=false;}
  }
- return {refresh,explicit,control,reconcileUnknown,invalidate,controlsBlocked:()=>busy||pendingControl!==null};
+ return {refresh,refreshForLeave,explicit,control,reconcileUnknown,invalidate,controlsBlocked:()=>busy||pendingControl!==null};
 }
 
 // Browser network operations, literal release guard above; no raw actor/session
@@ -342,9 +376,10 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
    },
  });
  let stageRegistration:StageLease<S>|null=null;
- // Ephemeral, single-use witness from the immediately preceding successful
- // signed own Results read + canonical phase adoption. Not socket authority.
- let reportedReturnProof:{registered:StageLease<S>;snapshot:S;proof:ActiveAdmissionProof;scope:ResultsReturnScope;at:number}|null=null;
+ // Ephemeral, action-specific, single-use witness from the immediately
+ // preceding signed own Results read + canonical phase adoption. Not socket
+ // authority. Pending may REPORT only; reported may RETURN only.
+ let naturalMutationProof:{registered:StageLease<S>;snapshot:S;proof:ActiveAdmissionProof;scope:ResultsReturnScope;at:number;operation:"results-report"|"results-return"}|null=null;
  let stageBusy=false,readyAwaiting=false,playingAwaiting=false,persistentRevoked=false,waitingOriginal:MountedControlRequest|null=null;
  let stageRead:ReturnType<StageLease<S>["refresh"]>|null=null;
  let dirtyStageHint:StageLease<S>|null=null;
@@ -376,6 +411,7 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
    return !!proof&&proof.sessionScope===seeded.sessionScope&&proof.state.revision===req.revision&&proof.state.generation===req.generation&&proof.state.version===req.version
     &&bindingCurrent(seeded,seeded);
   },
+  allowLeaveDispatch:()=>document.visibilityState==="visible"&&navigator.onLine!==false&&bindingCurrent(seeded,seeded),
   sendOriginal:async req=>parseSignedOriginalReceipt(await postSigned(req),req,seeded.sessionScope),
   lookupOriginal:async req=>{
    const q=makeOriginalReconcileRequest(req);
@@ -875,16 +911,16 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
    },
    leave:async()=>{
      if(!available())return false;
+     const deadline=performance.now()+8_000;
      if(stageRegistration){
        const before=persistentStage.state();if(before?.proof.phase!=="waiting")return false;
        // Explicit leave only: synchronously dispose the actual scene/socket,
        // then recheck private waiting state through the original gate. Never
        // remount/rejoin even if the receipt is unknown.
        const registered=stageRegistration;stageRegistration=null;playingObserver?.invalidate();playingObserver=null;registered.release();persistentRevoked=true;
-       await core.refresh();
-       if(!bindingCurrent(seeded,seeded)||gate.getView().kind!=="active")return false;
+       if(!await core.refreshForLeave(deadline)||!bindingCurrent(seeded,seeded)||gate.getView().kind!=="active")return false;
      }
-     return core.explicit("leave",crypto.randomUUID());
+     return core.explicit("leave",crypto.randomUUID(),deadline);
    },
    readActivePhase:async()=>{
      if(!mountedActiveClientReleased()||!available())return null;
@@ -896,7 +932,7 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
      }finally{stageBusy=false;}
    },
    readNaturalResult:async(scope,signal)=>{
-     reportedReturnProof=null;
+     naturalMutationProof=null;
      if(!mountedActiveClientReleased()||!bindingCurrent(seeded,seeded)||scope.roomId!==seeded.roomId||scope.actorParticipantId!==seeded.actorId||signal.aborted)return null;
      const recovering=activeMutation.canRecoverNatural(scope),registered=stageRegistration;
      if(!registered||(!available()&&!(recovering&&!stageBusy&&!readyAwaiting&&!playingAwaiting&&!waitingOriginal&&!core.controlsBlocked())))return null;
@@ -939,48 +975,61 @@ export async function createBrowserMountedDispatcher<S extends Snapshot>(input:{
        const parsed=await readProjection();
        const verified=parsed&&current()?await acceptResultProjection(parsed,scope,signal,registered,socket,current):null;
        const phase=persistentStage.state();
-       if(verified?.state.phase==="reported"&&current()&&phase?.proof.phase==="playing"&&phase.snapshot===verified.snapshot as unknown as S
+       const operation=verified?.state.phase==="pending"?"results-report":verified?.state.phase==="reported"?"results-return":null;
+       if(verified&&operation&&current()&&phase?.proof.phase==="playing"&&phase.snapshot===verified.snapshot as unknown as S
         &&phase.proof.revision===verified.state.snapshotRevision&&registered.matchesCurrentSnapshot()){
-         reportedReturnProof={registered,snapshot:phase.snapshot,proof:phase.proof,scope:{roomId:scope.roomId,actorParticipantId:scope.actorParticipantId,
-          matchId:scope.matchId,startRevision:scope.startRevision,epochMs:scope.epochMs},at:performance.now()};
+         naturalMutationProof={registered,snapshot:phase.snapshot,proof:phase.proof,scope:{roomId:scope.roomId,actorParticipantId:scope.actorParticipantId,
+          matchId:scope.matchId,startRevision:scope.startRevision,epochMs:scope.epochMs},at:performance.now(),operation};
        }
        return verified;
      }finally{stageBusy=false;}
    },
    mutateNaturalResult:async(scope,action,incarnation,expectedRevision,requestId,signal)=>{
-     const reported=reportedReturnProof;reportedReturnProof=null;
+     const witness=naturalMutationProof;naturalMutationProof=null;
      if(!MOUNTED_ACTIVE_STAGE_OWNER_READY||!mountedActiveClientReleased()||!available()||signal.aborted||scope.roomId!==seeded.roomId||scope.actorParticipantId!==seeded.actorId
       ||incarnation!==seeded.incarnation)return null;
      const current=persistentStage.state(),match=current?.proof.match;
      if(!current||current.proof.phase!=="playing"||current.snapshot.revision!==expectedRevision||!match
       ||match.matchId!==scope.matchId||match.startRevision!==scope.startRevision||match.epochMs!==scope.epochMs)return null;
      const captured=stageRegistration;
-     const returnCurrent=()=>!!(action==="results-return"&&reported&&captured&&reported.registered===captured&&stageRegistration===captured
+     const initialSocket=captured?.verifiedSocket()??null;
+     const naturalCurrent=()=>!!(witness&&action===witness.operation&&captured&&witness.registered===captured&&stageRegistration===captured
        &&!signal.aborted&&document.visibilityState==="visible"&&navigator.onLine!==false&&bindingCurrent(seeded,seeded)
        &&!core.controlsBlocked()&&!waitingOriginal&&!stageBusy&&!readyAwaiting&&!playingAwaiting&&captured.matchesCurrentSnapshot()
-       &&performance.now()-reported.at>=0&&performance.now()-reported.at<=12_000
-       &&current.snapshot===reported.snapshot&&persistentStage.state()?.snapshot===reported.snapshot&&sameMountedPhase(current.proof,reported.proof)
-       &&reported.scope.roomId===scope.roomId&&reported.scope.actorParticipantId===scope.actorParticipantId
-       &&reported.scope.matchId===scope.matchId&&reported.scope.startRevision===scope.startRevision&&reported.scope.epochMs===scope.epochMs);
-     // Already-reported natural END is the only socket-independent action.
-     // The existing locked mounted RPC still verifies user/session/entry,
-     // exact frozen CAS, live P2 lease and own accepted report before RETURN.
-     // No START/LOADED/report/reconcile/rank or generic control gets this path.
-     const useReported=!captured?.verifiedSocket()&&returnCurrent();
-     if(!useReported&&!captured?.verifiedSocket())return null;
+       &&performance.now()-witness.at>=0&&performance.now()-witness.at<=12_000
+       &&current.snapshot===witness.snapshot&&persistentStage.state()?.snapshot===witness.snapshot&&sameMountedPhase(current.proof,witness.proof)
+       &&witness.scope.roomId===scope.roomId&&witness.scope.actorParticipantId===scope.actorParticipantId
+       &&witness.scope.matchId===scope.matchId&&witness.scope.startRevision===scope.startRevision&&witness.scope.epochMs===scope.epochMs);
+     // The existing locked RPC requires authenticated owner/admission, exact
+     // frozen CAS and live P2. REPORT checks server natural END; RETURN
+     // requires that actor's accepted report. Socket-independent paths are
+     // limited to those two matching signed state transitions, never reconcile,
+     // START/LOADED, rank or generic control.
+     // Prefer the exact action-specific witness even if an ACK-proven socket
+     // is currently healthy. Natural END is an authenticated server mutation;
+     // a socket loss in its fresh pre/post read must not prevent the report.
+     // Without that witness the generic path remains socket-fenced as before.
+     const useWitness=naturalCurrent();
+     if(!useWitness&&!initialSocket)return null;
      let accepted:ReturnType<typeof parseResultsReturnResponse>=null;
      const payload={expectedRevision,actorParticipantId:seeded.actorId,matchId:match.matchId,roomRevision:match.roomRevision,startRevision:match.startRevision};
      const commit=(value:{snapshot:S;proof:ActiveAdmissionProof;results?:unknown})=>{
        if(signal.aborted||!bindingCurrent(seeded,seeded)||stageRegistration!==captured)return false;
        const parsed=parseResultsReturnResponse(value.results,scope);
        if(!parsed||parsed.state.incarnation!==incarnation||parsed.snapshot.revision!==value.snapshot.revision||parsed.snapshot.status!==value.snapshot.status
-        ||useReported&&parsed.state.phase!=="returned")return false;
+        ||useWitness&&(action==="results-report"?parsed.state.phase!=="reported":parsed.state.phase!=="returned"))return false;
+       // Preserve ordinary verified acceptance only if the exact initially
+       // verified token survived. Loss/replacement/new connection during a
+       // witnessed mutation installs canonical state detached until real sync.
+       const detached=useWitness&&(!initialSocket||captured?.verifiedSocket()!==initialSocket);
        if(!captured?.accept({snapshot:value.snapshot,proof:value.proof},liveResultWitness(parsed,scope),
-        useReported?{detached:true}:undefined))return false;
+        detached?{detached:true}:undefined))return false;
        accepted={...parsed,snapshot:value.snapshot as unknown as typeof parsed.snapshot};return true;
      };
-     const response=useReported&&reported
-       ?await activeMutation.mutateReportedReturn(payload,requestId,{proof:reported.proof,current:returnCurrent},commit,signal)
+     const response=useWitness&&witness
+       ?action==="results-report"
+         ?await activeMutation.mutatePendingReport(payload,requestId,{proof:witness.proof,current:naturalCurrent},commit,signal)
+         :await activeMutation.mutateReportedReturn(payload,requestId,{proof:witness.proof,current:naturalCurrent},commit,signal)
        :await activeMutation.mutate({...payload,action},requestId,commit,signal);
      if(!response&&activeMutation.unknown()&&bindingCurrent(seeded,seeded))input.publish({kind:"unknown"});
      return response&&bindingCurrent(seeded,seeded)&&!signal.aborted?accepted:null;

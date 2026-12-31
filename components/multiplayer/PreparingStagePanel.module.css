@@ -4,15 +4,16 @@
  * HTML for factual text, avatars, and buttons. No rasterized fake counters.
  */
 .panel{position:relative;z-index:2;flex:0 0 auto;min-width:0;
-  width:min(100%,873px,calc((100dvh - 32px)*1.35559));
+  width:min(100%,873px,calc((100dvh - 32px)*.9657));
   margin:0 auto;overflow-y:auto;overflow-x:hidden;scrollbar-width:thin;
   max-height:calc(100dvh - 24px - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px));
   overscroll-behavior:contain;-webkit-overflow-scrolling:touch;
   color:#f7f2ff;container-type:inline-size;
   filter:drop-shadow(0 0 12px rgba(113,126,255,.5)) drop-shadow(0 0 16px rgba(179,43,255,.25));
 }
-.plate{position:relative;width:100%;aspect-ratio:873/644;isolation:isolate;
+.plate{position:relative;width:100%;aspect-ratio:873/904;isolation:isolate;
   min-width:0;overflow:hidden;border-radius:4.85cqw;background:#12104e;}
+.core{position:absolute;inset:0 0 auto;height:71.238938%;min-width:0;}
 .chrome{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:0;}
 .heading{position:absolute;left:12.5%;right:12.5%;top:6.1%;height:10%;display:grid;place-items:center;}
 .heading h2{font-family:Arial,Helvetica,sans-serif;font-weight:1000;
@@ -101,11 +102,9 @@
 .loadBadge svg{width:2.6cqw;height:2.6cqw;flex:0 0 auto;}
 .loadBadge .badgeLabel{display:block;flex:0 0 auto;text-align:right;line-height:1;}
 .filledCheck{color:#8fffe8;filter:drop-shadow(0 0 .52cqw rgba(103,255,231,.88));}
-.recovery{position:relative;display:flex;flex-direction:column;gap:6px;
-  background:#100f41;padding:0 10px;z-index:3;}
-.recovery:not(:empty){padding:8px 10px 12px;}
-.recovery:empty{display:none;}
+.recovery{position:absolute;z-index:3;top:72%;bottom:2.6%;left:4.2%;right:4.2%;min-width:0;display:flex;flex-direction:column;gap:6px;padding:5px 8px;overflow-y:auto;overscroll-behavior:contain;box-sizing:border-box;border:1px solid #7863ed;border-radius:8px;background:#0b0e38;color:#e9eaff;scrollbar-width:thin;}
 .recovery>small{color:#aaf5ff;text-align:center;font-size:12px;}
+.recovery>*{flex:none;}
 /* Safari's compact browser bars and tiny portrait widths: no clipped 4th card. */
 @media(max-width:360px){
  .rosterHeadingMain{gap:.7cqw;}
@@ -114,11 +113,3 @@
 }
 @media(prefers-reduced-motion:reduce){.spinner{animation:none;}}
 
-/* Routine messages stay in the stepper and roster. Only actionable failures
- * and user-triggered recovery controls are rendered beneath the plate. */
-.recovery,.recovery:not(:empty){
-  padding:0;margin:0;gap:0;background:transparent;
-}
-.recovery:has(> :not([data-testid="shared-countdown"]):not([data-testid="preload-all-loaded"])){
-  gap:6px;
-}

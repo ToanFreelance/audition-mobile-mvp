@@ -1517,12 +1517,7 @@
 
 /* C3: keep background progress diagnostics available to QA without
  * creating a second text strip under the accepted processing frame. */
-.stageLaunchOverlay [data-testid="shared-countdown"],
-.stageLaunchOverlay [data-testid="preload-all-loaded"],
-.stageLaunchOverlay [data-testid="p55-audio-state"]{display:none;}
-.stageLaunchOverlay .preloadAudioState:has(> [data-testid="p55-audio-state"]){
-  display:contents;
-}
+
 
 /* Waiting-only, non-blocking sync feedback; outside the accepted stage layout.
  * Keep the gear, Host/Guest label and camera presets in their original slots. */
@@ -1995,3 +1990,10 @@ button.goldenCard:disabled{opacity:.65}
 }
 
 .preloadAudioButton.preparingExitButton { min-height: 44px; max-width: 100%; }
+
+/* PreparingStagePanel reserves a stable footer; factual statuses and controls
+   remain readable and scroll within the same panel, never a separate strip. */
+.stageLaunchOverlay .preloadAudioState{flex-wrap:wrap;align-items:center;padding-top:4px;gap:4px;}
+.stageLaunchOverlay .preloadAudioState small{font-size:12px;line-height:1.35;}
+.stageLaunchOverlay .preloadAudioButton{min-height:44px;max-width:100%;}
+.stageLaunchOverlay .preloadAllLoaded{font-size:12px;}

@@ -514,7 +514,7 @@
 }
 .entryCurtain > [data-testid="preload-state"]{
   position:relative;inset:auto;margin:0 auto;
-  width:min(100%,873px);max-width:873px;
+  width:min(100%,873px,calc((100dvh - 32px)*.9657));max-width:873px;
 }
 
 /* Diagnostic only; never release curtain with WebAudio songTime=0. */

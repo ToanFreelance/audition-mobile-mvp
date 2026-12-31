@@ -154,6 +154,13 @@ export function createDormantMountedWaitingGate<S extends Snapshot>(ports:Ports<
     operation={request:Object.freeze({...request}),scope,pin,stamp:value,state:"awaiting"};
     return operation.request;
   }
+  // The dispatcher may abandon ONLY its exact never-sent Leave while the
+  // read-only authorization is pending. No receipt or pin change is created.
+  function abandonUnsentLeave(exact:ActionRequest){
+    const op=operation;
+    if(!op||op.request!==exact||exact.action!=="leave"||op.state!=="awaiting"||!activeStamp(op.stamp))return false;
+    operation=null;invalidate("blocked");return true;
+  }
   function markUnknown(exact:ActionRequest){
     if(operation?.request===exact){
       operation.state="unknown";
@@ -218,6 +225,6 @@ export function createDormantMountedWaitingGate<S extends Snapshot>(ports:Ports<
       ||(terminalWitness&&!ports.isCurrentClearedBinding(terminalWitness)))invalidate("blocked");
     return view;
   };
-  return {getView,readOnlyReconcile,planExplicit,markUnknown,acceptOriginalReceipt,
+  return {getView,readOnlyReconcile,planExplicit,abandonUnsentLeave,markUnknown,acceptOriginalReceipt,
     pendingRequest:()=>operation?.request??null,invalidate:()=>invalidate("blocked")};
 }

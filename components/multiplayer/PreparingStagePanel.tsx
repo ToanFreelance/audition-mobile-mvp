@@ -93,7 +93,7 @@ function mouthTangentSlope(radius: number): number {
  */
 function Chrome({steps, progressPercent}: {steps: readonly Step[]; progressPercent: number}) {
   const geometry = STEP_RECTS;
-  return <svg className={styles.chrome} viewBox="0 0 873 644" preserveAspectRatio="none" aria-hidden="true">
+  return <svg className={styles.chrome} viewBox="0 0 873 904" preserveAspectRatio="none" aria-hidden="true">
     <defs>
       <linearGradient id="c3-plate-bg" x1="0" y1="0" x2="1" y2="1">
         <stop stopColor="#171956"/><stop offset=".4" stopColor="#101247"/><stop offset="1" stopColor="#100b3d"/>
@@ -142,10 +142,10 @@ function Chrome({steps, progressPercent}: {steps: readonly Step[]; progressPerce
         </linearGradient>;
       })}
     </defs>
-    <rect x="6" y="7" width="861" height="630" rx="41" fill="#8040ff" opacity=".32" filter="url(#c3-neon)"/>
-    <rect x="2.4" y="2.4" width="868.2" height="639.2" rx="41" fill="url(#c3-plate-bg)"
+    <rect x="6" y="7" width="861" height="890" rx="41" fill="#8040ff" opacity=".32" filter="url(#c3-neon)"/>
+    <rect x="2.4" y="2.4" width="868.2" height="899.2" rx="41" fill="url(#c3-plate-bg)"
       stroke="url(#c3-frame)" strokeWidth="4"/>
-    <rect x="7.8" y="7.8" width="857.4" height="627" rx="36" fill="url(#c3-plate-glow)"
+    <rect x="7.8" y="7.8" width="857.4" height="887" rx="36" fill="url(#c3-plate-glow)"
       stroke="#8977fc" strokeWidth="1.2" strokeOpacity=".58"/>
     <path d="M45 4H829" stroke="#f1faff" strokeWidth="2" strokeOpacity=".68" filter="url(#c3-soft)"/>
     <path d="M86 80h13l4-8 5 18 5-30 5 34 4-14h10" stroke="#76ecff" strokeWidth="2.5"
@@ -262,7 +262,7 @@ function Chrome({steps, progressPercent}: {steps: readonly Step[]; progressPerce
 
 export default function PreparingStagePanel({
   phase,room,session,localParticipantId,progressPercent,allParticipantsLoaded,
-  audioScheduled,stageReady=false,children,
+  audioScheduled,stageReady=false,startDetail,children,
 }:Props) {
   // Keep the real room roster visible from the first START intent frame.
   // Until a MatchStartSession exists, use canonical READY state, never
@@ -289,6 +289,7 @@ export default function PreparingStagePanel({
     data-testid={session?"preload-state":"start-intent-state"} role="status">
     <div className={styles.plate}>
       <Chrome steps={steps} progressPercent={progress}/>
+      <div className={styles.core}>
       <div className={styles.heading}><h2>PREPARING STAGE</h2></div>
       <p className={styles.subtitle}>Loading stage, characters, animations, and shared epoch…</p>
       <div className={styles.steps} data-testid="preload-steps" aria-label="Tiến trình chuẩn bị">
@@ -355,7 +356,8 @@ export default function PreparingStagePanel({
           })}
         </div>
       </div>}
+      </div>
+      <div className={styles.recovery}>{phase==="start-intent"&&startDetail&&<small>{startDetail}</small>}{children}</div>
     </div>
-    <div className={styles.recovery}>{children}</div>
   </section>;
 }
