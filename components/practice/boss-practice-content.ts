@@ -9,7 +9,7 @@ import { prepareLobbyMatchFreezeInput, isUniqueFreshFrozenLobbyMusic, verifyFroz
 import type { LobbyMatchFreezeInput } from "../../multiplayer/lobby-match-freeze";
 import type { MatchManifest } from "../../multiplayer/types";
 import { BOSS_PRACTICE_MODE, freezeLocalBossPracticeManifest } from "../../multiplayer/boss-practice-contract";
-import { REVIEWED_FLYING_TEMPLE_GOLDEN_V15_POLICY_V2 as policy } from "../../multiplayer/reviewed-scoring-policy";
+import { REVIEWED_FLYING_TEMPLE_FIXED_TURN_POLICY_V2 as policy } from "../../multiplayer/reviewed-scoring-policy";
 
 /** Phase A: existing reviewed CC0 pilot only, never an arbitrary media URL.
  * Separate local mode; no room ID usable for mounted admission.

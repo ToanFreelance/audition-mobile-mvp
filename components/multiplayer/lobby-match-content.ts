@@ -1,6 +1,6 @@
 "use client";
 
-import { DEFAULT_SOLO_SETTINGS, GOLDEN_V15_CONFIG_VERSION, GOLDEN_V15_SEQUENCE_COUNTS, isGoldenV15Cadence } from "../../game/solo-easy";
+import { DEFAULT_SOLO_SETTINGS, GOLDEN_V15_CONFIG_VERSION, GOLDEN_FIXED_TURN_CONFIG_VERSION, GOLDEN_V15_SEQUENCE_COUNTS, goldenCadenceVersion } from "../../game/solo-easy";
 import {
   isPlayableMusicConfig,
   type MusicConfig,
@@ -29,7 +29,7 @@ import { selectLobbyMusicConfig } from "../../multiplayer/lobby-song-config";
 import { WAITING_REVIEWED_AUDIO_CLIENT_ENABLED } from "../../multiplayer/waiting-reviewed-audio-contract";
 
 const LEGACY_GAMEPLAY_CONFIG_VERSION = "solo-easy-locked-v1";
-const GAMEPLAY_CONFIG_VERSION = GOLDEN_V15_CONFIG_VERSION;
+const GAMEPLAY_CONFIG_VERSION = GOLDEN_FIXED_TURN_CONFIG_VERSION;
 const QA_PINNED_RELEASE_WARMUP = process.env.NEXT_PUBLIC_VERCEL_ENV === "preview"
   && process.env.NEXT_PUBLIC_VERCEL_GIT_COMMIT_REF === "pc1-preview/dm37-qa-b920bc8"
   && process.env.NEXT_PUBLIC_VERCEL_GIT_REPO_ID === "1346275720";
@@ -259,9 +259,11 @@ async function frozenContentIdentity(
         fallback: "built-in-human-animation-library",
       };
   // Verify the frozen identity, not the current START default. Existing
-  // legacy matches retain their original config and new matches require V15.
-  const golden = isGoldenV15Cadence(gameplay);
-  const version = golden ? GAMEPLAY_CONFIG_VERSION : LEGACY_GAMEPLAY_CONFIG_VERSION;
+  // legacy matches retain their original config; v2 is not v3 even though
+  // their sequence counts match.
+  const cadence = goldenCadenceVersion(gameplay);
+  const golden = cadence>=2;
+  const version = cadence===3 ? GAMEPLAY_CONFIG_VERSION : cadence===2 ? GOLDEN_V15_CONFIG_VERSION : LEGACY_GAMEPLAY_CONFIG_VERSION;
   const gameplayIdentity = {
     version,
     sequenceCounts: golden ? GOLDEN_V15_SEQUENCE_COUNTS : DEFAULT_SOLO_SETTINGS.sequenceCounts,

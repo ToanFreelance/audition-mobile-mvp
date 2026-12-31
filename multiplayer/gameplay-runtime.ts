@@ -11,6 +11,7 @@ import { ResolvedV2ScoreLedger } from "./live-score-v2-ledger";
 import type { LiveScoreSnapshotV2 } from "./live-score-v2";
 import type { LiveScoreSnapshot } from "./live-score";
 import {
+  isGoldenFixedTurnCadence,
   missPenaltyTurns,
   successHiddenTurns,
   targetSpaceMs,
@@ -19,7 +20,7 @@ import {
   zoneExitMs,
 } from "../game/solo-easy";
 import type { Direction, GameStats, Judgement } from "../game/types";
-import { describeSharedTurn, isSharedPreFinishRestTurn } from "./determinism";
+import { afterFixedGridJudgement, describeSharedTurn, isSharedPreFinishRestTurn, normalizeFixedGridCursor } from "./determinism";
 import type { MatchManifest } from "./types";
 import { assertLocalBossPracticeManifest } from "./boss-practice-contract";
 
@@ -341,6 +342,12 @@ class SharedGameplayInputRuntime {
     this.recordResolved(resolvedEvent);
     this.callbacks.onJudgement?.(resolvedEvent);
 
+    if (isGoldenFixedTurnCadence(this.manifest.gameplay)) {
+      const next=afterFixedGridJudgement(this.manifest,resolvedEvent);
+      this.hiddenThroughTurn=Math.max(this.hiddenThroughTurn,next.turn-1);
+      this.moveToActiveTurn(next.turn,next.reveal);
+      return;
+    }
     if (active.isFinish) {
       const nextTurn = this.activeCommandTurn + this.manifest.gameplay.finishRestTurns + 1;
       const lastRestTurn = nextTurn - 1;
@@ -382,6 +389,17 @@ class SharedGameplayInputRuntime {
       throw new Error("active command turn must be a non-negative integer.");
     }
     finite(revealAtSongTimeMs, "revealAtSongTimeMs");
+    if (isGoldenFixedTurnCadence(this.manifest.gameplay)) {
+      const fixed=normalizeFixedGridCursor(this.manifest,absoluteTurn,revealAtSongTimeMs);
+      if(fixed.turn>absoluteTurn)this.hiddenThroughTurn=Math.max(this.hiddenThroughTurn,fixed.turn-1);
+      this.activeCommandTurn=fixed.turn;
+      this.revealAtSongTimeMs=fixed.reveal;
+      this.commandIndex=0;
+      this.awaitingSpace=false;
+      this.commandVisible=false;
+      this.resolvedActiveTurn=false;
+      return;
+    }
     // Reserve this global slot for everybody, including a catch-up path that
     // lands here directly. It must never become an actionable command or MISS.
     const reserve = isSharedPreFinishRestTurn(this.manifest, absoluteTurn);

@@ -1,5 +1,5 @@
-import { createArrowCommand, isGoldenV15Cadence, soloCycle, targetSpaceMs, type SoloSettings } from "../game/solo-easy";
-import type { ArrowToken } from "../game/types";
+import { createArrowCommand, GOLDEN_V15_SEQUENCE_COUNTS, isGoldenFixedTurnCadence, isGoldenV15Cadence, soloCycle, targetSpaceMs, zoneExitMs, type SoloSettings } from "../game/solo-easy";
+import type { ArrowToken, Judgement } from "../game/types";
 import type { MatchManifest } from "./types";
 
 function fnv1a32(value: string) {
@@ -87,6 +87,61 @@ export function isSharedFinishRestTurn(manifest: MatchManifest, absoluteTurn: nu
   return distance >= 1 && distance <= manifest.gameplay.finishRestTurns;
 }
 
+// Fixed v3 uses the same immutable chart slots as V15. The first L6
+// starts at T15; after each Finish, four shared RestFinish slots consume
+// existing slots, so parity re-anchors to the first L6 command after them.
+const firstFixedL6 = GOLDEN_V15_SEQUENCE_COUNTS.slice(0,5).reduce<number>((n,c)=>n+c,0);
+const firstFixedFinish = GOLDEN_V15_SEQUENCE_COUNTS.reduce<number>((n,c)=>n+c,0)-1;
+const fixedRepeat = GOLDEN_V15_SEQUENCE_COUNTS.slice(5).reduce<number>((n,c)=>n+c,0);
+export function isSharedFixedDanceRestTurn(manifest: MatchManifest, absoluteTurn: number) {
+  if (!isGoldenFixedTurnCadence(manifest.gameplay) || absoluteTurn < firstFixedL6) return false;
+  if (absoluteTurn < firstFixedFinish) return (absoluteTurn-firstFixedL6)%2===1;
+  if (absoluteTurn===firstFixedFinish) return false;
+  const offset=(absoluteTurn-firstFixedFinish-1)%fixedRepeat;
+  const rest=manifest.gameplay.finishRestTurns;
+  return offset>=rest && offset<fixedRepeat-1 && (offset-rest)%2===1;
+}
+
+type FixedCursor={turn:number;reveal:number};
+/** Normalize a fixed-grid cursor even on catch-up: room rests never admit
+ * input or emit a MISS. A command following a rest reveals at its center. */
+export function normalizeFixedGridCursor(manifest:MatchManifest,turn:number,reveal:number):FixedCursor {
+  if (!isGoldenFixedTurnCadence(manifest.gameplay)) throw Error("Expected fixed turn cadence.");
+  const start=turn,g=manifest.gameplay;
+  while (isSharedFixedDanceRestTurn(manifest,turn)||isSharedFinishRestTurn(manifest,turn)) turn++;
+  if (turn>start) reveal=targetSpaceMs(g.spaceStartMs,g.bpmExact,turn-1);
+  return {turn,reveal:Math.max(0,reveal)};
+}
+/** The same transition drives active players, deterministic AI, and score
+ * verification. A MISS consumes one eligible ordinary command; global rests
+ * do not consume that penalty. FINISH always wins, and resets the cycle. */
+export function afterFixedGridJudgement(manifest:MatchManifest, previous:{
+  absoluteTurn:number; judgement:Judgement; atSongTimeMs:number;
+}):FixedCursor {
+  if (!isGoldenFixedTurnCadence(manifest.gameplay)) throw Error("Expected fixed turn cadence.");
+  const g=manifest.gameplay,active=describeSharedTurn(manifest,previous.absoluteTurn);
+  if (active.roomRest) throw Error("Cannot resolve a fixed rest.");
+  if (active.isFinish) {
+    const next=previous.absoluteTurn+g.finishRestTurns+1;
+    return normalizeFixedGridCursor(manifest,next,targetSpaceMs(g.spaceStartMs,g.bpmExact,next-1));
+  }
+  let next=previous.absoluteTurn+1;
+  let penalty=previous.judgement==="miss";
+  for (;;) {
+    const turn=describeSharedTurn(manifest,next);
+    if (turn.isFinish) break;
+    if (turn.roomRest) {next++;continue;}
+    if (penalty) {penalty=false;next++;continue;}
+    break;
+  }
+  const suppressed=next>previous.absoluteTurn+1;
+  const priorTarget=targetSpaceMs(g.spaceStartMs,g.bpmExact,next-1);
+  const reveal=suppressed
+    ? (describeSharedTurn(manifest,next).level>=6 ? priorTarget : zoneExitMs(priorTarget,g.bpmExact))
+    : previous.atSongTimeMs;
+  return normalizeFixedGridCursor(manifest,next,reveal);
+}
+
 export function createDeterministicCommand(manifest: MatchManifest, absoluteTurn: number): ArrowToken[] {
   const appearance = sharedAppearanceAtTurn(manifest, absoluteTurn);
   const seed = deriveDeterministicSeed(manifest.gameplay.seed, absoluteTurn, "shared-command");
@@ -111,7 +166,7 @@ export function describeSharedTurn(manifest: MatchManifest, absoluteTurn: number
     level: appearance.level,
     sequenceIndex: appearance.sequenceIndex,
     isFinish: appearance.isFinish,
-    roomRest: isSharedFinishRestTurn(manifest, absoluteTurn),
+    roomRest: isSharedFinishRestTurn(manifest, absoluteTurn) || isSharedFixedDanceRestTurn(manifest, absoluteTurn),
     targetSpaceMs: targetSpaceMs(manifest.gameplay.spaceStartMs, manifest.gameplay.bpmExact, absoluteTurn),
     command,
     commandHash: hashArrowCommand(command),

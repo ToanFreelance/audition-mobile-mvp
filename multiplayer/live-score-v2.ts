@@ -4,8 +4,8 @@
 import type { GameStats, Judgement } from "../game/types";
 import { getGaugeTiming } from "../game/gauge-timing";
 import { PERFECT_CENTER, judgementFromGaugePercent } from "../game/rhythm";
-import { missPenaltyTurns, successHiddenTurns, targetSpaceMs, turnDurationMs, zoneEntryMs, zoneExitMs } from "../game/solo-easy";
-import { describeSharedTurn, isSharedPreFinishRestTurn } from "./determinism";
+import { isGoldenFixedTurnCadence, missPenaltyTurns, successHiddenTurns, targetSpaceMs, turnDurationMs, zoneEntryMs, zoneExitMs } from "../game/solo-easy";
+import { afterFixedGridJudgement, describeSharedTurn, isSharedPreFinishRestTurn, normalizeFixedGridCursor } from "./determinism";
 import { calculateScoringV2Award } from "../game/scoring-v2";
 import type { MatchManifest } from "./types";
 import {sameCanonicalFrozenScoringPin,type CanonicalFrozenScoringPin} from "./scoring-pin";
@@ -60,11 +60,13 @@ type Cursor={turn:number;reveal:number};
 /** Mirrors only the existing authored runtime appearance/reveal transition.
  * Does not control the actual shared clock, commands, or suppression. */
 function move(manifest:MatchManifest,turn:number,reveal:number):Cursor{
+ if(isGoldenFixedTurnCadence(manifest.gameplay))return normalizeFixedGridCursor(manifest,turn,reveal);
  const g=manifest.gameplay,reserve=isSharedPreFinishRestTurn(manifest,turn),command=reserve?turn+1:turn;
  const afterReserve=reserve||(command>0&&isSharedPreFinishRestTurn(manifest,command-1));
  return {turn:command,reveal:Math.max(0,afterReserve?targetSpaceMs(g.spaceStartMs,g.bpmExact,command-1):reveal)};
 }
 function afterJudgement(manifest:MatchManifest,previous:JudgedTurnV2):Cursor{
+ if(isGoldenFixedTurnCadence(manifest.gameplay))return afterFixedGridJudgement(manifest,previous);
  const g=manifest.gameplay,active=describeSharedTurn(manifest,previous.absoluteTurn);
  if(active.isFinish){const next=previous.absoluteTurn+g.finishRestTurns+1;return move(manifest,next,targetSpaceMs(g.spaceStartMs,g.bpmExact,next-1));}
  const hiddenRequested=previous.judgement==="miss"?missPenaltyTurns(active.level):successHiddenTurns(active.level);

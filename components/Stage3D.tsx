@@ -590,7 +590,7 @@ export default function Stage3D({
     };
 
     type RemoteLabel = { sprite: THREE.Sprite; texture: THREE.CanvasTexture; ctx: CanvasRenderingContext2D; atMs: number; eventId: number; frameVisibleEventId?: number };
-    type EnsembleEntry = { actor: CharacterPresentation; ready: boolean; label: THREE.Sprite | null; head: THREE.Bone | null; returned: boolean; remoteLabel?: RemoteLabel };
+    type EnsembleEntry = { actor: CharacterPresentation; ready: boolean; label: THREE.Sprite | null; labelSize?: {w:number;h:number}; head: THREE.Bone | null; headEnvelope?: THREE.Box3; returned: boolean; remoteLabel?: RemoteLabel };
     const ensembleEntries = new Map<string, EnsembleEntry>();
     let ensembleOrder: readonly string[] = frozenEnsemble ? initialEnsembleOrder(frozenEnsemble.actors.map(a => a.participantId), frozenEnsemble.seed) : [];
     const ensembleBaseZ = CHARACTER_STAGE_POSITION.z + (neonPresentation ? NEON_CHARACTER_STAGE_Z_OFFSET : 0);
@@ -618,8 +618,47 @@ export default function Stage3D({
       });
       return heads.length===1?heads[0]:null;
     };
+    // Use the same authored M3 head/head_geo identity as the gameplay portrait,
+    // plus the actor's exact assembled hair meshes. Sample once at load,
+    // never scan a skin in RAF. The envelope is bone-local, so it follows
+    // rotations and score-driven motion rather than a static world-height guess.
+    // Other rigs / missing or oversized geometry retain the old conservative box.
+    const captureNameHeadEnvelope=(root:THREE.Object3D,head:THREE.Bone):THREE.Box3|undefined=>{
+      const meshes=new Set<THREE.Mesh>();
+      let face=false,hair=false,vertices=0;
+      root.traverse(node=>{
+        if(!(node as THREE.Bone).isBone&&/^(?:head|head_geo)$/i.test(node.name)){
+          node.traverse(part=>{const mesh=part as THREE.Mesh;if(mesh.isMesh){meshes.add(mesh);face=true;}});
+        }
+        if(/^m3-hair-/i.test(node.name)){
+          const mesh=node as THREE.Mesh;if(mesh.isMesh){meshes.add(mesh);hair=true;}
+        }
+      });
+      if(!face||!hair)return;
+      for(const mesh of meshes)vertices+=mesh.geometry?.attributes.position?.count??0;
+      if(!vertices||vertices>30000)return;
+      root.updateWorldMatrix(true,true);
+      const inverse=head.matrixWorld.clone().invert(),point=new THREE.Vector3(),scale=head.getWorldScale(new THREE.Vector3());
+      if(![scale.x,scale.y,scale.z].every(n=>Number.isFinite(n)&&n>0))return;
+      const envelope=new THREE.Box3();
+      for(const mesh of meshes){
+        const count=mesh.geometry?.attributes.position?.count??0;
+        for(let i=0;i<count;i++){
+          mesh.getVertexPosition(i,point);
+          point.applyMatrix4(mesh.matrixWorld).applyMatrix4(inverse);
+          if(![point.x,point.y,point.z].every(Number.isFinite))return;
+          envelope.expandByPoint(point);
+        }
+      }
+      const size=envelope.getSize(new THREE.Vector3()).multiply(scale),center=envelope.getCenter(new THREE.Vector3()).multiply(scale);
+      // Reject an unexpected whole-body node or degenerate attachment rather
+      // than infer a crown. A small world margin covers minor jaw/hair motion.
+      if(envelope.isEmpty()||![size.x,size.y,size.z].every(n=>Number.isFinite(n)&&n>=.10&&n<=1.9)||center.length()>1.2)return;
+      envelope.expandByVector(new THREE.Vector3(.10/scale.x,.13/scale.y,.10/scale.z));
+      return envelope;
+    };
     type PlateRect={x:number;y:number;w:number;h:number};
-    type PlateAnchor={id:string;x:number;top:number;bottom:number;depth:number;pxPerWorld:number};
+    type PlateAnchor={id:string;x:number;top:number;bottom:number;depth:number;pxPerWorld:number;nameW?:number;nameH?:number};
     type PlateChoice={row:number;shift:number};
     // Frozen participant identity, not animated head height/x, owns packing
     // priority. Keep an attached (zero shift) lane while safe; try the other
@@ -631,16 +670,20 @@ export default function Stage3D({
     const sideChoices:PlateChoice[]=[];
     for(const shift of [-.5,.5,-1,1])for(let row=0;row<5;row++)sideChoices.push({row,shift});
     const packHeadplates=(anchors:readonly PlateAnchor[],width:number,height:number,obstacles:readonly PlateRect[])=>{
-      const portrait=height>width, w=Math.min(portrait?118:138,Math.max(72,Math.floor((width-16)/3))),h=Math.round(w*96/512);
+      const portrait=height>width,maxW=Math.min(portrait?124:138,Math.max(72,Math.floor((width-16)/3)));
       const top=Math.max(8,Math.round(height*(portrait?.13:.08))),bottom=Math.round(height*(portrait?.65:.84)),gap=4;
       // CSS pixels, not world units or DPR. Edge clamping counts toward this
       // same cap; when even a bounded shift cannot fit, hide rather than lie
       // about which dancer the plate belongs to.
-      const sideLimit=Math.min(14,w*.12);
       const overlap=(a:PlateRect,b:PlateRect,padding:number)=>a.x<b.x+b.w+padding&&a.x+a.w+padding>b.x&&a.y<b.y+b.h+padding&&a.y+a.h+padding>b.y;
       const occupied:PlateRect[]=[...obstacles];
       const result=new Map<string,PlateRect>();
       for(const a of [...anchors].sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0)){
+        // Reserve the actual painted name and pointer, not a full-width
+        // 118px transparent strip for every short name. Scale down only if
+        // the viewport requires it; preserve a bounded lateral cap.
+        const nativeW=a.nameW??118,nativeH=a.nameH??22,w=Math.min(maxW,nativeW),h=nativeH*w/nativeW;
+        const sideLimit=Math.min(14,w*.12);
         let chosen:PlateRect|undefined, choice:PlateChoice|undefined;
         const previous=plateChoices.get(a.id);
         const tryChoice=(candidate:PlateChoice,padding=gap)=>{
@@ -650,12 +693,18 @@ export default function Stage3D({
           const x=candidate.shift===0?intendedX:Math.max(4,Math.min(width-w-4,intendedX));
           // Spare four CSS pixels between nominal lanes so small changes
           // in animated head heights don't force lane reassignment.
-          const y=Math.min(a.top-h-8-candidate.row*(h+gap+4),bottom-h);
+          const y=Math.min(a.top-h-gap-3-candidate.row*(h+gap+4),bottom-h);
           const r={x,y,w,h};
           if(y>=top&&x>=4&&x+w<=width-4&&Math.abs(x+w/2-a.x)<=sideLimit+1e-6&&
               !occupied.some(b=>overlap(r,b,padding))){chosen=r;choice=candidate;}
         };
-        if(previous?.shift===0)tryChoice(previous);
+        // A collision can temporarily raise a name. Do not pin it high
+        // forever: compact toward its nearest centered lane with clearance
+        // hysteresis before retaining the old lane.
+        if(previous?.shift===0){
+          for(const candidate of centeredChoices)if(candidate.row<previous.row)tryChoice(candidate,gap+3);
+          tryChoice(previous);
+        }
         // Do not permanently lock in an off-head fallback: reattach when a
         // centered lane opens with a little extra clearance. This hysteresis
         // avoids side/center oscillation at a marginal collision boundary.
@@ -699,14 +748,18 @@ export default function Stage3D({
       return {x:(plateCorner.x+1)*width/2,y:(1-plateCorner.y)*height/2,
         depth:plateCorner.z,pxPerWorld:height*camera.projectionMatrix.elements[5]/(2*Math.abs(plateCamera.z))};
     };
-    // World-aligned box around the actual animated head joint. Project ALL
-    // corners (including near side), not a clamped pixel radius. Conservative
-    // proxy covers hair/face through turns and intro closeups; a near-plane
-    // intersection reserves the view instead of laying a plate over a head.
-    const projectHeadBounds=(head:THREE.Vector3,width:number,height:number):PlateRect=>{
+    // Project ALL corners of the measured head-local envelope (or the old
+    // world-aligned fallback around the animated joint), including the near
+    // side. A near-plane intersection reserves the view instead of laying a
+    // plate over a head. No mesh measurement or world AABB scan in RAF.
+    const projectHeadBounds=(head:THREE.Vector3,bone:THREE.Bone,envelope:THREE.Box3|undefined,width:number,height:number):PlateRect=>{
       let left=Infinity,right=-Infinity,top=Infinity,bottom=-Infinity;
-      for(const dx of [-.60,.60])for(const dy of [-.40,.75])for(const dz of [-.60,.60]){
-        plateNdc.copy(head);plateNdc.x+=dx;plateNdc.y+=dy;plateNdc.z+=dz;
+      const xs=envelope?[envelope.min.x,envelope.max.x]:[-.60,.60],
+        ys=envelope?[envelope.min.y,envelope.max.y]:[-.40,.75],
+        zs=envelope?[envelope.min.z,envelope.max.z]:[-.60,.60];
+      for(const dx of xs)for(const dy of ys)for(const dz of zs){
+        if(envelope)plateNdc.set(dx,dy,dz).applyMatrix4(bone.matrixWorld);
+        else{plateNdc.copy(head);plateNdc.x+=dx;plateNdc.y+=dy;plateNdc.z+=dz;}
         const p=projectPlatePoint(plateNdc,width,height);
         if(!p)return {x:0,y:0,w:width,h:height};
         left=Math.min(left,p.x);right=Math.max(right,p.x);top=Math.min(top,p.y);bottom=Math.max(bottom,p.y);
@@ -753,11 +806,11 @@ export default function Stage3D({
         if(!entry.head)continue;
         if(entry.label)eligibleCount++;
         entry.head.getWorldPosition(plateWorld);
-        const head=projectHeadBounds(plateWorld,width,height);
+        const head=projectHeadBounds(plateWorld,entry.head,entry.headEnvelope,width,height);
         obstacles.push(head);
         const p=projectPlatePoint(plateWorld,width,height);
         if(!p||p.depth< -1||p.depth>1||p.x<0||p.x>width||p.y<0||p.y>height)continue;
-        const anchor={id,x:p.x,top:head.y,bottom:head.y+head.h,depth:p.depth,pxPerWorld:p.pxPerWorld};
+        const anchor={id,x:p.x,top:head.y,bottom:head.y+head.h,depth:p.depth,pxPerWorld:p.pxPerWorld,nameW:entry.labelSize?.w,nameH:entry.labelSize?.h};
         if(entry.label)anchors.push(anchor);
         if(remoteEligible)remoteAnchors.push(anchor);
       }
@@ -773,7 +826,7 @@ export default function Stage3D({
       // local center legend; use only bounded lateral drift, then hide if no honest lane.
       if(remoteAnchors.length&&cachedRemoteHudObstacles){
         const packedRemote=packRemoteJudgementLabels(remoteAnchors.map(a=>({id:a.id,x:a.x,
-          ceilingY:a.top-8,preferredCeilingY:packed.get(a.id)?.y})),width,height,frozenEnsemble?.actors.length??0,
+          ceilingY:packed.get(a.id)?.y??a.top-8})),width,height,frozenEnsemble?.actors.length??0,
           [...obstacles,...packed.values(),...cachedRemoteHudObstacles]);
         for(const a of remoteAnchors){
           const r=packedRemote.get(a.id),label=ensembleEntries.get(a.id)?.remoteLabel;
@@ -801,19 +854,32 @@ export default function Stage3D({
       root.position.z += (ensembleBaseZ+z-root.position.z)*ease;
     };
     const createEnsembleName = (name: string, local: boolean) => {
-      const canvas = document.createElement("canvas"); canvas.width=512; canvas.height=96;
+      // One 2x canvas per frozen identity; no per-frame paint/upload.
+      const canvas = document.createElement("canvas"); canvas.width=248; canvas.height=local?62:44;
       const ctx = canvas.getContext("2d");
       if (!ctx) throw Error("Không thể tạo bảng tên nhân vật.");
-      ctx.font="bold 56px sans-serif"; ctx.textAlign="center"; ctx.textBaseline="middle";
-      ctx.shadowColor="rgba(0,0,0,.9)"; ctx.shadowBlur=6; ctx.shadowOffsetY=2;
-      ctx.fillStyle = local ? "#ffe68b" : "#fff";
+      const font="800 32px sans-serif";
+      ctx.font=font;
       const nameChars=Array.from(name);let visibleName=name;
-      while(ctx.measureText(visibleName).width>476&&nameChars.length){nameChars.pop();visibleName=nameChars.join("")+"…";}
-      ctx.fillText(visibleName,256,48);
+      while(ctx.measureText(visibleName).width>232&&nameChars.length){nameChars.pop();visibleName=nameChars.join("")+"…";}
+      canvas.width=Math.max(32,Math.ceil(ctx.measureText(visibleName).width+16));
+      // Resizing clears the context. Restore the exact font/paint settings.
+      ctx.font=font;ctx.textAlign="center";ctx.textBaseline="middle";ctx.lineJoin="round";
+      ctx.strokeStyle="#0e1024";ctx.lineWidth=4;ctx.fillStyle=local?"#ffe68b":"#ffffff";
+      const centerX=canvas.width/2,textY=canvas.height-22;
+      ctx.strokeText(visibleName,centerX,textY);ctx.fillText(visibleName,centerX,textY);
+      if(local){
+        // Small downward pointer above the local name only. Its reserved
+        // strip does not change the name baseline relative to the head.
+        ctx.beginPath();ctx.moveTo(centerX-11,3);ctx.lineTo(centerX+11,3);ctx.lineTo(centerX,17);ctx.closePath();
+        ctx.stroke();ctx.fill();
+      }
       const texture = new THREE.CanvasTexture(canvas);
-      const label = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, transparent: true, depthTest:false, depthWrite: false }));
-      label.scale.set(2.2,.4125,1);label.renderOrder=100;label.visible=false;
-      return label;
+      texture.colorSpace=THREE.SRGBColorSpace;
+      texture.generateMipmaps=false;texture.minFilter=THREE.LinearFilter;
+      const label = new THREE.Sprite(new THREE.SpriteMaterial({ map:texture,transparent:true,depthTest:false,depthWrite:false,toneMapped:false,fog:false }));
+      label.renderOrder=100;label.visible=false;
+      return {label,size:{w:canvas.width/2,h:canvas.height/2}};
     };
     const remoteLabelOutcomes = {
       remotePresentationValidArrival: "valid-arrival",
@@ -915,7 +981,12 @@ export default function Stage3D({
         if (entry.head) {
           try {
             const name = identity.accountLevel === undefined ? identity.displayName : `Lv.${identity.accountLevel} ${identity.displayName}`;
-            entry.label = createEnsembleName(name, identity.participantId === frozenEnsemble?.localParticipantId);
+            if(m3){
+              try{entry.headEnvelope=captureNameHeadEnvelope(actor.root,entry.head);}
+              catch{/* Optional geometry witness failed: keep the conservative box. */}
+            }
+            const nameplate=createEnsembleName(name, identity.participantId === frozenEnsemble?.localParticipantId);
+            entry.label=nameplate.label;entry.labelSize=nameplate.size;
             stage.add(entry.label);
           } catch {
             if(entry.label){stage.remove(entry.label);entry.label.material.map?.dispose();entry.label.material.dispose();entry.label=null;}

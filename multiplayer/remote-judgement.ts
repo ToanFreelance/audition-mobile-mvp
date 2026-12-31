@@ -1,5 +1,5 @@
-import { describeSharedTurn, isSharedPreFinishRestTurn } from "./determinism";
-import { turnDurationMs, zoneEntryMs, zoneExitMs } from "../game/solo-easy";
+import { afterFixedGridJudgement, describeSharedTurn, isSharedPreFinishRestTurn } from "./determinism";
+import { isGoldenFixedTurnCadence, turnDurationMs, zoneEntryMs, zoneExitMs } from "../game/solo-easy";
 import { isRoomTransportEnvelope, type RoomTransportEnvelope } from "./transport";
 import { P42_QA_DRIFT_WARNING_MS } from "./shared-clock";
 import type { MatchManifest } from "./types";
@@ -131,9 +131,24 @@ export function validatePresentationJudgement(input: JudgementValidation): Multi
         event.level !== shared.level || event.isFinish !== shared.isFinish || event.commandHash !== shared.commandHash) return reject("authored-mismatch");
     // MISS can be a visible early SPACE or authored expiry. Previous success can
     // reveal this turn as early as the preceding zone entry; hidden/rest only delays it.
-    const earliest = judgement === "miss"
+    let earliest = judgement === "miss"
       ? Math.max(0, turn === 0 ? shared.targetSpaceMs-turnMs : zoneEntryMs(shared.targetSpaceMs-turnMs,bpmExact))
       : zoneEntryMs(shared.targetSpaceMs,bpmExact);
+    if (isGoldenFixedTurnCadence(manifest.gameplay)) {
+      // On a fixed chart, a command following any shared rest cannot be
+      // revealed before that rest's center. A known prior judgement also
+      // proves the player's next permitted cursor even if packets were lost.
+      if (turn>0) {
+        const previousShared=describeSharedTurn(manifest,turn-1);
+        if(previousShared.roomRest)earliest=Math.max(earliest,previousShared.targetSpaceMs);
+      }
+      if (previous?.judgement) {
+        const next=afterFixedGridJudgement(manifest,{absoluteTurn:previous.absoluteTurn,
+          judgement:previous.judgement,atSongTimeMs:previous.atSongTimeMs});
+        if(turn<next.turn)return reject("authored-mismatch");
+        if(turn===next.turn)earliest=Math.max(earliest,next.reveal);
+      }
+    }
     if (at < earliest || at > zoneExitMs(shared.targetSpaceMs,bpmExact)) return reject("outside-zone");
     const actionUntil=remoteActionUntilMs(shared.targetSpaceMs,bpmExact,durationMs,shared.isFinish ? manifest.gameplay.finishRestTurns : 0);
     if (!Number.isFinite(actionUntil) || now >= actionUntil) return reject("action-expired");
