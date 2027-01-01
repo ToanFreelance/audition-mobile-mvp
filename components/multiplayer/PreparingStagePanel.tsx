@@ -20,6 +20,8 @@ type Props = {
   audioScheduled: boolean;
   stageReady?: boolean;
   startDetail?: string | null;
+  /** Pure presentation; only use for an ordinary single-status + exit row. */
+  inlineFooter?: boolean;
   children?: ReactNode;
 };
 
@@ -262,7 +264,7 @@ function Chrome({steps, progressPercent}: {steps: readonly Step[]; progressPerce
 
 export default function PreparingStagePanel({
   phase,room,session,localParticipantId,progressPercent,allParticipantsLoaded,
-  audioScheduled,stageReady=false,startDetail,children,
+  audioScheduled,stageReady=false,startDetail,inlineFooter=false,children,
 }:Props) {
   // Keep the real room roster visible from the first START intent frame.
   // Until a MatchStartSession exists, use canonical READY state, never
@@ -358,7 +360,12 @@ export default function PreparingStagePanel({
         </div>
       </div>}
       </div>
-      <div className={styles.recovery}>{phase==="start-intent"&&startDetail&&<small>{startDetail}</small>}{children}</div>
+      <div className={styles.recovery} data-inline-footer={inlineFooter?"1":undefined}>
+        {inlineFooter&&<svg className={styles.footerWave} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <path d="M2 11v2M6 7v10M10 3v18M14 5v14M18 8v8M22 11v2" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round"/>
+        </svg>}
+        {phase==="start-intent"&&startDetail&&<small>{startDetail}</small>}{children}
+      </div>
     </div>
   </section>;
 }

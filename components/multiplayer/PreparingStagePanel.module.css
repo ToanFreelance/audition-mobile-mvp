@@ -128,3 +128,37 @@
 /* Preserve exact diagnostic DOM hooks, but hide raw match/epoch identifiers
    from the ordinary preparing screen. They remain available to QA probes. */
 .metadata{clip-path:inset(50%);pointer-events:none;}
+
+/* Owner reference IMG_6630: one calm, inline status row. The plate and existing
+   footer reserve are unchanged; only the ordinary preloading footer opts in.
+   Recovery/activation/shared-epoch children retain the scrollable stack. */
+.recovery[data-inline-footer="1"]{
+  display:grid;grid-template-columns:clamp(14px,4.5cqw,24px) minmax(0,1fr) minmax(0,37%);
+  align-items:center;align-content:safe center;justify-content:stretch;
+  column-gap:clamp(5px,1.8cqw,9px);row-gap:0;padding:2px 5px 0;
+}
+.footerWave{
+  grid-column:1;grid-row:1;width:100%;height:auto;color:#83e8ff;
+  filter:drop-shadow(0 0 .45cqw #58d7f2a0);flex:none;
+}
+.recovery[data-inline-footer="1"]>:not(.footerWave):not([data-testid="preparing-exit-controls"]){
+  grid-column:2;grid-row:1;min-width:0;max-width:100%;margin:0;
+  display:block;padding:0;text-align:left;white-space:normal;overflow-wrap:anywhere;
+  color:#e4ddf5;font-size:clamp(10px,2.7cqw,15px);font-weight:600;
+  font-style:normal;letter-spacing:0;line-height:1.25;
+}
+.recovery[data-inline-footer="1"]>div:not([data-testid="preparing-exit-controls"])>small{
+  color:inherit;font-size:inherit;font-weight:inherit;line-height:inherit;
+}
+.recovery[data-inline-footer="1"]>[data-testid="preparing-exit-controls"]{
+  grid-column:3;grid-row:1;display:block;min-width:0;padding:0;margin:0;
+}
+.panel .recovery[data-inline-footer="1"] button{
+  width:100%;min-height:44px;padding:4px 5px;white-space:normal;
+  border:1px solid rgba(178,159,240,.55);border-radius:999px;
+  background:rgba(35,31,78,.64);box-shadow:inset 0 1px 0 #bcb4f022;
+  font-size:clamp(10px,2.7cqw,14px);line-height:1.15;
+}
+
+/* The inline row has one shared divider; do not repeat the legacy child lines. */
+.panel .recovery[data-inline-footer="1"]>div{border-top:0;}

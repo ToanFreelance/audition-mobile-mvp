@@ -4573,6 +4573,12 @@ function LegacyWaitingRoomPanel({
             )}
   </>);
 
+  const checkingReviewedAudio = room.status === "preloading" && Boolean(room.matchStart?.reviewedAudio) && !reviewedAudioReady;
+  const inlinePreparingFooter = Boolean(room.status === "preloading" && matchStartSession && preparingExit
+    && !preparingExitNotice && !activePreloadContentFailure && !activePreloadCasFailure
+    && !activeClockSyncFailure && !gameplayHandoffError && (!syncOptions || canonicalVerified)
+    && !(checkingReviewedAudio && (audioActivationNonce === 0 || allParticipantsLoaded)));
+
   return (
     <>
     <main className={styles.shell} data-testid="lobby-root" onClickCapture={event => {
@@ -4878,7 +4884,10 @@ function LegacyWaitingRoomPanel({
             progressPercent={launchProgressPercent}
             allParticipantsLoaded={allParticipantsLoaded}
             audioScheduled={gameplaySchedule?.sessionKey === matchStartSessionKey}
+            inlineFooter={inlinePreparingFooter}
           >
+            {inlinePreparingFooter && !checkingReviewedAudio && !allParticipantsLoaded &&
+              <small data-testid="preparing-inline-status">Đang tải sân khấu…</small>}
             {(room.status === "countdown" || room.status === "playing") ? (
               <em
                 className={styles.preloadAllLoaded}
@@ -4893,12 +4902,13 @@ function LegacyWaitingRoomPanel({
               </em>
             ) : allParticipantsLoaded ? (
               <em className={styles.preloadAllLoaded} data-testid="preload-all-loaded">
-                ALL CLIENTS LOADED
+                {inlinePreparingFooter ? "Đã tải đủ · Đang đồng bộ…" : "ALL CLIENTS LOADED"}
               </em>
             ) : null}
             {room.status === "preloading" && room.matchStart?.reviewedAudio && !reviewedAudioReady && (
               <div className={styles.preloadAudioState} role="status" data-testid="reviewed-audio-preflight">
-                <small>{gameplayHandoffError ?? "Đang xác minh âm thanh đã tải trước khi gửi LOADED…"}</small>
+                <small>{gameplayHandoffError ?? (inlinePreparingFooter
+                  ? "Đang kiểm tra âm thanh…" : "Đang xác minh âm thanh đã tải trước khi gửi LOADED…")}</small>
                 {(gameplayHandoffError || audioActivationNonce === 0) && (
                   <button className={styles.preloadAudioButton} type="button" onClick={activateGameplayAudioFromGesture}>
                     KÍCH HOẠT ÂM THANH
@@ -4998,7 +5008,9 @@ function LegacyWaitingRoomPanel({
                 >
                   {preloadExitPending ? "ĐANG XÁC MINH…"
                     : preparingExitNotice?.unresolvedRevision !== undefined ? "KIỂM TRA TRẠNG THÁI"
-                    : preparingExit.action === "cancel-preload" ? "HỦY BẮT ĐẦU" : "RỜI PHÒNG"}
+                    : preparingExit.action === "cancel-preload"
+                      ? (inlinePreparingFooter ? "Hủy bắt đầu" : "HỦY BẮT ĐẦU")
+                      : (inlinePreparingFooter ? "Rời phòng" : "RỜI PHÒNG")}
                 </button>
               </div>
             )}
