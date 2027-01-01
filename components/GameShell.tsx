@@ -1,7 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import NextImage from "next/image";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+
 import { createChartFromMusicConfig } from "../game/chart";
 import { DEFAULT_MUSIC_CONFIG, isPlayableMusicConfig, type MusicConfig } from "../game/music-config";
 import { RhythmRuntime, SCORE_ZONE_END, SCORE_ZONE_START } from "../game/runtime";
@@ -12,12 +12,13 @@ import Stage3D from "./Stage3D";
 import GameCommandTokenVisual from "./GameCommandTokenVisual";
 import AuditionGauge from "./AuditionGauge";
 import JudgementLabel from "./JudgementLabel";
+import PulseControls from "./controls/PulseControls";
+import {usePulseControls} from "./controls/usePulseControls";
 import PortraitGameMenu, { CONTROL_SPACING_MAX, CONTROL_SPACING_STEP, type CameraPreset, type ControlLayout, type ControlSize } from "./PortraitGameMenu";
 import { createCharacterPresentationEvent } from "./character/choreography";
 import type { CharacterPresentationEvent } from "./character/character-types";
 
 const INITIAL_STATS: GameStats = { score: 0, combo: 0, maxCombo: 0, perfect: 0, great: 0, cool: 0, bad: 0, miss: 0 };
-const DIRECTIONS: Direction[] = ["left", "up", "down", "right"];
 const READY_START_SECONDS = 4;
 const START_CUE_MS = 850;
 const SETTING_KEYS = {
@@ -59,6 +60,7 @@ export default function GameShell() {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuTriggerRef = useRef<HTMLButtonElement>(null);
   const [exitConfirmOpen, setExitConfirmOpen] = useState(false);
+  const pulse=usePulseControls();
   const [controlLayout, setControlLayout] = useState<ControlLayout>("space-left");
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>("center");
   const [controlSize, setControlSize] = useState<ControlSize>("default");
@@ -383,16 +385,11 @@ export default function GameShell() {
             </div>
           </div>
           <div className="bottom-chat"><small>&lt;Public&gt;</small><span>Welcome to Audition Mobile!</span><span>Show your moves!</span><b>All <i>▶</i></b></div><div className="bottom-mode"><strong>Audition - Club Dance</strong><span>{selectedMusic.BPM_exact} BPM <b>Hard</b></span><div>★★★☆☆</div></div><button className="exit-button">⇥<small>EXIT</small></button>
-          <div className="mobile-controls" data-control-layout={controlLayout} data-control-size={controlSize} data-control-spacing={controlSpacing} style={{ "--portrait-control-gap-extra": `${controlSpacing}px` } as CSSProperties}>
-            <button className={`space-control ${spacePressed ? "pressed" : ""}`} onPointerDown={(event) => { event.preventDefault(); pressSpace(); }} aria-label="SPACE">
-              <NextImage className="portrait-space-art" src="/ui/controls/portrait-space-from-sketch.png" alt="" width={315} height={150} priority unoptimized draggable={false} aria-hidden="true" />
-            </button>
-            <div className="dpad-control">
-              <NextImage className="portrait-dpad-art" src="/ui/controls/portrait-dpad-from-sketch.png" alt="" width={206} height={190} priority unoptimized draggable={false} aria-hidden="true" />
-              {DIRECTIONS.map(direction => <button key={direction} className={`dpad-${direction} ${activeDirection === direction ? "pressed" : ""} ${arrowCommand[completed]?.requiredDirection === direction ? "target" : ""}`} onPointerDown={(event) => { event.preventDefault(); pressDirection(direction); }} aria-label={direction} />)}
-            </div>
-          </div>
-          {menuOpen && <PortraitGameMenu controlLayout={controlLayout} cameraPreset={cameraPreset} controlSize={controlSize} controlSpacing={controlSpacing} exitConfirmOpen={exitConfirmOpen} returnFocusRef={menuTriggerRef} onControlLayoutChange={persistControlLayout} onCameraPresetChange={persistCameraPreset} onControlSizeChange={persistControlSize} onControlSpacingChange={persistControlSpacing} onRequestExit={() => setExitConfirmOpen(true)} onCancelExit={() => setExitConfirmOpen(false)} onConfirmExit={leaveGame} onClose={closeMenu} />}
+          <PulseControls onResize={pulse.setDockSize} prefs={pulse.prefs} marks={pulse.marks} onMark={pulse.mark}
+            disabled={!started || finished || menuOpen || songPickerOpen}
+            activeDirection={activeDirection} spacePressed={spacePressed} target={arrowCommand[completed]?.requiredDirection}
+            onInput={key => key === "space" ? pressSpace() : pressDirection(key)} />
+          {menuOpen && <PortraitGameMenu pulse={pulse} controlLayout={controlLayout} cameraPreset={cameraPreset} controlSize={controlSize} controlSpacing={controlSpacing} exitConfirmOpen={exitConfirmOpen} returnFocusRef={menuTriggerRef} onControlLayoutChange={persistControlLayout} onCameraPresetChange={persistCameraPreset} onControlSizeChange={persistControlSize} onControlSpacingChange={persistControlSpacing} onRequestExit={() => setExitConfirmOpen(true)} onCancelExit={() => setExitConfirmOpen(false)} onConfirmExit={leaveGame} onClose={closeMenu} />}
           {!started && !finished && !audioError && <div className="start-overlay"><div className="ready-card"><span>CLUB AUDITION</span><h1>READY?</h1><p>{!musicLoading && musicLibrary.length === 0 && <strong>No playable saved charts available.<br /></strong>}Song: <b>{selectedMusic.title}</b><br />SPACE #1: <b>{firstPerfectSeconds.toFixed(3)}s</b> · BPM exact: <b>{activeChart.bpm.toFixed(4)}</b><br />Intro → Sẵn sàng → 3 · 2 · 1 → Bắt đầu → first SPACE.</p><button onClick={startGame} disabled={musicLoading || audioState !== "ready" || !musicLibrary.some(item => item.id === selectedMusic.id)}>START</button><button className="song-select-button" onClick={openSongPicker} disabled={musicLoading}>♫ SELECT SONG</button><button className="configure-button" onClick={() => { window.location.href = "/tools/music-config"; }}>⚙ CONFIGURE MUSIC</button><button className="sound-button" onClick={() => { window.location.href = "/tools/audio-timing"; }}>🧪 AUDIO TIMING</button><button className="sound-button" onClick={() => { window.location.href = "/tools/rhythm-benchmark"; }}>📊 RHYTHM BENCHMARK</button><button className="sound-button" onClick={retryAudio} disabled={audioState === "loading"}>TEST SOUND</button></div></div>}
           {finished && <div className="start-overlay"><div className="ready-card results-card"><span>DANCE COMPLETE</span><h1>{stats.score.toLocaleString()}</h1><p>P {stats.perfect} · G {stats.great} · C {stats.cool} · B {stats.bad} · M {stats.miss}</p><button onClick={openSongPicker}>SELECT SONG</button></div></div>}
           {songPickerOpen && <SongPicker songs={musicLibrary} selectedId={selectedMusic.id} onSelect={chooseMusic} onClose={() => setSongPickerOpen(false)} />}

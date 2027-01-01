@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import NextImage from "next/image";
 import AuditionGauge from "../AuditionGauge";
 import GameCommandTokenVisual from "../GameCommandTokenVisual";
@@ -8,6 +8,8 @@ import JudgementLabel from "../JudgementLabel";
 import Stage3D from "../Stage3D";
 import { isCapturedPortrait } from "../../multiplayer/results-scoreboard";
 import { gameplayPortraitLookKey } from "./waiting-room-portrait";
+import PulseControls from "../controls/PulseControls";
+import {usePulseControls} from "../controls/usePulseControls";
 import PortraitGameMenu from "../PortraitGameMenu";
 import { clearGamePrefs, GAME_PREFS_DEFAULTS, gamePrefsStorage, normalizeControlSpacing,
   readGamePrefs, setGamePref, clearMusicVolumePref, MUSIC_VOLUME_DEFAULT, readMusicVolume, setMusicVolumePref, readMatchCameraMode, setMatchCameraMode, clearMatchCameraMode, type MatchCameraMode, type CameraPreset, type ControlLayout, type ControlSize } from "../settings/game-prefs";
@@ -51,7 +53,6 @@ import PreparingStagePanel from "./PreparingStagePanel";
 import { recordC3StartCheckpoint } from "./c3-start-trace";
 import { localLaunchElapsedMs } from "../../multiplayer/lobby-launch-observation";
 
-const DIRECTIONS: readonly Direction[] = ["left", "up", "down", "right"];
 const formatTime = (timeMs: number) => {
   const total = Math.max(0, Math.floor(timeMs / 1000));
   return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
@@ -335,6 +336,7 @@ export default function LiveMultiplayerGameplay(props: {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuTriggerRef = useRef<HTMLButtonElement>(null);
   const [exitConfirmOpen, setExitConfirmOpen] = useState(false);
+  const pulse=usePulseControls();
   const [controlLayout, setControlLayout] = useState<ControlLayout>("space-left");
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>("center");
   const [matchCameraMode,setMatchCameraModeState] = useState<MatchCameraMode>("auto");
@@ -882,6 +884,12 @@ export default function LiveMultiplayerGameplay(props: {
     };
     return () => { keyboardInputRef.current = null; };
   });
+  const pulseInput = useCallback((key: "space" | Direction, stamp: number, enteredAt: number) => {
+    const committed = keyboardInputRef.current;
+    if (!committed || committed.menuOpen || committed.audioEnded) return;
+    if (key === "space") committed.pressSpace(stamp, "pointer", enteredAt);
+    else committed.pressDirection(key);
+  }, []);
   useEffect(() => {
     // Runtime snapshots may render every RAF. Never rebind a global listener
     // each frame just because HUD numbers/gauge changed.
@@ -918,7 +926,8 @@ export default function LiveMultiplayerGameplay(props: {
     const prefs = gamePrefsStorage();
     const saved = clearGamePrefs(prefs);
     const matchCameraCleared = clearMatchCameraMode(prefs);
-    return clearMusicVolumePref(prefs) && saved && matchCameraCleared;
+    const pulseCleared=pulse.reset();
+    return clearMusicVolumePref(prefs) && saved && matchCameraCleared && pulseCleared;
   };
   const closeMenu = () => { setExitConfirmOpen(false); setMenuOpen(false); };
 
@@ -1127,40 +1136,13 @@ export default function LiveMultiplayerGameplay(props: {
             </div>
           </div>
 
-          <div
-            className="mobile-controls"
-            inert={entryCurtainVisible}
-            data-control-layout={controlLayout}
-            data-control-size={controlSize}
-            data-control-spacing={controlSpacing}
-            style={{ "--portrait-control-gap-extra": `${controlSpacing}px` } as CSSProperties}
-          >
-            <button className={`space-control ${spacePressed ? "pressed" : ""}`}
-              disabled={snapshot.audioEnded} data-testid="gameplay-space"
-              onPointerDown={event => { event.preventDefault(); pressSpace(event.timeStamp, "pointer"); }} aria-label="SPACE">
-              <NextImage className="portrait-space-art"
-                src="/ui/controls/portrait-space-from-sketch.png"
-                alt="" width={315} height={150} priority unoptimized draggable={false} aria-hidden="true" />
-            </button>
-            <div className="dpad-control">
-              <NextImage className="portrait-dpad-art"
-                src="/ui/controls/portrait-dpad-from-sketch.png"
-                alt="" width={206} height={190} priority unoptimized draggable={false} aria-hidden="true" />
-              {DIRECTIONS.map(direction => (
-                <button
-                  key={direction}
-                  className={`dpad-${direction} ${activeDirection === direction ? "pressed" : ""}
-                    ${nextArrow === direction ? "target" : ""}`}
-                  data-testid={`gameplay-${direction}`}
-                  disabled={snapshot.audioEnded}
-                  onPointerDown={event => { event.preventDefault(); pressDirection(direction); }}
-                  aria-label={direction}
-                />
-              ))}
-            </div>
-          </div>
+          <PulseControls onResize={pulse.setDockSize} prefs={pulse.prefs} marks={pulse.marks} onMark={pulse.mark}
+            disabled={entryCurtainVisible || menuOpen || snapshot.audioEnded || !snapshot.started}
+            activeDirection={activeDirection} spacePressed={spacePressed} target={nextArrow}
+            onInput={pulseInput} />
           {menuOpen && (
             <PortraitGameMenu
+              pulse={pulse}
               controlLayout={controlLayout}
               cameraPreset={cameraPreset}
               matchCamera={{mode:matchCameraMode,onChange:mode=>{setMatchCameraModeState(mode);setMatchCameraMode(gamePrefsStorage(),mode);}}}

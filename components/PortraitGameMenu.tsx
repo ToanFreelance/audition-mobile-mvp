@@ -1,9 +1,11 @@
+import PulseSettings, {type PulseSettingsBinding} from "./controls/PulseSettings";
 import { useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { CONTROL_SPACING_MAX, CONTROL_SPACING_STEP, type CameraPreset, type MatchCameraMode, type ControlLayout, type ControlSize } from "./settings/game-prefs";
 
 export { CONTROL_SPACING_MAX, CONTROL_SPACING_STEP, type CameraPreset, type ControlLayout, type ControlSize } from "./settings/game-prefs";
 
 type Props = {
+  pulse?: PulseSettingsBinding;
   controlLayout: ControlLayout;
   cameraPreset: CameraPreset;
   matchCamera?: { mode: MatchCameraMode; onChange: (value: MatchCameraMode) => void };
@@ -40,6 +42,7 @@ const sizeOptions: Array<{ value: ControlSize; label: string }> = [
 ];
 
 export default function PortraitGameMenu({
+  pulse,
   controlLayout,
   cameraPreset,
   matchCamera,
@@ -112,7 +115,7 @@ export default function PortraitGameMenu({
   return (
     <div className="portrait-menu-backdrop" role="presentation" onPointerDown={onClose}>
       <section
-        className={onRestoreGameplayPrefs ? "portrait-game-menu portrait-game-menu--game-prefs" : "portrait-game-menu"}
+        className={onRestoreGameplayPrefs || pulse ? "portrait-game-menu portrait-game-menu--game-prefs" : "portrait-game-menu"}
         ref={dialogRef}
         tabIndex={-1}
         onKeyDown={onMenuKeyDown}
@@ -154,13 +157,13 @@ export default function PortraitGameMenu({
                 <span aria-hidden="true">{musicVolume.value}%</span>
               </div>
             </SettingRow>}
-            <SettingRow label="Control Layout">
+            {pulse ? <PulseSettings binding={pulse}/> : <SettingRow label="Control Layout">
               <div className="portrait-segments portrait-layout-segments" role="group" aria-label="Control Layout">
                 {layoutOptions.map((option) => (
                   <button key={option.value} type="button" className={controlLayout === option.value ? "selected" : ""} aria-pressed={controlLayout === option.value} onClick={() => onControlLayoutChange(option.value)}>{option.label}</button>
                 ))}
               </div>
-            </SettingRow>
+            </SettingRow>}
             {matchCamera && <SettingRow label="Camera Mode">
               <div className="portrait-segments" role="group" aria-label="Camera Mode">
                 {(["auto","fixed"] as const).map(mode => (
@@ -175,6 +178,7 @@ export default function PortraitGameMenu({
                 ))}
               </div>
             </SettingRow>
+            {!pulse && <>
             <SettingRow label="Control Size">
               <div className="portrait-segments" role="group" aria-label="Control Size">
                 {sizeOptions.map((option) => (
@@ -197,6 +201,7 @@ export default function PortraitGameMenu({
                 <span>{controlSpacing === 0 ? "Default" : `+${controlSpacing}px`}</span>
               </div>
             </SettingRow>
+            </>}
             {onRestoreGameplayPrefs && <>
             <button className="portrait-menu-action close" type="button" onClick={() => {
               const persisted = onRestoreGameplayPrefs();
