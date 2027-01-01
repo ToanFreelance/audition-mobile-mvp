@@ -1,7 +1,8 @@
+import { memo } from "react";
 import type { Direction } from "../game/types";
 
 /** Shared, owner-established gameplay command artwork for solo and multiplayer HUD. */
-export default function CommandTokenVisual({ direction, state, target, visualId }: { direction: Direction; state: "normal" | "completed" | "reverse"; target: boolean; visualId: string }) {
+function CommandTokenVisual({ direction, state, target, visualId }: { direction: Direction; state: "normal" | "completed" | "reverse"; target: boolean; visualId: string }) {
   const rotation = direction === "right" ? 0 : direction === "down" ? 90 : direction === "left" ? 180 : 270;
   const id = `command-token-${visualId.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
   const palette = state === "completed"
@@ -28,3 +29,5 @@ export default function CommandTokenVisual({ direction, state, target, visualId 
   </svg>;
 }
 
+// The HUD clock updates each frame; artwork only depends on these scalar props.
+export default memo(CommandTokenVisual);

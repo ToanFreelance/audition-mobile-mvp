@@ -17,32 +17,38 @@ export const GOLDEN_V15_SEQUENCE_COUNTS = [1, 2, 3, 4, 5, 6, 6, 6, 5] as const;
 export const GOLDEN_FIXED_TURN_CONFIG_VERSION = "solo-easy-locked-v3";
 export const GOLDEN_FIXED_TURN_CONFIG_HASH = "sha256:f023dd12a52cd9397133d5a61f4ae69240d33c7fcaf7f4984254f37cc4ec8a9d";
 
+// V4 allows the next eligible Finish to consume the same personal MISS penalty.
+export const GOLDEN_FINISH_PENALTY_CONFIG_VERSION = "solo-easy-locked-v4";
+export const GOLDEN_FINISH_PENALTY_CONFIG_HASH = "sha256:6f1427a3333fb2167ca080ff0bb45509eaa05c9e1252f92c4e5a42027b7322ce";
+
 type FrozenCadenceIdentity = {
   configVersion: string; configHash: string;
   sequenceCounts: readonly number[]; commandLengths: readonly number[]; finishRestTurns: number;
 };
 
-/** Exact frozen identity: v2 and v3 share counts, but not execution semantics.
+/** Exact frozen identity: v2, v3 and v4 share counts, but not execution semantics.
  * The historical non-V15 path is unchanged; mixed modern tuple fields fail. */
-export function goldenCadenceVersion(config: FrozenCadenceIdentity): 1 | 2 | 3 {
+export function goldenCadenceVersion(config: FrozenCadenceIdentity): 1 | 2 | 3 | 4 {
   const sameList = (actual: readonly number[], expected: readonly number[]) => Array.isArray(actual)
     && actual.length === expected.length && expected.every((value, i) => actual[i] === value);
   const version2 = config.configVersion === GOLDEN_V15_CONFIG_VERSION;
   const hash2 = config.configHash === GOLDEN_V15_CONFIG_HASH;
   const version3 = config.configVersion === GOLDEN_FIXED_TURN_CONFIG_VERSION;
   const hash3 = config.configHash === GOLDEN_FIXED_TURN_CONFIG_HASH;
+  const version4 = config.configVersion === GOLDEN_FINISH_PENALTY_CONFIG_VERSION;
+  const hash4 = config.configHash === GOLDEN_FINISH_PENALTY_CONFIG_HASH;
   const counts = sameList(config.sequenceCounts, GOLDEN_V15_SEQUENCE_COUNTS);
-  if (!version2 && !hash2 && !version3 && !hash3 && !counts) return 1;
-  if (!(version2 && hash2 || version3 && hash3) || !counts
+  if (!version2 && !hash2 && !version3 && !hash3 && !version4 && !hash4 && !counts) return 1;
+  if (!(version2 && hash2 || version3 && hash3 || version4 && hash4) || !counts
       || !sameList(config.commandLengths, SOLO_COMMAND_LENGTHS) || config.finishRestTurns !== 4)
     throw new Error("Invalid Golden frozen cadence.");
-  return version3 ? 3 : 2;
+  return version4 ? 4 : version3 ? 3 : 2;
 }
 export function isGoldenV15Cadence(config: FrozenCadenceIdentity): boolean {
   return goldenCadenceVersion(config) >= 2;
 }
 export function isGoldenFixedTurnCadence(config: FrozenCadenceIdentity): boolean {
-  return goldenCadenceVersion(config) === 3;
+  return goldenCadenceVersion(config) >= 3;
 }
 export const ENDING_RESERVE_TURNS = 2;
 export type SoloSettings = {

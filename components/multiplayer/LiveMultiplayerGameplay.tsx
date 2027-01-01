@@ -831,6 +831,7 @@ export default function LiveMultiplayerGameplay(props: {
   );
   const arrowCommand = snapshot.commandVisible ? active.command : [];
   const finishCommandVisible = snapshot.commandVisible && active.isFinish;
+
   // Capture only the command represented by this rendered view. The runtime
   // advances independently and will compare this identity before consuming input.
   const inputTarget: VisibleGameplayInputTarget | null = snapshot.started && !snapshot.audioEnded
@@ -845,6 +846,25 @@ export default function LiveMultiplayerGameplay(props: {
     && wrongDirectionFeedback.target.activeCommandTurn === inputTarget.activeCommandTurn
     && wrongDirectionFeedback.target.activeCommandHash === inputTarget.activeCommandHash
       ? wrongDirectionFeedback.direction : null;
+  // Opt-in observation only: use committed DOM inputs, not the speculative
+  // runtime snapshot. Stable dependencies avoid an additional effect per RAF.
+  const arrowDiagnosticActive = Boolean(props.performanceDiagnostics && snapshot.started
+    && snapshot.songTimeMs >= 4000 && !snapshot.audioEnded && !entryCurtainVisible
+    && !menuOpen && !visibleResults && stagePresentationReady && !stagePresentationError
+    && props.transport.playing && !audioClockStalled
+    && (!props.audioContextState || props.audioContextState === "running"));
+  const diagnosticArrowCount = arrowDiagnosticActive ? arrowCommand.length : 0;
+  const diagnosticTurn = arrowDiagnosticActive ? snapshot.activeCommandTurn : -1;
+  const diagnosticArrowCompleted = diagnosticArrowCount ? snapshot.completedDirections : 0;
+  const diagnosticArrowWrong = diagnosticArrowCount > 0 && wrongDirection !== null;
+  useLayoutEffect(() => {
+    props.performanceDiagnostics?.observeArrowStrip(arrowDiagnosticActive ? {
+      count: diagnosticArrowCount, turn: diagnosticTurn,
+      completed: diagnosticArrowCompleted, wrong: diagnosticArrowWrong,
+    } : null);
+  }, [props.performanceDiagnostics, arrowDiagnosticActive, diagnosticArrowCount,
+    diagnosticTurn, diagnosticArrowCompleted, diagnosticArrowWrong]);
+  useLayoutEffect(() => () => props.performanceDiagnostics?.observeArrowStrip(null), [props.performanceDiagnostics]);
   const nextArrow = arrowCommand[snapshot.completedDirections]?.requiredDirection ?? null;
   const audioInterrupted = Boolean(
     (props.audioContextState && props.audioContextState !== "running") || audioClockStalled,

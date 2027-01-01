@@ -18,6 +18,20 @@ const REMOTE_OUTCOMES = new Set<RemotePresentationOutcome>(["invalid-input", "in
 const HISTORY_LIMIT = 120;
 const EVENT_LIMIT = 200;
 const FRAME_LIMIT = 4096;
+const ARROW_BUCKETS = ["empty", "visible1to3", "visible4to6", "visible7to9", "revealOrClear", "inputProgress"] as const;
+type ArrowFrameBucket = typeof ARROW_BUCKETS[number];
+type ArrowObservation = { count: number; turn: number; completed: number; wrong: boolean };
+type ArrowWindow = Record<ArrowFrameBucket, { intervals: number[]; submissionMs: number }>;
+function newArrowWindow(): ArrowWindow {
+  const bucket = (): ArrowWindow[ArrowFrameBucket] => ({ intervals: [], submissionMs: 0 });
+  return {
+    empty: bucket(), visible1to3: bucket(), visible4to6: bucket(), visible7to9: bucket(),
+    revealOrClear: bucket(), inputProgress: bucket(),
+  };
+}
+function steadyArrowBucket(count: number): ArrowFrameBucket {
+  return count === 0 ? "empty" : count <= 3 ? "visible1to3" : count <= 6 ? "visible4to6" : "visible7to9";
+}
 
 export function performanceDiagnosticsEnabled(search: string) {
   return new URLSearchParams(search).get("perf") === "1";
@@ -64,6 +78,40 @@ export class PerformanceDiagnostics {
   private droppedIntervals = 0;
   private submitMs = 0;
   private hudUpdates = 0;
+  private arrowObservation: ArrowObservation | null = null;
+  private arrowIntervalEligible = false;
+  private arrowChange: ArrowFrameBucket | null = null;
+  private arrowRevealUntilMs = 0;
+  private arrowWindow = newArrowWindow();
+  private arrowWindowCount = 0;
+  private arrowExcluded = 0;
+
+  /** Only committed visible HUD state; no raw turn, directions or identity exported. */
+  observeArrowStrip(next: ArrowObservation | null, committedAtMs = performance.now()) {
+    if (next !== null && (!Number.isSafeInteger(next.count) || next.count < 0 || next.count > 9
+      || !Number.isSafeInteger(next.turn) || next.turn < 0
+      || !Number.isSafeInteger(next.completed) || next.completed < 0 || next.completed > next.count)) next = null;
+    const prior = this.arrowObservation;
+    this.arrowObservation = next;
+    if (!prior || !next) {
+      this.arrowIntervalEligible = false;
+      this.arrowChange = null;
+      this.arrowRevealUntilMs = next?.count ? committedAtMs + 150 : 0;
+      return;
+    }
+    if (prior.count !== next.count || prior.turn !== next.turn && (prior.count > 0 || next.count > 0)) {
+      this.arrowChange = "revealOrClear";
+      this.arrowRevealUntilMs = next.count > 0 ? committedAtMs + 150 : 0;
+    } else if (this.arrowChange !== "revealOrClear" && (prior.completed !== next.completed || prior.wrong !== next.wrong)) {
+      this.arrowChange = "inputProgress";
+    }
+  }
+
+  private resetArrowWindow() {
+    this.arrowWindow = newArrowWindow();
+    this.arrowWindowCount = 0;
+    this.arrowExcluded = 0;
+  }
   private timer: ReturnType<typeof setInterval> | null = null;
   private observer: PerformanceObserver | null = null;
   private listeners = new Set<() => void>();
@@ -90,6 +138,10 @@ export class PerformanceDiagnostics {
   startRemotePresentationScope(scope: string) {
     if (this.remoteScope === scope) return;
     this.remoteScope = scope;
+    this.arrowIntervalEligible = false;
+    this.arrowChange = null;
+    this.arrowRevealUntilMs = 0;
+    this.resetArrowWindow();
     this.remoteCounters = {};
     this.completedRemoteJson = null;
   }
@@ -135,6 +187,9 @@ export class PerformanceDiagnostics {
 
   private visibilityChanged = () => {
     this.lastFrameMs = null; // Hidden time must not masquerade as a rendered frame interval.
+    this.arrowIntervalEligible = false;
+    this.arrowChange = null;
+    this.arrowRevealUntilMs = 0;
     boundedPush(this.visibility, { atMs: performance.now(), state: document.visibilityState }, EVENT_LIMIT);
   };
 
@@ -160,6 +215,9 @@ export class PerformanceDiagnostics {
     this.renderer = null;
     this.canvas = null;
     this.lastFrameMs = null;
+    this.arrowIntervalEligible = false;
+    this.arrowChange = null;
+    this.arrowRevealUntilMs = 0;
     this.rendererDisposals++;
   }
 
@@ -171,6 +229,23 @@ export class PerformanceDiagnostics {
       if (this.intervals.length < FRAME_LIMIT) this.intervals.push(atMs - this.lastFrameMs);
       else this.droppedIntervals++;
     }
+    const arrow = this.arrowObservation;
+    const eligible = arrow !== null && document.visibilityState === "visible";
+    if (this.lastFrameMs !== null) {
+      const elapsed = atMs - this.lastFrameMs;
+      if (eligible && this.arrowIntervalEligible && Number.isFinite(elapsed) && elapsed > 0
+        && Number.isFinite(submissionMs) && submissionMs >= 0 && this.arrowWindowCount < FRAME_LIMIT) {
+        const phase = this.arrowChange === "revealOrClear"
+          || (arrow.count > 0 && this.lastFrameMs < this.arrowRevealUntilMs)
+          ? "revealOrClear" : this.arrowChange ?? steadyArrowBucket(arrow.count);
+        const bucket = this.arrowWindow[phase];
+        bucket.intervals.push(elapsed);
+        bucket.submissionMs += submissionMs; // JS submit duration, not GPU execution time.
+        this.arrowWindowCount++;
+      } else this.arrowExcluded++;
+    }
+    this.arrowIntervalEligible = eligible;
+    this.arrowChange = null;
     this.lastFrameMs = atMs;
     this.frameCount++;
     this.submitMs += submissionMs;
@@ -252,6 +327,14 @@ export class PerformanceDiagnostics {
       atMs: now, visibility: document.visibilityState, frames,
       submissionAverageMs: this.frameCount ? this.submitMs / this.frameCount : null,
       hudCommitObservations: this.hudUpdates,
+      arrowFrames: {
+        buckets: Object.fromEntries(ARROW_BUCKETS.map(key => {
+          const bucket = this.arrowWindow[key];
+          return [key, { ...summarizeFrameIntervals(bucket.intervals),
+            submissionAverageMs: bucket.intervals.length ? bucket.submissionMs / bucket.intervals.length : null }];
+        })),
+        excluded: this.arrowExcluded,
+      },
       // Standard production React supplies no trustworthy commit-duration profiler data.
       reactCommitDurationMs: null,
       canvas: canvas && renderer ? {
@@ -271,6 +354,7 @@ export class PerformanceDiagnostics {
     this.frameCount = 0;
     this.submitMs = 0;
     this.hudUpdates = 0;
+    this.resetArrowWindow();
     for (const listener of this.listeners) listener();
   }
 
@@ -302,5 +386,10 @@ export class PerformanceDiagnostics {
     this.renderer = null;
     this.canvas = null;
     this.pendingInput = null;
+    this.arrowObservation = null;
+    this.arrowIntervalEligible = false;
+    this.arrowChange = null;
+    this.arrowRevealUntilMs = 0;
+    this.resetArrowWindow();
   }
 }

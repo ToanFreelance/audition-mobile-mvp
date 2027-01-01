@@ -1,4 +1,4 @@
-import { createArrowCommand, GOLDEN_V15_SEQUENCE_COUNTS, isGoldenFixedTurnCadence, isGoldenV15Cadence, soloCycle, targetSpaceMs, zoneExitMs, type SoloSettings } from "../game/solo-easy";
+import { createArrowCommand, GOLDEN_V15_SEQUENCE_COUNTS, goldenCadenceVersion, isGoldenFixedTurnCadence, isGoldenV15Cadence, soloCycle, targetSpaceMs, zoneExitMs, type SoloSettings } from "../game/solo-easy";
 import type { ArrowToken, Judgement } from "../game/types";
 import type { MatchManifest } from "./types";
 
@@ -87,7 +87,7 @@ export function isSharedFinishRestTurn(manifest: MatchManifest, absoluteTurn: nu
   return distance >= 1 && distance <= manifest.gameplay.finishRestTurns;
 }
 
-// Fixed v3 uses the same immutable chart slots as V15. The first L6
+// Fixed v3/v4 use the same immutable chart slots as V15. The first L6
 // starts at T15; after each Finish, four shared RestFinish slots consume
 // existing slots, so parity re-anchors to the first L6 command after them.
 const firstFixedL6 = GOLDEN_V15_SEQUENCE_COUNTS.slice(0,5).reduce<number>((n,c)=>n+c,0);
@@ -113,8 +113,9 @@ export function normalizeFixedGridCursor(manifest:MatchManifest,turn:number,reve
   return {turn,reveal:Math.max(0,reveal)};
 }
 /** The same transition drives active players, deterministic AI, and score
- * verification. A MISS consumes one eligible ordinary command; global rests
- * do not consume that penalty. FINISH always wins, and resets the cycle. */
+ * verification. A MISS consumes one eligible command; global rests do not
+ * consume that penalty. Frozen v3 protects FINISH; v4 permits suppressing
+ * FINISH, preserving the four shared RestFinish slots and next cycle. */
 export function afterFixedGridJudgement(manifest:MatchManifest, previous:{
   absoluteTurn:number; judgement:Judgement; atSongTimeMs:number;
 }):FixedCursor {
@@ -127,9 +128,10 @@ export function afterFixedGridJudgement(manifest:MatchManifest, previous:{
   }
   let next=previous.absoluteTurn+1;
   let penalty=previous.judgement==="miss";
+  const finishCanConsumePenalty=goldenCadenceVersion(g)===4;
   for (;;) {
     const turn=describeSharedTurn(manifest,next);
-    if (turn.isFinish) break;
+    if (turn.isFinish && !finishCanConsumePenalty) break;
     if (turn.roomRest) {next++;continue;}
     if (penalty) {penalty=false;next++;continue;}
     break;
