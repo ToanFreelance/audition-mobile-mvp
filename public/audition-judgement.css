@@ -38,3 +38,34 @@
   .judgement.judgement-v2{animation-name:judgement-v2-fade;}
   @keyframes judgement-v2-fade{0%{opacity:0;}11%,81%{opacity:1;}100%{opacity:0;}}
 }
+
+/* Keep the complete animated judgement canvas clear of command tokens and gauge.
+ * Bound relative to the command zone rather than viewport percent, including
+ * its maximum 1.025 pop scale. No score, timing or canvas art changes. */
+.command-zone > .judgement.judgement-v2 {
+  top:calc(0px - min(9.6vw,46px) - 10px);
+}
+
+/* With three or more rank rows, use the clear left lane on compact portrait
+   instead of covering the leaderboard. Keep the same adjudication and art. */
+@media (max-width:700px) and (orientation:portrait) {
+ .audition-hud:has(.leaderboard .rank-line:nth-child(3)) .command-zone > .judgement.judgement-v2 {
+  --compact-judge-width:min(44vw,212px);
+  width:var(--compact-judge-width);
+  left:calc(var(--compact-judge-width) / 2 + 6px);
+  top:calc(0px - var(--compact-judge-width) / 8 - 9px);
+ }
+ .audition-hud:has(.leaderboard .rank-line:nth-child(3)) .command-zone > .judgement .judgement-v2-fallback {
+  transform:scale(.62);justify-self:center;
+ }
+}
+/* A short landscape viewport cannot fit the full-size portrait canvas above
+   the command zone. Scale only the presentation before anchoring it. */
+@media (orientation:landscape) and (max-height:500px) {
+ .command-zone > .judgement.judgement-v2 {
+  --short-judge-width:min(24vw,40vh,180px);
+  width:var(--short-judge-width);
+  top:calc(0px - var(--short-judge-width) / 8 - 8px);
+ }
+ .command-zone > .judgement .judgement-v2-fallback{transform:scale(.55);justify-self:center;}
+}

@@ -43,3 +43,16 @@
 /* Dashboard practice shares the live deck dimensions, without mounting any game. */
 .practice{display:block;flex:none;align-self:flex-start;width:calc(100% - env(safe-area-inset-left,0px) - env(safe-area-inset-right,0px));height:clamp(100px,27dvh,150px);margin:0 env(safe-area-inset-right,0px) max(6px,env(safe-area-inset-bottom)) env(safe-area-inset-left,0px);padding:0;background:none}
 @media(max-width:700px) and (orientation:portrait){.practice{height:clamp(166px,32dvh,254px);margin-bottom:max(12px,env(safe-area-inset-bottom))}}
+
+/* Negative start margin releases only solver-proven empty dock space; row 5
+   remains end-aligned and the deck's physical bounds/pointer mapping stay put. */
+@media(max-width:700px) and (orientation:portrait){
+ .deck:global(.mobile-controls){margin-top:calc(-1 * var(--pulse-hud-release,0px))}
+ :global(.audition-hud):has(.deck:global(.mobile-controls)) :global(.command-zone){z-index:2}
+}
+
+/* The miss notice is decoration, not a hit mark. Keep it below the gauge
+   when the command row uses the idle upper portion of the gameplay dock. */
+@media(max-width:700px) and (orientation:portrait){
+ .deck:global(.mobile-controls) .missToast{top:calc(var(--pulse-hud-release,0px) + 1px)}
+}

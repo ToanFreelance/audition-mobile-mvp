@@ -35,7 +35,13 @@ function PulseControls({prefs,disabled,activeDirection,spacePressed,target,onInp
   </span>{effects[key]!==undefined&&<i key={`nova-${effects[key]}`} className={styles.nova}/>}
  </button>};
  const pad=layout.pad;const latest=marks[marks.length-1];
- return <div ref={deck} role="group" aria-label="Phím điều khiển" className={`${styles.deck} ${practice?styles.practice:preview?styles.preview:'mobile-controls'} ${prefs.ice?styles.ice:''} ${edit?styles.editing:''}`} style={referenceSize?{aspectRatio:`${geometry.w}/${geometry.h}`, height:"auto"}:undefined} inert={disabled} onPointerDown={down} onPointerMove={move} onContextMenu={e=>e.preventDefault()}>
+ // Let the portrait HUD reclaim only the unused upper dock. Keep the dock
+ // dimensions, key coordinates, hit resolution and all persisted prefs intact.
+ const reserve=Math.max(14,prefs.assistRadius+6,layout.d*.275+6,layout.space.height*.275+6);
+ const hudRelease=Math.max(0,Math.floor(Math.min(48,layout.space.y-reserve,layout.pad.y-reserve)));
+ const liveStyle={"--pulse-hud-release":`${hudRelease}px`} as CSSProperties;
+
+ return <div ref={deck} role="group" aria-label="Phím điều khiển" className={`${styles.deck} ${practice?styles.practice:preview?styles.preview:'mobile-controls'} ${prefs.ice?styles.ice:''} ${edit?styles.editing:''}`} style={referenceSize?{aspectRatio:`${geometry.w}/${geometry.h}`, height:"auto"}:practice||preview?undefined:liveStyle} inert={disabled} onPointerDown={down} onPointerMove={move} onContextMenu={e=>e.preventDefault()}>
   {renderKey('space',layout.space,geometry)}
   <div className={`${styles.pad} ${edit?.cluster==='pad'?styles.selected:''}`} style={rectStyle(pad,geometry.w,geometry.h)}><div className={`${styles.hub} ${activeDirection?styles.on:''}`} aria-hidden="true"/>{dirs.map(k=>renderKey(k,{...layout.keys[k],x:layout.keys[k].x-pad.x,y:layout.keys[k].y-pad.y},{w:pad.width,h:pad.height}))}</div>
   {!preview&&prefs.marks&&latest&&<span key={`notice-${latest.id}`} className={styles.missToast} aria-hidden="true">Chạm hụt · {Math.max(1,Math.round(latest.distance))} px</span>}

@@ -1071,13 +1071,6 @@ export default function LiveMultiplayerGameplay(props: {
               ))}
             </div>
           )}
-          {judgementVisible && snapshot.lastJudgement && (
-            <JudgementLabel
-              key={`judgement-${snapshot.judgementAtSongTimeMs}`}
-              judgement={snapshot.lastJudgement}
-              perfectStreak={snapshot.perfectStreak ?? 0}
-            />
-          )}
           {audioInterrupted && (
             <div className="audio-error" role="alert" data-testid="multiplayer-audio-health">
               <strong>🔇 SOUND ERROR</strong>
@@ -1092,6 +1085,13 @@ export default function LiveMultiplayerGameplay(props: {
             data-command-visible={snapshot.commandVisible ? "1" : "0"}
             data-testid="gameplay-command"
           >
+          {judgementVisible && snapshot.lastJudgement && (
+            <JudgementLabel
+              key={`judgement-${snapshot.judgementAtSongTimeMs}`}
+              judgement={snapshot.lastJudgement}
+              perfectStreak={snapshot.perfectStreak ?? 0}
+            />
+          )}
             <div className={`command-label ${finishCommandVisible ? "finish" : "normal"} ${transitionStyles.gameplayCommandLabel}`}>
               <span>
                 <span className="command-level-prefix">LEVEL <b>{snapshot.activeCommandLevel}</b></span>

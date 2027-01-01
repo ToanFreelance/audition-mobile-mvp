@@ -47,14 +47,14 @@ function Crown() {
     <path d="M7 24h20" stroke="#ffe692" strokeWidth="2.3" strokeLinecap="round"/>
   </svg>;
 }
-function availableLevel(participant: RoomParticipant | MatchParticipantSnapshot | undefined): string {
+function availableLevel(participant: RoomParticipant | MatchParticipantSnapshot | undefined): string | null {
   // The accepted concept illustrates Lv.25. RoomState does not store level:
   // never invent profile information in live multiplayer UI.
   if (participant && "level" in participant &&
     typeof participant.level === "number" && Number.isFinite(participant.level)) {
     return `Lv. ${participant.level}`;
   }
-  return "DANCER";
+  return null;
 }
 
 type Step = {number: string; label: string; done: boolean; active: boolean};
@@ -93,7 +93,7 @@ function mouthTangentSlope(radius: number): number {
  */
 function Chrome({steps, progressPercent}: {steps: readonly Step[]; progressPercent: number}) {
   const geometry = STEP_RECTS;
-  return <svg className={styles.chrome} viewBox="0 0 873 904" preserveAspectRatio="none" aria-hidden="true">
+  return <svg className={styles.chrome} viewBox="0 0 873 822" preserveAspectRatio="none" aria-hidden="true">
     <defs>
       <linearGradient id="c3-plate-bg" x1="0" y1="0" x2="1" y2="1">
         <stop stopColor="#171956"/><stop offset=".4" stopColor="#101247"/><stop offset="1" stopColor="#100b3d"/>
@@ -142,10 +142,10 @@ function Chrome({steps, progressPercent}: {steps: readonly Step[]; progressPerce
         </linearGradient>;
       })}
     </defs>
-    <rect x="6" y="7" width="861" height="890" rx="41" fill="#8040ff" opacity=".32" filter="url(#c3-neon)"/>
-    <rect x="2.4" y="2.4" width="868.2" height="899.2" rx="41" fill="url(#c3-plate-bg)"
+    <rect x="6" y="7" width="861" height="808" rx="41" fill="#8040ff" opacity=".32" filter="url(#c3-neon)"/>
+    <rect x="2.4" y="2.4" width="868.2" height="817.2" rx="41" fill="url(#c3-plate-bg)"
       stroke="url(#c3-frame)" strokeWidth="4"/>
-    <rect x="7.8" y="7.8" width="857.4" height="887" rx="36" fill="url(#c3-plate-glow)"
+    <rect x="7.8" y="7.8" width="857.4" height="805" rx="36" fill="url(#c3-plate-glow)"
       stroke="#8977fc" strokeWidth="1.2" strokeOpacity=".58"/>
     <path d="M45 4H829" stroke="#f1faff" strokeWidth="2" strokeOpacity=".68" filter="url(#c3-soft)"/>
     <path d="M86 80h13l4-8 5 18 5-30 5 34 4-14h10" stroke="#76ecff" strokeWidth="2.5"
@@ -305,7 +305,7 @@ export default function PreparingStagePanel({
           aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress}/>
         <output className={styles.percent}>{progress}%</output>
       </div>
-      {session ? <div className={styles.metadata}>
+      {session ? <div className={styles.metadata} aria-hidden="true">
         <span data-testid="preload-match-id" title={session.matchId}>{session.matchId}</span>
         <small>room r<span data-testid="preload-room-revision">{session.roomRevision}</span>
           {" · "}start r<span data-testid="preload-start-revision">{session.startRevision}</span>
@@ -333,6 +333,7 @@ export default function PreparingStagePanel({
           {dancers.map(person=>{
             const member=room?.participants.find(p=>p.participantId===person.participantId)
               ??session?.manifest.participants.find(p=>p.participantId===person.participantId);
+            const level=availableLevel(member);
             const portrait=member?getCharacterCatalogEntry(avatarCharacterAssetId(member.avatar))?.portraitUrl:undefined;
             return <div className={styles.dancer} data-load-state={person.state}
               data-testid={`preload-participant-${person.participantId}`} key={person.participantId}>
@@ -344,7 +345,7 @@ export default function PreparingStagePanel({
               <strong title={member?.displayName??person.participantId}>
                 {member?.displayName??person.participantId}
               </strong>
-              <small>{availableLevel(member)}</small>
+              {level&&<small>{level}</small>}
               <div className={`${styles.loadBadge} ${person.state==="loaded"||person.state==="ready"?styles.loadBadgeDone:""}`}>
                 {(person.state==="loaded"||person.state==="ready")&&<CheckMark/>}
                 <span className={styles.badgeLabel}>
