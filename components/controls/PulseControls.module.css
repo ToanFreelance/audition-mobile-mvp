@@ -39,3 +39,7 @@
 @media (min-width:701px), (orientation:landscape){:global(.audition-hud):has(.deck:global(.mobile-controls)) :global(.command-zone){bottom:calc(clamp(100px,27dvh,150px) + max(6px,env(safe-area-inset-bottom)) + 8px)}}
 
 .missToast{position:absolute;top:1px;left:50%;transform:translateX(-50%);z-index:5;pointer-events:none;white-space:nowrap;font-weight:650;font-size:11px;padding:3px 8px;background:#281239f2;border:1px solid #ffa14e;border-radius:15px;color:#ffe0b4;animation:disappear 2.3s ease-out forwards}
+
+/* Dashboard practice shares the live deck dimensions, without mounting any game. */
+.practice{display:block;flex:none;align-self:flex-start;width:calc(100% - env(safe-area-inset-left,0px) - env(safe-area-inset-right,0px));height:clamp(100px,27dvh,150px);margin:0 env(safe-area-inset-right,0px) max(6px,env(safe-area-inset-bottom)) env(safe-area-inset-left,0px);padding:0;background:none}
+@media(max-width:700px) and (orientation:portrait){.practice{height:clamp(166px,32dvh,254px);margin-bottom:max(12px,env(safe-area-inset-bottom))}}

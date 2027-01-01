@@ -13,6 +13,7 @@ import CurrencyIcon from "../CurrencyIcon";
 import styles from "./RoomBrowser.module.css";
 import RoomProfileAvatar from "./RoomProfileAvatar";
 import OwnProfileOverlay from "./OwnProfileOverlay";
+import DashboardPulseMenu from "./DashboardPulseMenu";
 import EntryLoadingScreen from "./EntryLoadingScreen";
 import {useRoomDepartureLoading} from "./RoomDepartureLoadingProvider";
 import { readPerformanceDiagnosticsOptIn } from "../diagnostics/performance-diagnostics-opt-in";
@@ -163,6 +164,8 @@ export default function RoomBrowser() {
   const [admissionNotice,setAdmissionNotice]=useState("");
   const [browseError, setBrowseError] = useState("");
   const [dashboardHint, setDashboardHint] = useState(false);
+  const [pulseMenuFor, setPulseMenuFor] = useState<EntryIdentity | null>(null);
+  const pulseMenuTrigger=useRef<HTMLButtonElement>(null);
   const [profileOpenFor, setProfileOpenFor] = useState<EntryIdentity | null>(null);
   const [portraitJobs, setPortraitJobs] = useState<ReadonlySet<symbol>>(() => new Set());
   const onPortraitJobChange = useCallback((token: symbol, active: boolean) => {
@@ -179,9 +182,11 @@ export default function RoomBrowser() {
   // Exact in-memory own authenticated identity only; never adopt a guest or stale account.
   const profileOverlayOpen = profileOpenFor !== null && profileOpenFor === identity
     && accountState === "account" && !loggingOut && !loading;
+  const pulseMenuOpen=pulseMenuFor!==null&&pulseMenuFor===identity&&accountState==="account"&&!loggingOut&&!loading&&!profileOverlayOpen;
   const [section, setSection] = useState<Section>("rooms");
   const [filter, setFilter] = useState<Filter>("all");
   const [createOpen, setCreateOpen] = useState(false);
+  useEffect(()=>{if(pulseMenuFor&&(!pulseMenuOpen||createOpen))setPulseMenuFor(null)},[pulseMenuFor,pulseMenuOpen,createOpen]);
   const browserRef = useRef<HTMLElement>(null);
   const roomHeadingRef = useRef<HTMLHeadingElement>(null);
   const quickJoinRef = useRef<HTMLButtonElement>(null);
@@ -696,7 +701,11 @@ export default function RoomBrowser() {
             className={section === item.id ? styles.navActive : ""} disabled={loading} onClick={() => { if (!loading) setSection(item.id); }}>
             <Icon name={item.icon} size={22} /><span>{item.label}</span>
           </button>)}
+          <button ref={pulseMenuTrigger} type="button" data-testid="dashboard-menu-trigger" aria-haspopup="dialog" aria-expanded={pulseMenuOpen}
+            disabled={loading||loggingOut||accountState!=="account"||createOpen||profileOverlayOpen}
+            onClick={()=>setPulseMenuFor(identity)}><Icon name="settings" size={22}/><span>Menu</span></button>
         </footer>
+        {pulseMenuOpen&&!createOpen&&<DashboardPulseMenu onClose={()=>setPulseMenuFor(null)} returnFocusRef={pulseMenuTrigger}/>}
         <dialog className={styles.createDialog} ref={createDialog} aria-labelledby="create-room-title"
           onCancel={event => { event.preventDefault(); closeCreate(); }}
           onClose={() => { if (loading) return; setCreateOpen(false); createTrigger.current?.focus(); }}>
