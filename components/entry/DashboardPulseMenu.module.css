@@ -1,7 +1,4 @@
 .dialog{position:fixed;inset:0;width:100%;height:100dvh;max-width:none;max-height:none;margin:0;padding:0;border:0;color:#fff;background:radial-gradient(ellipse at 0 80%,#301353,#120f2b 57%,#0a112d);overflow:hidden;box-sizing:border-box}
 .dialog[open]{display:flex;flex-direction:column}
 .dialog::backdrop{background:#09071e}
-.header{flex:none;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:max(8px,env(safe-area-inset-top)) max(12px,env(safe-area-inset-right)) 6px max(12px,env(safe-area-inset-left))}
-.header small{font-size:10px;font-weight:800;color:#d9adff;letter-spacing:.16em}
-.header h1{font-size:20px;margin:2px 0 0;font-weight:850}
-.header button{flex:none;width:44px;height:44px;border-radius:12px;background:#201944;border:1px solid #9c77df;color:white;font-size:28px}
+.srOnly{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;margin:0;padding:0;border:0}
