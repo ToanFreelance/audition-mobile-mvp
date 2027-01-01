@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import NextImage from "next/image";
 import AuditionGauge from "../AuditionGauge";
-import GameCommandTokenVisual from "../GameCommandTokenVisual";
+import GameCommandTokenVisual, { preloadCommandTokenAtlas } from "../GameCommandTokenVisual";
 import JudgementLabel from "../JudgementLabel";
 import Stage3D from "../Stage3D";
 import { isCapturedPortrait } from "../../multiplayer/results-scoreboard";
@@ -99,6 +99,7 @@ export default function LiveMultiplayerGameplay(props: {
   resultsPortraits?: Readonly<Record<string, string>>;
 }) {
   const [snapshot, setSnapshot] = useState<MultiplayerGameplaySnapshot>(() => props.runtime.snapshot());
+  useEffect(() => { preloadCommandTokenAtlas(); }, []);
   const resultsHeadingRef = useRef<HTMLHeadingElement | null>(null);
   const [revealedResults, setRevealedResults] = useState<LocalResults | null>(null);
   const resultsPanelRef = useRef<HTMLDivElement | null>(null);

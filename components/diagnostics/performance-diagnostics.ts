@@ -322,6 +322,13 @@ export class PerformanceDiagnostics {
       };
       this.lastAudio = { id, wallMs: now, currentTime, songTimeMs: observation.songTimeMs };
     }
+    // A sample-end DOM witness, not a per-frame observation or GPU timing.
+    // Used only by this already opt-in diagnostic, without layout reads.
+    const artworkAtSampleEnd = { atlas: 0, svg: 0 };
+    for (const node of Array.from(document.querySelectorAll(".command-strip [data-command-art]"))) {
+      if (node.getAttribute("data-command-art") === "atlas") artworkAtSampleEnd.atlas++;
+      else if (node.getAttribute("data-command-art") === "svg") artworkAtSampleEnd.svg++;
+    }
     const frames = summarizeFrameIntervals(this.intervals);
     boundedPush(this.samples, {
       atMs: now, visibility: document.visibilityState, frames,
@@ -333,7 +340,7 @@ export class PerformanceDiagnostics {
           return [key, { ...summarizeFrameIntervals(bucket.intervals),
             submissionAverageMs: bucket.intervals.length ? bucket.submissionMs / bucket.intervals.length : null }];
         })),
-        excluded: this.arrowExcluded,
+        excluded: this.arrowExcluded, artworkAtSampleEnd,
       },
       // Standard production React supplies no trustworthy commit-duration profiler data.
       reactCommitDurationMs: null,
