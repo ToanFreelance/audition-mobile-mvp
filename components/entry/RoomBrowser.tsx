@@ -17,7 +17,7 @@ import DashboardPulseMenu from "./DashboardPulseMenu";
 import EntryLoadingScreen from "./EntryLoadingScreen";
 import {useRoomDepartureLoading} from "./RoomDepartureLoadingProvider";
 import { readPerformanceDiagnosticsOptIn } from "../diagnostics/performance-diagnostics-opt-in";
-import { BOSS_ROOM_MODE,BOSS_ROOM_PROTOCOL,BOSS_ONLINE_TEST_CLIENT_ENABLED } from "../../multiplayer/boss-room-contract";
+import { BOSS_ROOM_MODE,BOSS_ROOM_PROTOCOL,BOSS_ONLINE_TEST_CLIENT_ENABLED,BOSS_ROOM_AVATAR } from "../../multiplayer/boss-room-contract";
 
 type RoomSummary = { roomId: string; roomName: string; modeId: string; playerCount: number; maxPlayers: number; openSlots: number };
 type RoomResponse = { ok: boolean; error?: string; conflict?: boolean; snapshot?: RoomState };
@@ -36,6 +36,14 @@ type QaM3WarmupWitness = {
   total: number;
 };
 const API = "/api/multiplayer/room";
+// Opt-in, document-local timings only. No identity, URL, storage or requests.
+function markEntryPerf(step: "profile-request"|"profile-receipt"|"player-warmup-settled"|"boss-warmup-settled"|"dashboard-committed") {
+  try {
+    const name="danceup:entry:"+step;
+    performance.clearMarks(name);
+    performance.mark(name);
+  } catch { /* diagnostics never affect entry */ }
+}
 const ACCOUNT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const CREATE_MODES = [
   { id: "solo-easy-battle", label: "Pop tự do", note: "Solo Easy · Chơi được", available: true },
@@ -151,7 +159,14 @@ export default function RoomBrowser() {
   const [qaM3Warmup, setQaM3Warmup] = useState<QaM3WarmupWitness | null>(null);
   const [accountState, setAccountState] = useState<"checking" | "account" | "error">("checking");
   const [initialized, setInitialized] = useState(false);
-  useLayoutEffect(()=>{if(initialized)clearDepartureLoading?.();},[initialized,clearDepartureLoading]);
+  const entryPerfRef = useRef(false);
+  const entryWarmupStopped = useRef(false);
+  useLayoutEffect(()=>{
+    if(initialized){
+      if(entryPerfRef.current) markEntryPerf("dashboard-committed");
+      clearDepartureLoading?.();
+    }
+  },[initialized,clearDepartureLoading]);
   const [rooms, setRooms] = useState<RoomSummary[]>([]);
   const [unconfirmedRooms, setUnconfirmedRooms] = useState<Map<string, number>>(() => new Map());
   const [roomName, setRoomName] = useState("");
@@ -298,74 +313,116 @@ export default function RoomBrowser() {
     } finally { if (sequence === refreshSequence.current) setRefreshing(false); }
   }, [beginRefresh]);
   useEffect(() => {
-    readPerformanceDiagnosticsOptIn();
+    const diagnosticsEnabled = readPerformanceDiagnosticsOptIn();
+    entryPerfRef.current = QA_M3_PROFILE_CACHE_WITNESS && diagnosticsEnabled;
+    entryWarmupStopped.current = false;
     let cancelled = false;
+    const canWarm = () => !cancelled && !entryWarmupStopped.current
+      && document.visibilityState === "visible" && navigator.onLine !== false;
+    const mark = (step: Parameters<typeof markEntryPerf>[0]) => {
+      if(entryPerfRef.current && !cancelled) markEntryPerf(step);
+    };
     if (QA_M3_PROFILE_CACHE_WITNESS) setQaM3Warmup(null);
     const params = new URLSearchParams(window.location.search);
     setJoinId(params.get("room")?.trim() ?? "");
     void (async () => {
       try {
-        const authResponse = await fetch("/api/auth", { cache: "no-store" });
-        if (!authResponse.ok) throw new Error("Không thể xác minh tài khoản.");
-        const auth = await authResponse.json() as {
-          authenticated?: boolean; user?: { id?: string } | null;
-        } | null;
+        // The own-character endpoint verifies the current session and returns
+        // its authenticated owner ID from the same server-side session.
+        // An auth probe is needed only to distinguish a denied profile from
+        // a confirmed signed-out account; it never authorizes a denied profile.
+        mark("profile-request");
+        const saved = await fetch("/api/account/character", {
+          credentials: "same-origin", cache: "no-store",
+        });
         if (cancelled) return;
-        if (auth?.authenticated === true && typeof auth.user?.id === "string" && ACCOUNT_ID.test(auth.user.id)) {
-          const saved = await fetch("/api/account/character", { cache: "no-store" });
-          if (!saved.ok) throw new Error("Không tải được nhân vật tài khoản.");
-          const data = await saved.json() as { ok?: boolean; ownerId?: unknown; profile?: EntryIdentity["profile"] | null } | null;
+        if (saved.status === 401) {
+          const authResponse = await fetch("/api/auth", { credentials: "same-origin", cache: "no-store" });
+          if (!authResponse.ok) throw new Error("Không thể xác minh tài khoản.");
+          const auth = await authResponse.json() as { authenticated?: boolean; user?: unknown } | null;
           if (cancelled) return;
-          // The profile receipt belongs to the same verified account or fails closed.
-          if (data?.ok !== true || data.ownerId !== auth.user.id || (data.profile !== null &&
-              (typeof data.profile?.characterAssetId !== "string" ||
-                !getCharacterCatalogEntry(data.profile.characterAssetId)?.m3RigFamily))) {
-            throw new Error("Không xác minh được nhân vật tài khoản.");
+          if (auth?.authenticated === false && auth.user === null) {
+            cancelled = true;
+            window.location.replace("/auth?next=" + encodeURIComponent("/rooms" + window.location.search));
+            return;
           }
-          setAccountState("account");
-          setIdentity(data.profile ? { participantId: "player-" + auth.user.id, profile: data.profile } : null);
-          if (data.profile) {
-            void refresh();
-            const catalog = getCharacterCatalogEntry(data.profile.characterAssetId);
-            const look = catalog?.m3RigFamily
-              ? parseM3LobbyAppearance(catalog.id, data.profile) : null;
-            if (look) {
-              // Start a small, non-blocking immutable-asset warm-up for the
-              // server-authoritative account look only. No profile/PII is
-              // stored in Cache Storage, and navigating into Waiting Room
-              // reuses the same in-flight download if still pending.
-              const witnessIdentity = QA_M3_PROFILE_CACHE_WITNESS
-                ? { participantId: "player-" + auth.user.id, appearance: JSON.stringify(look) } : null;
-              if (witnessIdentity) setQaM3Warmup({ ...witnessIdentity,
-                status: "warming", cached: 0, total: 0 });
-              void import("../character/m3-asset-cache")
-                .then(async module => {
-                  const results = await Promise.allSettled([
-                    module.warmM3AppearanceAssets(catalog!.id, look),
-                    module.warmM3GreetingAsset(),
-                  ]);
-                  if (!witnessIdentity || cancelled) return;
-                  // Witness only existing prewarm; no extra fetch or cache injection.
-                  const check = await module.inspectM3AppearanceCache(catalog!.id, look);
-                  if (cancelled) return;
-                  const complete = results[0].status === "fulfilled"
-                    && check.total > 0 && check.cached === check.total;
-                  setQaM3Warmup({ ...witnessIdentity, status: complete ? "ready" : "partial",
-                    cached: check.cached, total: check.total });
-                })
-                .catch(() => {
-                  if (witnessIdentity && !cancelled) {
-                    setQaM3Warmup({ ...witnessIdentity, status: "partial", cached: 0, total: 0 });
-                  }
-                  /* Waiting Room can retry via normal asset loading. */
-                });
-            }
+          throw new Error("Không xác minh được nhân vật tài khoản.");
+        }
+        if (!saved.ok) throw new Error("Không tải được nhân vật tài khoản.");
+        const data = await saved.json() as { ok?: boolean; ownerId?: unknown; profile?: EntryIdentity["profile"] | null } | null;
+        if (cancelled) return;
+        const userId = data?.ownerId;
+        if (data?.ok !== true || typeof userId !== "string" || !ACCOUNT_ID.test(userId) || (data.profile !== null &&
+            (typeof data.profile?.characterAssetId !== "string" ||
+              !getCharacterCatalogEntry(data.profile.characterAssetId)?.m3RigFamily))) {
+          throw new Error("Không xác minh được nhân vật tài khoản.");
+        }
+        mark("profile-receipt");
+        setAccountState("account");
+        setIdentity(data.profile ? { participantId: "player-" + userId, profile: data.profile } : null);
+        if (data.profile) {
+          void refresh();
+          const catalog = getCharacterCatalogEntry(data.profile.characterAssetId);
+          const look = catalog?.m3RigFamily
+            ? parseM3LobbyAppearance(catalog.id, data.profile) : null;
+          if (look) {
+            // Start a small, non-blocking immutable-asset warm-up for the
+            // server-authoritative account look only. No profile/PII is
+            // stored in Cache Storage. Completed cache entries may be used
+            // after document navigation; in-flight JS is document-local.
+            const witnessIdentity = QA_M3_PROFILE_CACHE_WITNESS
+              ? { participantId: "player-" + userId, appearance: JSON.stringify(look) } : null;
+            if (witnessIdentity) setQaM3Warmup({ ...witnessIdentity,
+              status: "warming", cached: 0, total: 0 });
+            void import("../character/m3-asset-cache")
+              .then(async module => {
+                if (!canWarm() || !("caches" in window)) {
+                  if(witnessIdentity && !cancelled && !entryWarmupStopped.current)
+                    setQaM3Warmup({ ...witnessIdentity, status:"partial", cached:0, total:0 });
+                  return;
+                }
+                const completedKeys = new Set<string>();
+                const results = await Promise.allSettled([
+                  module.warmM3AppearanceAssets(catalog!.id, look, { shouldContinue: canWarm, completedKeys }),
+                  module.warmM3GreetingAsset(),
+                ]);
+                if(cancelled) return;
+                if(results[0].status === "fulfilled" && canWarm()) mark("player-warmup-settled");
+                // Observe only the player's cache; a slow optional witness
+                // must not hold up the next background job.
+                if(witnessIdentity) void module.inspectM3AppearanceCache(catalog!.id, look)
+                  .then(check => {
+                    if(cancelled || entryWarmupStopped.current) return;
+                    const complete = results[0].status === "fulfilled"
+                      && check.total > 0 && check.cached === check.total;
+                    setQaM3Warmup({ ...witnessIdentity, status: complete ? "ready" : "partial",
+                      cached: check.cached, total: check.total });
+                  }).catch(() => {
+                    if(!cancelled && !entryWarmupStopped.current)
+                      setQaM3Warmup({ ...witnessIdentity, status: "partial", cached: 0, total: 0 });
+                  });
+                // The closed Boss look is public artwork, not a room actor.
+                // Only start after the player's two byte workers have settled.
+                // Cache keys shared with the player are never fetched twice by
+                // this speculative pass, even if cache persistence failed.
+                if (!BOSS_ONLINE_TEST_CLIENT_ENABLED || results[0].status !== "fulfilled" || !canWarm()) return;
+                const connection = (navigator as Navigator & {connection?: {saveData?: boolean; effectiveType?: string}}).connection;
+                if(connection?.saveData || connection?.effectiveType==="slow-2g" || connection?.effectiveType==="2g") return;
+                const bossLook = parseM3LobbyAppearance(BOSS_ROOM_AVATAR.characterAssetId, BOSS_ROOM_AVATAR.m3Appearance);
+                if(!bossLook) return;
+                try {
+                  await module.warmM3AppearanceAssets(BOSS_ROOM_AVATAR.characterAssetId, bossLook,
+                    { shouldContinue: canWarm, completedKeys, maxWorkers: 1 });
+                  if(canWarm()) mark("boss-warmup-settled");
+                } catch { /* normal room loading retries assets on demand */ }
+              })
+              .catch(() => {
+                if (witnessIdentity && !cancelled && !entryWarmupStopped.current) {
+                  setQaM3Warmup({ ...witnessIdentity, status: "partial", cached: 0, total: 0 });
+                }
+                /* Waiting Room can retry via normal asset loading. */
+              });
           }
-        } else if (auth?.authenticated === false && auth.user === null) {
-          cancelled = true;
-          window.location.replace("/auth?next=" + encodeURIComponent("/rooms" + window.location.search));
-        } else {
-          throw new Error("Không thể xác minh tài khoản. Hãy thử lại từ màn hình Tài khoản.");
         }
       } catch (cause) {
         if (cancelled) return;
@@ -393,6 +450,7 @@ export default function RoomBrowser() {
 
   const logout = async () => {
     if (loading || loggingOut || accountState !== "account") return;
+    entryWarmupStopped.current=true;
     if(mountedAdmissionRequested())revokeMountedAdmission();
     setProfileOpenFor(null);
     setLoggingOut(true);
@@ -429,6 +487,7 @@ export default function RoomBrowser() {
     if (createMode !== "solo-easy-battle" && !officialBoss) return;
     if(officialBoss&&!mountedAdmissionRequested()){setError("Phòng Boss cần luồng xác minh phòng mới.");return;}
     const title = roomName.trim() || `Phòng của ${identity.profile.name}`;
+    entryWarmupStopped.current=true;
     setLoading(true); setError(""); setAdmissionNotice("");
     try {
       if(mountedAdmissionRequested()){
@@ -475,6 +534,7 @@ export default function RoomBrowser() {
       setError("Mã phòng không hợp lệ. Hãy chọn phòng từ danh sách.");
       return;
     }
+    entryWarmupStopped.current=true;
     setLoading(true); setError(""); setAdmissionNotice("");
     try {
       const classify=mountedAdmissionRequested();

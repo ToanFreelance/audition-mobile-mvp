@@ -183,22 +183,39 @@ export async function loadM3AssetBytes(
   return mode === "render" ? bytes : persisted;
 }
 
+type M3AppearanceWarmupOptions = {
+  shouldContinue?: () => boolean;
+  maxWorkers?: 1 | 2;
+  /** Ephemeral per-pass public asset keys; never an account/profile cache. */
+  completedKeys?: Set<string>;
+};
+
 export async function warmM3AppearanceAssets(
   assetId: CharacterAssetId, look: M3SelectedAppearance,
+  options: M3AppearanceWarmupOptions = {},
 ): Promise<void> {
   if (typeof window === "undefined" || !("caches" in window)) return;
   const files = m3SelectedAssetFiles(assetId, look);
+  const allowed = options.shouldContinue ?? (() => true);
   // Repeat logins should not read full cached VRMs into JS memory just to
   // prewarm. The assembler still validates/decodes the bytes on actual use.
   // Low concurrency: iPhone VRM files are large.
   let cursor = 0;
-  await Promise.all([0, 1].map(async () => {
-    while (cursor < files.length) {
+  const workers = await Promise.allSettled(Array.from({length:options.maxWorkers===1?1:2}, async () => {
+    while (allowed() && cursor < files.length) {
       const item = files[cursor++];
-      if (await isPersistentAssetCached(m3CacheKey(item.family, item.file))) continue;
-      await loadM3AssetBytes(item.family, item.file);
+      const key = m3CacheKey(item.family, item.file);
+      if (options.completedKeys?.has(key)) continue;
+      const cached = await isPersistentAssetCached(key);
+      if (!allowed()) return;
+      if (!cached) await loadM3AssetBytes(item.family, item.file);
+      options.completedKeys?.add(key);
     }
   }));
+  // Await both real workers before a later optional wardrobe warmup begins.
+  // A rejection remains visible to callers; no successful proof is invented.
+  const rejected = workers.find(result => result.status === "rejected");
+  if (rejected?.status === "rejected") throw rejected.reason;
 }
 
 export async function inspectM3AppearanceCache(
