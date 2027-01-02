@@ -1130,3 +1130,9 @@
 }
 /* Keep the exact crown clear of the column header on compact mobile rows. */
 .resultsScoreboard:has(.resultsBoardRow[data-rank="1"]) .resultsBoardHeader { padding-bottom: 8px; }
+
+/* Keep the frequently updated gauge separate from the whole command row.
+   No per-key promotion or paint clipping: the glow extends past the row. */
+@media (max-width: 700px) and (orientation: portrait) {
+  .commandStripLayer { transform: translateZ(0); }
+}

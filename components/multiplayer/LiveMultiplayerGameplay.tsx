@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import NextImage from "next/image";
 import AuditionGauge from "../AuditionGauge";
 import GameCommandTokenVisual, { preloadCommandTokenAtlas } from "../GameCommandTokenVisual";
@@ -16,7 +16,7 @@ import { clearGamePrefs, GAME_PREFS_DEFAULTS, gamePrefsStorage, normalizeControl
 import { SCORE_ZONE_END, SCORE_ZONE_START } from "../../game/runtime";
 import { renderedArrowDirection } from "../../game/solo-easy";
 import type { WebAudioTransport } from "../../game/web-audio-transport";
-import type { Direction,GameStats } from "../../game/types";
+import type { ArrowToken, Direction, GameStats } from "../../game/types";
 import {BOSS_ROOM_MODE,isOfficialBossFrozenRoster} from "../../multiplayer/boss-room-contract";
 import {computeOfficialBossTranscript,createOfficialBossProjection,type OfficialBossTranscript} from "../../multiplayer/gameplay-runtime";
 import { resolveGameplayEnsemble } from "../character/gameplay-ensemble";
@@ -52,6 +52,47 @@ import StageLaunchArtwork, {type LoadingArtworkVariant} from "./StageLaunchArtwo
 import PreparingStagePanel from "./PreparingStagePanel";
 import { recordC3StartCheckpoint } from "./c3-start-trace";
 import { localLaunchElapsedMs } from "../../multiplayer/lobby-launch-observation";
+
+const NO_ARROWS: readonly ArrowToken[] = [];
+
+// Only presentation state belongs here. The gauge and input target still
+// follow the live clock, even while the same command stays on screen.
+const CommandStrip = memo(function CommandStrip({
+  command, turn, completedDirections, wrongDirection,
+}: {
+  command: readonly ArrowToken[];
+  turn: number;
+  completedDirections: number;
+  wrongDirection: Direction | null;
+}) {
+  return (
+    <div className={`command-strip ${transitionStyles.commandStripLayer}`}>
+      {command.map((token, index) => {
+        const completed = index < completedDirections;
+        const direction = renderedArrowDirection(token, completed);
+        const target = index === completedDirections;
+        const state = completed ? "completed" : token.reverse ? "reverse" : "normal";
+        return (
+          <div
+            data-direction={direction}
+            data-reverse={token.reverse}
+            aria-label={`${token.reverse ? "reverse " : ""}${direction}`}
+            key={`${turn}-${index}-${direction}`}
+            className={`command-key ${completed ? "done" : ""} ${token.reverse ? "reverse" : ""}
+              ${target ? "target" : ""} ${target && wrongDirection && wrongDirection !== token.requiredDirection ? "wrong" : ""}`}
+          >
+            <GameCommandTokenVisual
+              direction={direction}
+              state={state}
+              target={target}
+              visualId={`multi-${turn}-${index}`}
+            />
+          </div>
+        );
+      })}
+    </div>
+  );
+});
 
 const formatTime = (timeMs: number) => {
   const total = Math.max(0, Math.floor(timeMs / 1000));
@@ -830,7 +871,7 @@ export default function LiveMultiplayerGameplay(props: {
     () => describeSharedTurn(props.manifest, snapshot.activeCommandTurn),
     [props.manifest, snapshot.activeCommandTurn],
   );
-  const arrowCommand = snapshot.commandVisible ? active.command : [];
+  const arrowCommand = snapshot.commandVisible ? active.command : NO_ARROWS;
   const finishCommandVisible = snapshot.commandVisible && active.isFinish;
 
   // Capture only the command represented by this rendered view. The runtime
@@ -1119,31 +1160,12 @@ export default function LiveMultiplayerGameplay(props: {
                 {finishCommandVisible && <strong data-testid="finish-label" style={{ color: "#ffde79", textShadow: "0 0 10px #f43" }}> FINISH MOVE</strong>}
               </span>
             </div>
-            <div className="command-strip">
-              {arrowCommand.map((token, index) => {
-                const completed = index < snapshot.completedDirections;
-                const direction = renderedArrowDirection(token, completed);
-                const target = index === snapshot.completedDirections;
-                const state = completed ? "completed" : token.reverse ? "reverse" : "normal";
-                return (
-                  <div
-                    data-direction={direction}
-                    data-reverse={token.reverse}
-                    aria-label={`${token.reverse ? "reverse " : ""}${direction}`}
-                    key={`${snapshot.activeCommandTurn}-${index}-${direction}`}
-                    className={`command-key ${completed ? "done" : ""} ${token.reverse ? "reverse" : ""}
-                      ${target ? "target" : ""} ${target && wrongDirection && wrongDirection !== token.requiredDirection ? "wrong" : ""}`}
-                  >
-                    <GameCommandTokenVisual
-                      direction={direction}
-                      state={state}
-                      target={target}
-                      visualId={`multi-${snapshot.activeCommandTurn}-${index}`}
-                    />
-                  </div>
-                );
-              })}
-            </div>
+            <CommandStrip
+              command={arrowCommand}
+              turn={snapshot.activeCommandTurn}
+              completedDirections={snapshot.completedDirections}
+              wrongDirection={wrongDirection}
+            />
             <div className="gameplay-gauge-hit-area" data-testid="gameplay-gauge" style={{ pointerEvents: "auto" }}>
               <AuditionGauge
                 bpm={props.manifest.gameplay.bpmExact}

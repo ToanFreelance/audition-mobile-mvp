@@ -56,3 +56,14 @@
 @media(max-width:700px) and (orientation:portrait){
  .deck:global(.mobile-controls) .missToast{top:calc(var(--pulse-hud-release,0px) + 1px)}
 }
+
+/* Live D-pad: keep the exact sweep and ring while pressed, but don't keep
+   completed animations attached to every key until the next press. */
+.deck:global(.mobile-controls) .pad .nova {
+  opacity: 0;
+  animation-fill-mode: none;
+}
+.deck:global(.mobile-controls) .pad .flash {
+  transform: translateX(98%);
+  animation-fill-mode: none;
+}
