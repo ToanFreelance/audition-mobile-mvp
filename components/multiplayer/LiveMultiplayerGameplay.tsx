@@ -1096,7 +1096,7 @@ export default function LiveMultiplayerGameplay(props: {
             )}
           </PreparingStagePanel>
         </div>
-        {!snapshot.audioEnded && <div className="audition-hud" data-hud-keys={hudArt.keys ? "1" : "0"} data-hud-dpad-instant={hudArt.instantDpad ? "1" : "0"}>
+        {!snapshot.audioEnded && <div className="audition-hud" data-hud-keys={hudArt.keys ? "1" : "0"} data-hud-dpad-instant={hudArt.instantDpad ? "1" : "0"} data-hud-dpad-halo={hudArt.haloDpad ? "1" : "0"}>
           {/* Same GameShell song widget, not the discarded custom multiplayer HUD. */}
           <div className="hud-song">
             <div className="song-cover">♫</div>
@@ -1185,7 +1185,7 @@ export default function LiveMultiplayerGameplay(props: {
 
           <PulseControls onResize={pulse.setDockSize} prefs={pulse.prefs} marks={pulse.marks} onMark={pulse.mark}
             disabled={entryCurtainVisible || menuOpen || snapshot.audioEnded || !snapshot.started}
-            activeDirection={activeDirection} spacePressed={spacePressed} target={nextArrow}
+            haloDpad={hudArt.haloDpad} activeDirection={activeDirection} spacePressed={spacePressed} target={nextArrow}
             onInput={pulseInput} />
           {menuOpen && (
             <PortraitGameMenu

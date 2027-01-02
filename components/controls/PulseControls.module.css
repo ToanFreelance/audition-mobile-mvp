@@ -74,3 +74,24 @@
   :global(.audition-hud[data-hud-dpad-instant="1"]) > .deck:global(.mobile-controls) .pad .flash { display:none; }
   :global(.audition-hud[data-hud-dpad-instant="1"]) > .deck:global(.mobile-controls) .pad .face { transition:none; }
 }
+
+/* TEST-only live D-pad art. Keep the rest shadows stable. Pre-compose the
+   pressed halo and existing face motion/filter; change opacity, not blur.
+   SPACE, dashboard practice, settings, and hit geometry are untouched. */
+@media (max-width:700px) and (orientation:portrait) {
+  :global(.audition-hud[data-hud-dpad-halo="1"]) > .deck:global(.mobile-controls) .pad .key.pushed:before {
+    box-shadow:0 4px 0 #070419,0 0 0 2px #08052b,0 6px 14px #04051a9c,0 0 17px var(--glow);
+  }
+  :global(.audition-hud[data-hud-dpad-halo="1"]) > .deck:global(.mobile-controls) .pad .hub.on {
+    box-shadow:inset 0 0 0 1px #7488ed,0 0 0 3px #282a665e,0 0 0 4px #8db0ff4a;
+  }
+  :global(.audition-hud[data-hud-dpad-halo="1"]) > .deck:global(.mobile-controls) .pad .key .face { will-change:transform,filter; }
+  :global(.audition-hud[data-hud-dpad-halo="1"]) > .deck:global(.mobile-controls) .pad .key:after,
+  :global(.audition-hud[data-hud-dpad-halo="1"]) > .deck:global(.mobile-controls) .pad .hub:before {
+    content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;will-change:opacity;opacity:0;
+  }
+  :global(.audition-hud[data-hud-dpad-halo="1"]) > .deck:global(.mobile-controls) .pad .key:after { box-shadow:0 0 7px 1px var(--ink),0 0 25px 7px var(--glow); }
+  :global(.audition-hud[data-hud-dpad-halo="1"]) > .deck:global(.mobile-controls) .pad .hub:before { box-shadow:0 0 15px 3px #63ddff; }
+  :global(.audition-hud[data-hud-dpad-halo="1"]) > .deck:global(.mobile-controls) .pad .key.pushed:after,
+  :global(.audition-hud[data-hud-dpad-halo="1"]) > .deck:global(.mobile-controls) .pad .hub.on:before { opacity:1; }
+}

@@ -335,6 +335,7 @@ export class PerformanceDiagnostics {
       glow: hud.querySelector('[data-gauge-art="cache"]') ? "cache" : "svg",
       keyHint: hud.getAttribute("data-hud-keys") === "1",
       instantDpad: hud.getAttribute("data-hud-dpad-instant") === "1",
+      haloDpad: hud.getAttribute("data-hud-dpad-halo") === "1",
     } : null;
     const frames = summarizeFrameIntervals(this.intervals);
     boundedPush(this.samples, {
