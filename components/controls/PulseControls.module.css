@@ -67,3 +67,10 @@
   transform: translateX(98%);
   animation-fill-mode: none;
 }
+
+/* TEST opt-in: keep immediate pressed/target art; remove only D-pad motion. */
+@media (max-width:700px) and (orientation:portrait) {
+  :global(.audition-hud[data-hud-dpad-instant="1"]) > .deck:global(.mobile-controls) .pad .nova,
+  :global(.audition-hud[data-hud-dpad-instant="1"]) > .deck:global(.mobile-controls) .pad .flash { display:none; }
+  :global(.audition-hud[data-hud-dpad-instant="1"]) > .deck:global(.mobile-controls) .pad .face { transition:none; }
+}

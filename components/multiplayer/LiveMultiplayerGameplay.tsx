@@ -1096,7 +1096,7 @@ export default function LiveMultiplayerGameplay(props: {
             )}
           </PreparingStagePanel>
         </div>
-        {!snapshot.audioEnded && <div className="audition-hud" data-hud-keys={hudArt.keys ? "1" : "0"}>
+        {!snapshot.audioEnded && <div className="audition-hud" data-hud-keys={hudArt.keys ? "1" : "0"} data-hud-dpad-instant={hudArt.instantDpad ? "1" : "0"}>
           {/* Same GameShell song widget, not the discarded custom multiplayer HUD. */}
           <div className="hud-song">
             <div className="song-cover">♫</div>

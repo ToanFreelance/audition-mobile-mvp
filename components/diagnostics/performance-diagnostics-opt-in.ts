@@ -41,9 +41,9 @@ export function readPerformanceDiagnosticsOptIn(): boolean {
 }
 
 const ART_KEY = "danceup:qa:hud-art:v1";
-type HudArt = "baseline" | "cache" | "keys" | "both";
+type HudArt = "baseline" | "cache" | "keys" | "both" | "instant";
 function artChoice(value: string | null): HudArt {
-  return value === "baseline" || value === "keys" || value === "both" ? value : "cache";
+  return value === "baseline" || value === "keys" || value === "both" || value === "instant" ? value : "cache";
 }
 
 export function readLiveHudArt(diagnostics: boolean): HudArt {
