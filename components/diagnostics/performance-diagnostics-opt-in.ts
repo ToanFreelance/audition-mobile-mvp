@@ -43,17 +43,19 @@ export function readPerformanceDiagnosticsOptIn(): boolean {
 const ART_KEY = "danceup:qa:hud-art:v1";
 type HudArt = "baseline" | "cache" | "keys" | "both" | "instant" | "halo";
 function artChoice(value: string | null): HudArt {
+  if (value === null) return "halo";
   return value === "baseline" || value === "keys" || value === "both" || value === "instant" || value === "halo" ? value : "cache";
 }
 
 export function readLiveHudArt(diagnostics: boolean): HudArt {
   if (!TEST_PREVIEW || typeof window === "undefined") return "baseline";
-  if (!diagnostics) return "cache";
+  // Ordinary PC1 TEST uses the approved presentation, never enabling telemetry.
+  if (!diagnostics) return "halo";
   const params = new URLSearchParams(window.location.search);
   if (params.get("perf") === "1") return artChoice(params.get("hudArt"));
-  if (params.get("perf") === "0") return "cache";
+  if (params.get("perf") === "0") return "halo";
   try {
     return window.sessionStorage.getItem(KEY) === "1"
-      ? artChoice(window.sessionStorage.getItem(ART_KEY)) : "cache";
-  } catch { return "cache"; }
+      ? artChoice(window.sessionStorage.getItem(ART_KEY)) : "halo";
+  } catch { return "halo"; }
 }
