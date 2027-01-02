@@ -27,5 +27,33 @@ export function readPerformanceDiagnosticsOptIn(): boolean {
   if (TEST_PREVIEW) {
     try { storage = window.sessionStorage; } catch { /* explicit query still works */ }
   }
-  return resolvePerformanceDiagnosticsOptIn(window.location.search, TEST_PREVIEW, storage);
+  const enabled = resolvePerformanceDiagnosticsOptIn(window.location.search, TEST_PREVIEW, storage);
+  // Carry only a finite rendering choice through /auth → /rooms in this TEST tab.
+  if (TEST_PREVIEW && storage) {
+    const params = new URLSearchParams(window.location.search);
+    const requested = params.get("perf");
+    try {
+      if (!enabled || requested === "0") storage.removeItem(ART_KEY);
+      else if (requested === "1") storage.setItem(ART_KEY, artChoice(params.get("hudArt")));
+    } catch { /* Blocked storage never changes diagnostic activation. */ }
+  }
+  return enabled;
+}
+
+const ART_KEY = "danceup:qa:hud-art:v1";
+type HudArt = "baseline" | "cache" | "keys" | "both";
+function artChoice(value: string | null): HudArt {
+  return value === "baseline" || value === "keys" || value === "both" ? value : "cache";
+}
+
+export function readLiveHudArt(diagnostics: boolean): HudArt {
+  if (!TEST_PREVIEW || typeof window === "undefined") return "baseline";
+  if (!diagnostics) return "cache";
+  const params = new URLSearchParams(window.location.search);
+  if (params.get("perf") === "1") return artChoice(params.get("hudArt"));
+  if (params.get("perf") === "0") return "cache";
+  try {
+    return window.sessionStorage.getItem(KEY) === "1"
+      ? artChoice(window.sessionStorage.getItem(ART_KEY)) : "cache";
+  } catch { return "cache"; }
 }

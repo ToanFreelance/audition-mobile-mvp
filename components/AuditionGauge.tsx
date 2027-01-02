@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useRef } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { PointerEvent } from "react";
 import { getGaugeTiming } from "../game/gauge-timing";
 import { WAVEFORM_MEDIA_TIME_EVENT } from "./WaveformPlayer";
@@ -20,6 +20,7 @@ type AuditionGaugeProps = {
   stretchRatio?: number;
   spaceStartMs?: number;
   currentTimeMs?: number;
+  cachedZone?: boolean;
 };
 
 const clamp = (n: number) => Math.max(0, Math.min(100, n));
@@ -52,6 +53,7 @@ export default function AuditionGauge({
   stretchRatio = 2,
   spaceStartMs,
   currentTimeMs,
+  cachedZone = false,
 }: AuditionGaugeProps) {
   const id = useId().replace(/:/g, "");
   const sliderRef = useRef<SVGGElement | null>(null);
@@ -153,6 +155,22 @@ export default function AuditionGauge({
     applyVisualState(sliderPercent, cyclePhase);
   }, [effectiveStretchRatio, perfectCenterPercent, spaceStartMs, value, zoneCenterX]);
 
+  // Three lossless 3× layers from the exact cyan groups below. Both filters
+  // and their bleed are baked, never the glass, clip, beat phase or marker.
+  const eligible = cachedZone && safeZoneStart === 56.5 && safeZoneEnd === 93.5
+    && effectiveStretchRatio === 2 && spaceStartMs !== undefined;
+  const [loaded, setLoaded] = useState(0);
+  const useCache = eligible && loaded === 7;
+  useEffect(() => {
+    if (!eligible) setLoaded(0);
+  }, [eligible]);
+  const layer = (name: string, bit: number) => eligible && loaded >= 0 ? (
+    <image href={`/ui/gauge/${name}-v1.webp`} x="224" y="-3" width="300" height="76"
+      preserveAspectRatio="none" pointerEvents="none" aria-hidden="true"
+      opacity={useCache ? 1 : 0}
+      onLoad={() => setLoaded(mask => mask < 0 ? mask : mask | bit)}
+      onError={() => setLoaded(-1)} />
+  ) : null;
   const trackFillId = `${id}-trackFill`;
   const rimGradientId = `${id}-rimGradient`;
   const zoneGradientId = `${id}-zoneGradient`;
@@ -164,7 +182,7 @@ export default function AuditionGauge({
   const markerGlowId = `${id}-markerGlow`;
 
   return (
-    <div className={`audition-gauge-svg ${className}`} onPointerDown={onPointerDown} style={{ width: "100%", aspectRatio: "464 / 56", lineHeight: 0, touchAction: "manipulation", overflow: "visible" }}>
+    <div data-gauge-art={cachedZone ? (useCache ? "cache" : "svg") : undefined} className={`audition-gauge-svg ${className}`} onPointerDown={onPointerDown} style={{ width: "100%", aspectRatio: "464 / 56", lineHeight: 0, touchAction: "manipulation", overflow: "visible" }}>
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="18 7 464 56" width="100%" height="100%" preserveAspectRatio="none" style={{ overflow: "visible" }} aria-label="Audition timing gauge">
         <defs>
           <linearGradient id={rimGradientId} x1="0" y1="0" x2="0" y2="1">
@@ -225,19 +243,28 @@ export default function AuditionGauge({
 
         <g clipPath={`url(#${trackClipId})`}>
           {/* Very faint idle trace. The reference zone mostly disappears between beats. */}
-          <rect x={zoneX} y="20" width={zoneWidth} height={zoneHeight} rx={zoneRadius} fill={`url(#${zoneGradientId})`} opacity=".055" filter={`url(#${zoneSoftId})`} />
+          {layer("trace", 1)}
+          {!useCache && (<>
+            <rect x={zoneX} y="20" width={zoneWidth} height={zoneHeight} rx={zoneRadius} fill={`url(#${zoneGradientId})`} opacity=".055" filter={`url(#${zoneSoftId})`} />
+          </>)}
 
           {/* Short cyan/white breath on all four beats. Width itself stays fixed. */}
           <g ref={zoneBreathRef} opacity="0" style={{ pointerEvents: "none" }}>
-            <rect x={zoneX} y="18" width={zoneWidth} height="34" rx={zoneRadius} fill={`url(#${zoneGradientId})`} opacity=".82" filter={`url(#${zoneBlurId})`} />
-            <rect x={zoneX} y="21" width={zoneWidth} height="28" rx={zoneRadius} fill={`url(#${zoneGradientId})`} opacity=".92" filter={`url(#${zoneSoftId})`} />
+            {layer("breath", 2)}
+            {!useCache && (<>
+              <rect x={zoneX} y="18" width={zoneWidth} height="34" rx={zoneRadius} fill={`url(#${zoneGradientId})`} opacity=".82" filter={`url(#${zoneBlurId})`} />
+              <rect x={zoneX} y="21" width={zoneWidth} height="28" rx={zoneRadius} fill={`url(#${zoneGradientId})`} opacity=".92" filter={`url(#${zoneSoftId})`} />
+            </>)}
           </g>
 
           {/* Beat 4 / Perfect: a second copy expands symmetrically from both
               edges. It is clipped by the rounded bar exactly like the reference. */}
           <g ref={perfectStretchRef} opacity="0" style={{ pointerEvents: "none" }}>
-            <rect x={zoneX} y="17" width={zoneWidth} height="36" rx={zoneRadius} fill={`url(#${zoneGradientId})`} opacity=".72" filter={`url(#${zoneBlurId})`} />
-            <rect x={zoneX} y="20" width={zoneWidth} height="30" rx={zoneRadius} fill={`url(#${zoneGradientId})`} opacity=".86" filter={`url(#${zoneSoftId})`} />
+            {layer("stretch", 4)}
+            {!useCache && (<>
+              <rect x={zoneX} y="17" width={zoneWidth} height="36" rx={zoneRadius} fill={`url(#${zoneGradientId})`} opacity=".72" filter={`url(#${zoneBlurId})`} />
+              <rect x={zoneX} y="20" width={zoneWidth} height="30" rx={zoneRadius} fill={`url(#${zoneGradientId})`} opacity=".86" filter={`url(#${zoneSoftId})`} />
+            </>)}
           </g>
         </g>
 

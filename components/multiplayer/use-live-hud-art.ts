@@ -1,0 +1,28 @@
+import { useEffect, useState } from "react";
+import { readLiveHudArt } from "../diagnostics/performance-diagnostics-opt-in";
+
+/** Presentation only. Never owns clocks, input, or a load barrier. */
+export function useLiveHudArt(diagnostics: boolean, active: boolean) {
+  const [mode, setMode] = useState({ glow: false, keys: false });
+  useEffect(() => {
+    const arm = readLiveHudArt(diagnostics);
+    if (typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(max-width: 700px) and (orientation: portrait)");
+    const sync = () => {
+      const portrait = mq.matches;
+      const glow = portrait && (arm === "cache" || arm === "both");
+      const keys = portrait && diagnostics && !document.hidden && (arm === "keys" || arm === "both");
+      setMode(old => old.glow === glow && old.keys === keys ? old : { glow, keys });
+    };
+    sync();
+    mq.addEventListener?.("change", sync);
+    window.addEventListener("resize", sync);
+    document.addEventListener("visibilitychange", sync);
+    return () => {
+      mq.removeEventListener?.("change", sync);
+      window.removeEventListener("resize", sync);
+      document.removeEventListener("visibilitychange", sync);
+    };
+  }, [diagnostics]);
+  return { glow: mode.glow, keys: diagnostics && active && mode.keys };
+}

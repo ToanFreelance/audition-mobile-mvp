@@ -3,6 +3,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import NextImage from "next/image";
 import AuditionGauge from "../AuditionGauge";
+import { useLiveHudArt } from "./use-live-hud-art";
 import GameCommandTokenVisual, { preloadCommandTokenAtlas } from "../GameCommandTokenVisual";
 import JudgementLabel from "../JudgementLabel";
 import Stage3D from "../Stage3D";
@@ -376,6 +377,8 @@ export default function LiveMultiplayerGameplay(props: {
   const [wrongDirectionFeedback, setWrongDirectionFeedback] = useState<{target: VisibleGameplayInputTarget; direction: Direction} | null>(null);
   const [spacePressed, setSpacePressed] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const hudArt = useLiveHudArt(Boolean(props.performanceDiagnostics),
+    snapshot.started && !snapshot.audioEnded && !entryCurtainVisible && !menuOpen);
   const menuTriggerRef = useRef<HTMLButtonElement>(null);
   const [exitConfirmOpen, setExitConfirmOpen] = useState(false);
   const pulse=usePulseControls();
@@ -1093,7 +1096,7 @@ export default function LiveMultiplayerGameplay(props: {
             )}
           </PreparingStagePanel>
         </div>
-        {!snapshot.audioEnded && <div className="audition-hud">
+        {!snapshot.audioEnded && <div className="audition-hud" data-hud-keys={hudArt.keys ? "1" : "0"}>
           {/* Same GameShell song widget, not the discarded custom multiplayer HUD. */}
           <div className="hud-song">
             <div className="song-cover">♫</div>
@@ -1168,6 +1171,7 @@ export default function LiveMultiplayerGameplay(props: {
             />
             <div className="gameplay-gauge-hit-area" data-testid="gameplay-gauge" style={{ pointerEvents: "auto" }}>
               <AuditionGauge
+                cachedZone={hudArt.glow}
                 bpm={props.manifest.gameplay.bpmExact}
                 value={snapshot.gaugePercent}
                 spaceStartMs={props.manifest.gameplay.spaceStartMs}

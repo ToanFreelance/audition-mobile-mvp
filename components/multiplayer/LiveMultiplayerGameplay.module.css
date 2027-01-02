@@ -1136,3 +1136,10 @@
 @media (max-width: 700px) and (orientation: portrait) {
   .commandStripLayer { transform: translateZ(0); }
 }
+
+/* TEST opt-in only. Never promote the stage, entire HUD or individual commands. */
+@media (max-width:700px) and (orientation:portrait) {
+  .nameLayoutScope [data-hud-keys="1"] :global(.mobile-controls) button {
+    will-change: transform;
+  }
+}

@@ -329,6 +329,12 @@ export class PerformanceDiagnostics {
       if (node.getAttribute("data-command-art") === "atlas") artworkAtSampleEnd.atlas++;
       else if (node.getAttribute("data-command-art") === "svg") artworkAtSampleEnd.svg++;
     }
+    // DOM observation at sample end, not a claim about GPU layer allocation.
+    const hud = document.querySelector(".audition-hud[data-hud-keys]");
+    const hudArtAtSampleEnd = hud ? {
+      glow: hud.querySelector('[data-gauge-art="cache"]') ? "cache" : "svg",
+      keyHint: hud.getAttribute("data-hud-keys") === "1",
+    } : null;
     const frames = summarizeFrameIntervals(this.intervals);
     boundedPush(this.samples, {
       atMs: now, visibility: document.visibilityState, frames,
@@ -340,7 +346,7 @@ export class PerformanceDiagnostics {
           return [key, { ...summarizeFrameIntervals(bucket.intervals),
             submissionAverageMs: bucket.intervals.length ? bucket.submissionMs / bucket.intervals.length : null }];
         })),
-        excluded: this.arrowExcluded, artworkAtSampleEnd,
+        excluded: this.arrowExcluded, artworkAtSampleEnd, hudArtAtSampleEnd,
       },
       // Standard production React supplies no trustworthy commit-duration profiler data.
       reactCommitDurationMs: null,
